@@ -7,6 +7,7 @@ type SourceLocation = { start: SourcePosition; end: SourcePosition };
 type ParsedComment = { loc: SourceLocation };
 type CommentRuleContext = {
   filename: string;
+  options: readonly [{ exceptions?: boolean }?];
   sourceCode: {
     getAllComments(): readonly ParsedComment[];
     getText(comment: ParsedComment): string;
@@ -23,14 +24,32 @@ export default {
   meta: { name: "killeros" },
   rules: {
     "no-comments": {
-      meta: { schema: [] },
+      meta: {
+        schema: [
+          {
+            type: "object",
+            properties: { exceptions: { type: "boolean" } },
+            additionalProperties: false,
+          },
+        ],
+      },
       create(context: CommentRuleContext) {
         return {
           Program() {
             const file = path
               .relative(repositoryRoot, context.filename)
               .replaceAll("\\", "/");
-            const remaining = exceptionsByFile.get(file)?.slice() ?? [];
+            const exceptions = exceptionsByFile.get(file) ?? [];
+            const banned = context.options[0]?.exceptions === false;
+            if (banned && exceptions.length > 0)
+              context.report({
+                loc: {
+                  start: { line: 1, column: 0 },
+                  end: { line: 1, column: 0 },
+                },
+                message: `Comments are banned in ${file}; remove its entries from scripts/no-comments.allowlist.json.`,
+              });
+            const remaining = banned ? [] : exceptions.slice();
             const { sourceCode } = context;
             for (const comment of sourceCode.getAllComments()) {
               const text = sourceCode.getText(comment).replaceAll("\r\n", "\n");

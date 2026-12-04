@@ -137,7 +137,6 @@ class PiStartupHeader {
   }
 
   render(width: number): string[] {
-    // Pi resets the terminal title after session binding, before the next render.
     if (!this.disposed) this.refreshTitle(this.ctx);
     if (width <= 0) return [];
     const theme = this.ctx.ui.theme;

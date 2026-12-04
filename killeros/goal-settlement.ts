@@ -265,7 +265,6 @@ export function registerGoalSettlement(
     runtime.agentEndObserved = false;
     runtime.continuationScheduled = false;
 
-    // ctx.compact() also aborts the request.
     if (
       wasAborted(event) &&
       !runtime.automaticCompaction &&

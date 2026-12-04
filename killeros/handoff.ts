@@ -461,7 +461,6 @@ export function registerHandoff(
           parentSession: sourceSession,
           setup: async (sessionManager) => {
             try {
-              // A regular user message makes Pi persist the otherwise setup-only child session.
               sessionManager.appendMessage({
                 role: "user",
                 content: document,

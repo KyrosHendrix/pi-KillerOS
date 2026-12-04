@@ -47,7 +47,6 @@ const QuestionParams = Type.Object({
     maxItems: 9,
     description: "Between 1 and 9 options for the user to choose from",
   }),
-  // `type: "string"` keeps the plain string enum every provider accepts.
   mode: Type.Optional(
     Type.Enum(["single", "multiple"], {
       type: "string",

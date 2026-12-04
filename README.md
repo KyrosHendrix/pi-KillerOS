@@ -14,11 +14,11 @@ A Windows terminal UI for the [Pi coding agent](https://github.com/earendil-work
 
 ## Your workflow, in the terminal
 
-- **Session handoff.** `/handoff [focus]` creates a linked session with a continuation summary. You decide when to continue.
-- **Context control.** `/auto-compact 20` triggers proactive compaction at 20% tokens remaining. The default is 15%.
+- **Session handoff.** `/handoff [focus]` creates a linked session with a handoff summary. You decide when to continue.
+- **Context control.** `/auto-compact 20` triggers automatic compaction at 20% tokens remaining. The default is 15%.
 - **OpenAI fast mode.** `/codex-fast` toggles priority-service requests for eligible OpenAI models without changing sampling settings.
 - **Persistent goals.** `/goal <objective>` continues work across turns, compaction, and reloads. Pause, edit, or resume it.
-- **Session visibility.** The footer shows model, remaining context, and goal status. Settled task receipts show duration and token usage.
+- **Session visibility.** The footer shows model, remaining context, and goal status. Settled receipts show duration and token usage.
 - **Interactive questions.** The question tool offers single-select and multi-select answers inside the terminal.
 
 ## Install
@@ -80,17 +80,17 @@ Or give the agent a checkable goal:
 - Model requests cost money. Goals can make repeated requests; OpenAI priority service can cost more and is not guaranteed.
 - Review results and handoff summaries. Secret detection is incomplete; source context reaches your configured provider.
 - Extensions run with your permissions. Review project hooks before granting trust.
-- Questions require TUI mode. RPC supports goals and proactive compaction. Print and JSON modes support neither.
+- Questions require TUI mode. RPC supports goals and automatic compaction. Print and JSON modes support neither.
 
 <details>
 <summary>Goal limits, handoff behavior, and compaction</summary>
 
-- Goals get 20 turns. Resume an exhausted goal to grant another 20. Work stops on completion, a blocker, or a pause.
-- For supported single-file objectives such as the quoted `Create` example above, KillerOS requires the file to exist, or its content to change if it already existed. Multiple distinct file targets do not receive single-file proof. This does not prove every natural-language requirement. Saved goals without file proof keep that contract until you edit or replace the objective.
-- `/handoff` requires an idle saved session with no active goal. It saves a structured continuation summary, not the full transcript. The current saved objective and status become context in the linked child; no goal or agent turn starts automatically.
+- Each goal has a 20-turn allowance. Resume a goal that used its allowance to grant another 20. Work stops on completion, a blocker, or a pause.
+- For supported single-file objectives such as the quoted `Create` example above, KillerOS requires the file to exist, or its content to change if it already existed. Multiple distinct file targets do not receive file proof. This does not prove every natural-language requirement. Saved goals without file proof keep that contract until you edit or replace the objective.
+- `/handoff` requires an idle saved session with no active goal. It saves a structured continuation summary, not the full transcript. The current saved objective and status become context in the linked session; no goal or agent turn starts automatically.
 - Missing or changed goal details, committed navigation, reload, or session replacement invalidate a pending handoff. Cancelled and no-op navigation preserve valid work.
 - Handoff rejects recognized credentials in generated output, including password assignments in Markdown blockquotes and tables, and names the kind of match without showing it. It cannot detect every secret or redact source context before it reaches your provider.
-- Compaction triggers by default at 15% tokens remaining. Turning KillerOS compaction off doesn't disable Pi's own compaction.
+- Compaction triggers by default at 15% tokens remaining. Turning automatic compaction off doesn't disable Pi's own compaction.
 - Fast mode's footer label doesn't confirm OpenAI accepted the priority tier or guarantee faster responses.
 
 </details>
@@ -181,7 +181,7 @@ Personal instructions are private additions to the system prompt. KillerOS appen
 
 ## Contributing
 
-Use Node.js 26.13.0, pinned in `.node-version`, and Bun canary for development. Install dependencies with `bun install --frozen-lockfile --ignore-scripts`. Run the checkout with `npx pi -e .` after disabling any installed copy.
+Use Node.js 26.13.0, pinned in `.node-version`, and Bun canary for development. Install dependencies with `bun install --frozen-lockfile --ignore-scripts`. Run the checkout with `npx pi -e .` after disabling any installed copy. Use the terms defined in [GLOSSARY.md](GLOSSARY.md).
 
 Run `npm run check` or run its steps individually with `bun check --no-script`, `bun lint --no-script --type-aware --max-warnings=0 .`, and `bun fmt --no-script --check`. Run `npm run test:changed` for tests reachable from your local changes. The suite runner uses `bun test` for supported tests and Node for tests that need its runtime. There is no build step.
 

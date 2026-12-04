@@ -36,7 +36,6 @@ export function registerCodexFastMode(pi: ExtensionAPI): void {
     ) {
       return event.payload;
     }
-    // The hook exposes no dispatched provider/API. Native requests must match the selected model.
     if (
       ctx.model?.provider === "openai" &&
       event.payload.model !== ctx.model.id
