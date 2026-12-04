@@ -516,7 +516,9 @@ export default function(pi) {
     ...(options.noModel ? [] : ["--model", "handoff-local/local"]),
     "--thinking",
     "off",
-    ...(options.noSession ? ["--no-session"] : ["--session", initial]),
+    ...(options.noSession
+      ? ["--no-session"]
+      : ["--session", initial, "--session-dir", sessions]),
     "--offline",
     "--approve",
     "--no-context-files",

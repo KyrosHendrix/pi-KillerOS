@@ -4,6 +4,14 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Changed
+
+- Raised the minimum supported Pi version to 1.8.0.
+
+### Fixed
+
+- Count usage that Pi and extensions record outside messages, such as cache warming or a subagent's usage saved with `pi.appendUsage()`, in the footer's session cost, as Pi's own footer does.
+
 ## [4.1.1] - 2026-11-23
 
 ### Added

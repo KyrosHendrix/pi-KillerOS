@@ -241,7 +241,9 @@ export function formatContextProgress(
 function sumSessionCost(ctx: ExtensionContext): number {
   let total = 0;
   for (const entry of ctx.sessionManager.getEntries())
-    total += entryUsage(entry)?.cost.total ?? 0;
+    total +=
+      (entry.type === "usage" ? entry.usage : entryUsage(entry))?.cost.total ??
+      0;
   return total;
 }
 

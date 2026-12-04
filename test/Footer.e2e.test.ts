@@ -1020,6 +1020,7 @@ test(
         false,
         footerUsage(4),
       );
+      session.appendUsage("subagent", "footer-local", "local", footerUsage(5));
       session.appendCustomEntry("killeros-goal", {
         version: 1,
         event: "set",
@@ -1064,8 +1065,8 @@ test(
       assert.match(footerLine(screens.startup), /1M/u);
       assert.match(
         screens.startup,
-        /\$10\.00/u,
-        "Assistant, tool, compaction, and branch-summary history all contributes cost",
+        /\$15\.00/u,
+        "Assistant, tool, compaction, branch-summary, and extension usage history all contributes cost",
       );
       assert.match(
         screens.startup,
@@ -1102,7 +1103,7 @@ test(
       screens.prompt = await terminal.waitForScreen(
         (screen) =>
           screen.includes("Footer request settled") &&
-          /\$14\.00/u.test(footerLine(screen)) &&
+          /\$19\.00/u.test(footerLine(screen)) &&
           screen.includes("/goal paused"),
         { signal: t.signal, after: beforeRestoredReply, timeoutMs: 60_000 },
       );
@@ -1128,7 +1129,7 @@ test(
       );
       assert.match(
         screens.prompt,
-        /\$14\.00/u,
+        /\$19\.00/u,
         "Settled assistant usage refreshes the displayed cost after session content changes",
       );
 
@@ -1139,7 +1140,7 @@ test(
         (screen) => {
           savedCompactionCount = footerSavedCompactionCount(sessionFile);
           return (
-            savedCompactionCount === 2 && /\$18\.00/u.test(footerLine(screen))
+            savedCompactionCount === 2 && /\$23\.00/u.test(footerLine(screen))
           );
         },
         { signal: t.signal, after: beforeCompact, timeoutMs: 60_000 },
@@ -1151,7 +1152,7 @@ test(
       );
       assert.match(
         footerLine(screens.compaction),
-        /\$18\.00/u,
+        /\$23\.00/u,
         "Compaction refreshes the current footer cost independently of transcript history",
       );
       assert.equal(
@@ -1595,12 +1596,12 @@ test(
       screens.tree = await terminal.waitForScreen(
         (screen) =>
           screen.includes("Footer tree navigated") &&
-          /\$22\.00/u.test(footerLine(screen)),
+          /\$27\.00/u.test(footerLine(screen)),
         { signal: t.signal, after: beforeTree, timeoutMs: 60_000 },
       );
       assert.match(
         footerLine(screens.tree),
-        /\$22\.00/u,
+        /\$27\.00/u,
         "Native tree navigation refreshes session cost from the saved branch-summary usage",
       );
       assert.equal(
