@@ -2405,7 +2405,7 @@ async function runHeldMistralVariant(
         assertProbeRetry(
           probeFile,
           cursor,
-          "Provider stopped with: error (server error)",
+          "Provider stopped with: error",
           sessionFile,
           label,
         );
@@ -2575,7 +2575,7 @@ async function runMistralFamily(
       for (const event of errorEnds) {
         assert.equal(
           event.errorMessage,
-          "Provider stopped with: error (server error)",
+          "Provider stopped with: error",
           "Native Mistral finish_reason error keeps Pi's normalized message",
         );
       }
