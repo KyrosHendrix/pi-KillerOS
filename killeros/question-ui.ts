@@ -275,7 +275,6 @@ export async function openQuestionUi(config: {
   ): Promise<string | undefined> {
     checkAbort();
     const size = dialogSize();
-    // Pi reflows native input on resize. Keep its component and in-progress draft.
     const value = await ctx.ui.input(
       truncateToWidth(title, size.width, "…"),
       truncateToWidth(oneLine(placeholder), size.width, "…"),

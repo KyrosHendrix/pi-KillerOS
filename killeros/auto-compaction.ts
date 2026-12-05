@@ -390,7 +390,6 @@ export function registerAutoCompaction(
 
   pi.on("agent_settled", (event, ctx) => {
     goalRequestOwned = false;
-    // Pi aborts the agent when our pending compaction starts.
     if (wasAborted(event) && request?.phase !== "compacting") {
       request = undefined;
       return;

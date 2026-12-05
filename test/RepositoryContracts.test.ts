@@ -268,6 +268,7 @@ test("Bun lint enforces repository rules and ignores", () => {
       path.join(fixture, "scripts/no-comments.allowlist.json"),
       JSON.stringify({
         "Killeros.ts": [allowed],
+        "killeros/banned.ts": [allowed],
       }),
     );
     writeFileSync(
@@ -429,6 +430,12 @@ test("Bun lint enforces repository rules and ignores", () => {
     const moved = lint("scripts/probe.ts");
     assert.equal(moved.status, 1, moved.output);
     assert.match(moved.output, /killeros\(no-comments\)/u);
+
+    writeFileSync(path.join(fixture, "killeros/banned.ts"), accepted);
+    const banned = lint("killeros/banned.ts");
+    assert.equal(banned.status, 1, banned.output);
+    assert.match(banned.output, /Comments are banned in killeros\/banned\.ts/u);
+    assert.match(banned.output, /Remove this source comment/u);
 
     const allowlist: unknown = JSON.parse(
       readFileSync(

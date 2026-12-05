@@ -650,7 +650,6 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
 
   pi.on("agent_end", (event, ctx) => {
     if (ctx.mode !== "tui" || !active) return;
-    // Pi is not idle yet; later settlement handlers can overlap tree navigation.
     active.leafId = ctx.sessionManager.getLeafId();
     const finalAssistant = lastAssistantMessage(event.messages);
     if (finalAssistant) active.stopReason = finalAssistant.stopReason;
@@ -663,7 +662,6 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     active = undefined;
     const model = receiptModelName(settled, ctx.model);
     const changes = await (await settled.collection).finish();
-    // Earlier async session_tree handlers can delay our reset after Pi switches branches.
     if (
       generation !== lifecycleGeneration ||
       !ctx.sessionManager

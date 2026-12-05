@@ -2,54 +2,6 @@
   "Killeros.ts": [
     "/** Output-token budget for /handoff summaries; invalid values fall back to killeros.json, then the default. */"
   ],
-  "killeros/auto-compaction.ts": [
-    "// Pi aborts the agent when our pending compaction starts."
-  ],
-  "killeros/bounded-text.ts": [
-    "/** A transcript component laid out once per width: Pi renders every transcript component on every frame. */"
-  ],
-  "killeros/codex-fast.ts": [
-    "// The hook exposes no dispatched provider/API. Native requests must match the selected model."
-  ],
-  "killeros/file-identity.ts": [
-    "/**\n * Compares Windows file identity from bigint stats. Node's numeric `ino` is a double, so\n * distinct 64-bit file IDs above 2^53 can collapse to one value and hide a swapped file.\n */"
-  ],
-  "killeros/goal-interface.ts": [
-    "// `type: \"string\"` keeps the plain string enum every provider accepts."
-  ],
-  "killeros/goal-settlement.ts": ["// ctx.compact() also aborts the request."],
-  "killeros/goal-state.ts": [
-    "// Goal text limits count Unicode code points, as JSON Schema `maxLength` does when Pi validates tool arguments.",
-    "// Parent segments may traverse symlinks; keep them distinct without filesystem proof.",
-    "// Resolving parent segments lexically can select a different file across a directory symlink."
-  ],
-  "killeros/handoff.ts": [
-    "// A regular user message makes Pi persist the otherwise setup-only child session."
-  ],
-  "killeros/hooks.ts": [
-    "/** @deprecated Use the object-argument form. The positional adapter will be removed in the next major release. */"
-  ],
-  "killeros/passive-git-status.ts": [
-    "/**\n * Whether automatic Git children must start with Node's `windowsHide`. That flag starts a console child with\n * CREATE_NO_WINDOW, which gives it a hidden console of its own and so a second process, conhost.exe, for every\n * Git call. A process that already has a console, visible or hidden, lets its children share it without opening\n * a window, so only a process without one hides them. The console device opens exactly when one is attached.\n */",
-    "/** Revs-only returns empty output for an unborn HEAD; command failures still reject. */",
-    "/**\n * Git normalizes values with --type=bool-or-str, so this matches `--type=bool --get`: the last value of a key\n * wins, a missing key takes Git's default, and any value Git cannot read as a bool fails the scan. The\n * command-line probe key always matches, so the read succeeds when the repository sets none of the keys.\n */",
-    "// Receipts recognize \"not a git repository\" by its text, and translated Git prints it in the user's language.",
-    "// eol controls checkout bytes; text files still normalize CRLF when compared with the index.",
-    "// Match Git's convert_is_binary heuristic, including its terminal EOF exception."
-  ],
-  "killeros/question-ui.ts": [
-    "// Pi reflows native input on resize. Keep its component and in-progress draft."
-  ],
-  "killeros/question.ts": [
-    "// `type: \"string\"` keeps the plain string enum every provider accepts."
-  ],
-  "killeros/shell-ui.ts": [
-    "// Pi resets the terminal title after session binding, before the next render."
-  ],
-  "killeros/worked-for.ts": [
-    "// Pi is not idle yet; later settlement handlers can overlap tree navigation.",
-    "// Earlier async session_tree handlers can delay our reset after Pi switches branches."
-  ],
   "test/Activity.e2e.test.ts": [
     "// Explicit Enter avoids ConPTY translating a bare CR into Shift+Enter.",
     "// Explicit Enter avoids ConPTY translating a bare CR into Shift+Enter."

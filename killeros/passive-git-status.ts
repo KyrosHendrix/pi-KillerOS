@@ -19,12 +19,6 @@ export type PassiveGitRunner = (args: readonly string[]) => Promise<Buffer>;
 
 let consoleAttached: boolean | undefined;
 
-/**
- * Whether automatic Git children must start with Node's `windowsHide`. That flag starts a console child with
- * CREATE_NO_WINDOW, which gives it a hidden console of its own and so a second process, conhost.exe, for every
- * Git call. A process that already has a console, visible or hidden, lets its children share it without opening
- * a window, so only a process without one hides them. The console device opens exactly when one is attached.
- */
 export function hideGitConsole(): boolean {
   if (consoleAttached === undefined) {
     try {
@@ -37,7 +31,6 @@ export function hideGitConsole(): boolean {
   return !consoleAttached;
 }
 
-/** Revs-only returns empty output for an unborn HEAD; command failures still reject. */
 export async function resolvePassiveHead(
   runGit: PassiveGitRunner,
 ): Promise<string> {
@@ -72,11 +65,6 @@ type PassiveWorktreeSettings = Pick<
   "fileMode" | "symlinks"
 > & { autoCrlf: string };
 
-/**
- * Git normalizes values with --type=bool-or-str, so this matches `--type=bool --get`: the last value of a key
- * wins, a missing key takes Git's default, and any value Git cannot read as a bool fails the scan. The
- * command-line probe key always matches, so the read succeeds when the repository sets none of the keys.
- */
 export async function passiveWorktreeSettings(
   runGit: PassiveGitRunner,
 ): Promise<PassiveWorktreeSettings> {
@@ -316,7 +304,6 @@ export function passiveGitEnv(
   if (!hasPath) env.PATH = "";
   env.GIT_OPTIONAL_LOCKS = "0";
   env.GIT_NO_LAZY_FETCH = "1";
-  // Receipts recognize "not a git repository" by its text, and translated Git prints it in the user's language.
   env.LC_ALL = "C";
   return env;
 }
@@ -499,12 +486,10 @@ function matchesIndex(
   if (entry.mode === "120000" || !content.includes(Buffer.from("\r\n")))
     return false;
   const attributes = entry.eolAttributes;
-  // eol controls checkout bytes; text files still normalize CRLF when compared with the index.
   if (attributes === "-text") return false;
   const automatic = attributes.startsWith("text=auto") || !attributes;
   if (!attributes && !["true", "input"].includes(autoCrlf)) return false;
   if (automatic) {
-    // Match Git's convert_is_binary heuristic, including its terminal EOF exception.
     let printable = 0;
     let nonprintable = 0;
     for (let index = 0; index < content.length; index += 1) {

@@ -72,7 +72,6 @@ function addGoalMilliseconds(accumulated: number, interval: number): number {
   return total;
 }
 
-// Goal text limits count Unicode code points, as JSON Schema `maxLength` does when Pi validates tool arguments.
 function codePointCount(value: string): number {
   let length = 0;
   for (const _ of value) length += 1;
@@ -544,7 +543,6 @@ function isPathShapedGoalCandidate(raw: string): boolean {
 
 function goalPathIdentity(filePath: string): string {
   const nativePath = filePath.replaceAll("/", "\\");
-  // Parent segments may traverse symlinks; keep them distinct without filesystem proof.
   const normalized = nativePath.split(path.sep).includes("..")
     ? nativePath
     : path.normalize(nativePath);
@@ -554,7 +552,6 @@ function goalPathIdentity(filePath: string): string {
 function absoluteGoalFilePath(value: string, cwd: string): string {
   if (path.isAbsolute(value) || path.win32.isAbsolute(value)) return value;
   const nativePath = value.replaceAll("/", "\\");
-  // Resolving parent segments lexically can select a different file across a directory symlink.
   return nativePath.split(path.sep).includes("..")
     ? `${path.resolve(cwd)}${path.sep}${nativePath}`
     : path.resolve(cwd, value);

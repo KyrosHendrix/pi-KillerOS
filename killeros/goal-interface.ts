@@ -31,7 +31,6 @@ import type { GoalRuntime } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 const GoalUpdateParams = Type.Object({
-  // `type: "string"` keeps the plain string enum every provider accepts.
   status: Type.Enum(["complete", "continue", "blocked"], {
     type: "string",
     description:

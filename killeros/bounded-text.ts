@@ -5,7 +5,6 @@ import {
   type Component,
 } from "@earendil-works/pi-tui";
 
-/** A transcript component laid out once per width: Pi renders every transcript component on every frame. */
 export abstract class WidthCachedComponent implements Component {
   private cached?: { width: number; lines: string[] };
 

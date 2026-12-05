@@ -248,7 +248,6 @@ function terminateHookProcess(child: HookChildProcess, force: boolean): void {
 export function executeHook(
   options: ExecuteHookOptions,
 ): Promise<HookExecutionResult>;
-/** @deprecated Use the object-argument form. The positional adapter will be removed in the next major release. */
 export function executeHook(
   command: string,
   cwd: string,

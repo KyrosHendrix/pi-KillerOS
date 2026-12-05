@@ -6,19 +6,21 @@ KillerOS is a strict TypeScript extension for the Pi coding agent. It replaces t
 
 `Killeros.ts` registers and connects features. Keep implementation in `killeros/`. Preserve registration order, especially goal settlement before request activity and completion notifications. `test/RepositoryContracts.test.ts` checks that order.
 
-Read `README.md` before changing commands, configuration, requirements, or mode behavior. It owns user guidance and the release process. For Pi integration changes, consult the installed docs and API types in `node_modules/@earendil-works/pi-coding-agent/`.
+Read `README.md` before changing commands, configuration, requirements, or mode behavior. It owns user guidance and the release process.
+
+Use the terms in `GLOSSARY.md` in code, tests, docs, and messages. Its `_Avoid_` lists name rejected synonyms; for example, a handoff produces a handoff summary, not a continuation summary, because continuation means work KillerOS starts without a prompt. Add or change a term there when a change introduces or redefines a concept. Read `docs/adr/` before changing a recorded decision, and record a new ADR there only for a decision that is hard to reverse, surprising, and the result of a real trade-off. For Pi integration changes, consult the installed docs and API types in `node_modules/@earendil-works/pi-coding-agent/`.
 
 Use Node.js and Bun canary for development. Use npm for publication and keep `package-lock.json` as the dependency lockfile. KillerOS supports Windows only.
 
 Before finishing, check each applicable mode and entry point:
 
-- TUI supports interactive UI and questions. RPC supports goals and proactive compaction without TUI components. Print/JSON modes do not support interactive questions, goals, or proactive compaction.
+- TUI supports interactive UI and questions. RPC supports goals and automatic compaction without TUI components. Print/JSON modes do not support interactive questions, goals, or automatic compaction.
 - Preserve Pi's `tuiMode`, `quietStartup`, and user keybindings. Editor movement must not consume fullscreen transcript navigation.
 - Use Pi's native thinking, sampling, MCP, and codemode configuration. KillerOS does not migrate credentials or manage those settings.
 
 ## Keep local files local
 
-`AGENTS.md` is tracked repository guidance. The root `.gitignore` ignores `docs/` and `.pi/`. Do not force-add those directories or change their ignore rules unless asked.
+`AGENTS.md` and `GLOSSARY.md` are tracked repository guidance. The root `.gitignore` ignores `docs/` and `.pi/`, so ADRs in `docs/adr/` stay local and Git cannot restore a deleted one. Do not force-add those directories or change their ignore rules unless asked.
 
 Open known files in ignored paths directly with `read`. Indexed `find` and `grep` may omit them. Keep private verification helpers in ignored locations. The lint configuration in `bunfig.toml` excludes private `.pi/` and `docs/` artifacts.
 
@@ -40,7 +42,7 @@ Check `test/Goals.e2e.test.ts`, `test/CompactionGoals.e2e.test.ts`, `test/GoalLi
 
 ### Receipts, notifications, and Git metadata
 
-Request activity and settled receipts live in `killeros/activity.ts` and `killeros/worked-for.ts`. Completion sounds live in `killeros/notifications.ts`.
+Request activity and receipts live in `killeros/activity.ts` and `killeros/worked-for.ts`. Completion sounds live in `killeros/notifications.ts`.
 
 - Finalize receipts and sounds at `agent_settled`, not an intermediate provider result.
 - Session replacement, reload, and committed tree navigation invalidate pending work and stale contexts. Cancelled navigation preserves valid pending work.

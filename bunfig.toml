@@ -75,6 +75,11 @@ no-unused-vars = [
 prefer-const = ["error", { ignoreReadBeforeAssign = true }]
 
 [[lint.overrides]]
+files = ["killeros/**/*.ts"]
+[lint.overrides.rules]
+"killeros/no-comments" = ["error", { exceptions = false }]
+
+[[lint.overrides]]
 files = ["Killeros.ts", "killeros/**/*.ts"]
 [lint.overrides.rules]
 no-restricted-imports = [
