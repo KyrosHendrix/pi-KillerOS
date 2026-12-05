@@ -1,9 +1,11 @@
+import { Cause, Clock, Effect, Exit, Option, Schema } from "effect";
 import { contentText } from "@earendil-works/pi-ai";
 import {
   BorderedLoader,
   convertToLlm,
   type ExtensionAPI,
   type ExtensionCommandContext,
+  type SessionManager,
   serializeConversation,
   sessionEntryToContextMessages,
 } from "@earendil-works/pi-coding-agent";
@@ -16,6 +18,14 @@ import {
 } from "./settings.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { likelySecretCategory } from "./secret-detector.ts";
+
+type ReplacedSessionContext = Parameters<
+  NonNullable<
+    NonNullable<
+      Parameters<ExtensionCommandContext["newSession"]>[0]
+    >["withSession"]
+  >
+>[0];
 
 const HANDOFF_UNAVAILABLE =
   "/handoff is not available while an agent or /goal is running.";
@@ -57,6 +67,18 @@ type HandoffGenerationResult =
   | { kind: "summary"; summary: string }
   | { kind: "cancelled" }
   | { kind: "error"; error: unknown };
+
+export class HandoffError extends Schema.TaggedError<HandoffError>()(
+  "HandoffError",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+function handoffError(message: string): HandoffError {
+  return new HandoffError({ message, cause: new Error(message) });
+}
 
 function createHandoffRequest(
   conversation: string,
@@ -112,12 +134,17 @@ function unsafeHandoffOutput(summary: string): string | undefined {
     : undefined;
 }
 
-function isPositiveInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
+const positiveIntSchema = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isGreaterThan(0),
+);
+
+function decodePositiveInt(value: unknown): Option.Option<number> {
+  return Schema.decodeUnknownOption(positiveIntSchema)(value);
 }
 
 function positiveIntOr(value: unknown, fallback: number): number {
-  return isPositiveInt(value) ? value : fallback;
+  return Option.getOrElse(decodePositiveInt(value), () => fallback);
 }
 
 function resolveHandoffMaxTokens(
@@ -219,37 +246,39 @@ function handoffAvailable(
   );
 }
 
-function sourceHandoffAvailable(
+const sourceHandoffAvailableEffect = Effect.fnUntraced(function* (
   ctx: ExtensionCommandContext,
   goalRuntime: GoalRuntime,
   sourceSession: string,
   sourceLeaf: string | undefined,
   sourceGoal: GoalState | undefined,
   sourceGeneration: number,
-): boolean {
-  try {
-    return (
-      goalRuntime.lifecycleGeneration === sourceGeneration &&
-      goalRuntime.state === sourceGoal &&
-      ctx.sessionManager.getSessionFile() === sourceSession &&
-      handoffAvailable(ctx, goalRuntime) &&
-      ctx.sessionManager.buildContextEntries().at(-1)?.id === sourceLeaf
-    );
-  } catch {
-    return false;
-  }
-}
+): Effect.fn.Return<boolean> {
+  const checkExit = yield* Effect.exit(
+    Effect.sync(
+      () =>
+        goalRuntime.lifecycleGeneration === sourceGeneration &&
+        goalRuntime.state === sourceGoal &&
+        ctx.sessionManager.getSessionFile() === sourceSession &&
+        handoffAvailable(ctx, goalRuntime) &&
+        ctx.sessionManager.buildContextEntries().at(-1)?.id === sourceLeaf,
+    ),
+  );
+  return Exit.isSuccess(checkExit) ? checkExit.value : false;
+});
 
-function notifyHandoffUnavailable(ctx: ExtensionCommandContext): void {
-  try {
-    ctx.ui.notify(HANDOFF_UNAVAILABLE, "error");
-  } catch {}
-}
+const notifyHandoffUnavailableEffect = Effect.fnUntraced(function* (
+  ctx: ExtensionCommandContext,
+): Effect.fn.Return<void> {
+  yield* Effect.sync(() => ctx.ui.notify(HANDOFF_UNAVAILABLE, "error")).pipe(
+    Effect.catchCause(() => Effect.void),
+  );
+});
 
-function assertHandoffContextReserve(
+function contextReserveProblem(
   ctx: ExtensionCommandContext,
   maxTokens: number,
-): void {
+): string | undefined {
   const usage = readContextUsage(ctx);
   const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow;
   if (
@@ -260,16 +289,15 @@ function assertHandoffContextReserve(
     !Number.isFinite(contextWindow) ||
     contextWindow <= 0
   )
-    return;
+    return undefined;
   const remaining = contextWindow - Math.max(0, usage.tokens);
   if (remaining < maxTokens + HANDOFF_REQUEST_RESERVE_TOKENS) {
-    throw new Error(
-      "The session does not have enough context space for this handoff. Run /compact or lower handoffMaxTokens.",
-    );
+    return "The session does not have enough context space for this handoff. Run /compact or lower handoffMaxTokens.";
   }
+  return undefined;
 }
 
-async function generateHandoffSummary(
+const generateHandoffSummaryEffect = Effect.fnUntraced(function* (
   ctx: ExtensionCommandContext,
   conversation: string,
   focus: string,
@@ -278,51 +306,292 @@ async function generateHandoffSummary(
     signal?: AbortSignal;
     sourceGoal?: HandoffGoalSnapshot;
   },
-): Promise<string> {
-  if (!ctx.model) throw new Error("No current model is available");
+): Effect.fn.Return<string, HandoffError> {
+  const model = ctx.model;
+  if (!model) return yield* handoffError("No current model is available");
 
-  options.signal?.throwIfAborted();
-  assertHandoffContextReserve(ctx, options.maxTokens);
+  yield* Effect.try({
+    try: () => options.signal?.throwIfAborted(),
+    catch: (cause) => new HandoffError({ message: errorMessage(cause), cause }),
+  });
+  const reserveProblem = contextReserveProblem(ctx, options.maxTokens);
+  if (reserveProblem) return yield* handoffError(reserveProblem);
 
-  const response = await ctx.modelRegistry.complete(
-    ctx.model,
-    {
-      systemPrompt: HANDOFF_SYSTEM_PROMPT,
-      messages: [
+  const timestamp = yield* Clock.currentTimeMillis;
+  const skills = yield* Effect.try({
+    try: () => ctx.getSystemPromptOptions().skills ?? [],
+    catch: (cause) => new HandoffError({ message: errorMessage(cause), cause }),
+  });
+  const response = yield* Effect.tryPromise({
+    try: (signal) =>
+      ctx.modelRegistry.complete(
+        model,
         {
-          role: "user",
-          content: createHandoffRequest(
-            conversation,
-            focus,
-            ctx.getSystemPromptOptions().skills ?? [],
-            options.sourceGoal,
-          ),
-          timestamp: Date.now(),
+          systemPrompt: HANDOFF_SYSTEM_PROMPT,
+          messages: [
+            {
+              role: "user",
+              content: createHandoffRequest(
+                conversation,
+                focus,
+                skills,
+                options.sourceGoal,
+              ),
+              timestamp,
+            },
+          ],
         },
-      ],
-    },
-    {
-      maxTokens: options.maxTokens,
-      signal: options.signal,
-    },
-  );
+        {
+          maxTokens: options.maxTokens,
+          signal: options.signal ?? signal,
+        },
+      ),
+    catch: (cause) => new HandoffError({ message: errorMessage(cause), cause }),
+  });
   if (response.stopReason === "error")
-    throw new Error(response.errorMessage || "Handoff summary failed");
+    return yield* handoffError(
+      response.errorMessage || "Handoff summary failed",
+    );
   if (response.stopReason === "length") {
-    throw new Error(
+    return yield* handoffError(
       `The handoff summary exceeded its ${options.maxTokens}-token output budget. Shorten the source session or raise the handoff token budget.`,
     );
   }
   if (response.stopReason !== "stop")
-    throw new Error("The handoff summary did not finish");
+    return yield* handoffError("The handoff summary did not finish");
 
   const summary = safeTerminalText(contentText(response.content)).trim();
-  if (!summary) throw new Error("The handoff summary was empty");
+  if (!summary) return yield* handoffError("The handoff summary was empty");
   const unsafe = unsafeHandoffOutput(summary);
   if (unsafe)
-    throw new Error(`The handoff summary contained unsafe content: ${unsafe}`);
+    return yield* handoffError(
+      `The handoff summary contained unsafe content: ${unsafe}`,
+    );
   return summary;
-}
+});
+
+type PreparedHandoff =
+  { kind: "ready"; document: string; focus: string } | { kind: "reported" };
+
+const prepareHandoffEffect = Effect.fnUntraced(function* (
+  ctx: ExtensionCommandContext,
+  goalRuntime: GoalRuntime,
+  args: string,
+  handoffMaxTokens: number | undefined,
+  sourceSession: string,
+): Effect.fn.Return<PreparedHandoff, HandoffError> {
+  const entries = ctx.sessionManager.buildContextEntries();
+  const sourceLeaf = entries.at(-1)?.id;
+  const sourceGeneration = goalRuntime.lifecycleGeneration;
+  const sourceState = goalRuntime.state;
+  const sourceGoal: HandoffGoalSnapshot | undefined = sourceState
+    ? {
+        objective: sourceState.objective,
+        status: sourceState.status,
+        lastDecision: sourceState.lastDecision,
+        deliverablePath: sourceState.verification?.path,
+      }
+    : undefined;
+  const sessionManager = ctx.sessionManager as typeof ctx.sessionManager & {
+    buildSessionProjection?: () => {
+      messages: ReturnType<typeof sessionEntryToContextMessages>;
+    };
+  };
+  const messages =
+    typeof sessionManager.buildSessionProjection === "function"
+      ? sessionManager.buildSessionProjection().messages
+      : entries.flatMap(sessionEntryToContextMessages);
+  const conversation = serializeConversation(convertToLlm(messages));
+  if (!conversation.trim())
+    return yield* Effect.die(
+      new Error("No usable session context is available"),
+    );
+  const focus = safeTerminalText(args).trim();
+  let maxTokens: number;
+  const decodedOverride = decodePositiveInt(handoffMaxTokens);
+  if (Option.isSome(decodedOverride)) {
+    maxTokens = decodedOverride.value;
+  } else {
+    const settingsExit = yield* Effect.exit(
+      createKillerosSettingsStore().loadEffect(),
+    );
+    let settings: KillerosSettings = {};
+    if (Exit.isFailure(settingsExit)) {
+      ctx.ui.notify(
+        `killeros.json could not be read; using the default handoff budget: ${errorMessage(Cause.squash(settingsExit.cause))}`,
+        "warning",
+      );
+    } else {
+      settings = settingsExit.value;
+    }
+    maxTokens = resolveHandoffMaxTokens(settings);
+  }
+  const generation: HandoffGenerationResult =
+    ctx.mode === "tui"
+      ? yield* Effect.tryPromise({
+          try: () =>
+            ctx.ui.custom<HandoffGenerationResult>(
+              (tui, theme, _keybindings, done) => {
+                const loader = new BorderedLoader(
+                  tui,
+                  theme,
+                  "Generating handoff...",
+                );
+                let settled = false;
+                const finish = (result: HandoffGenerationResult): void => {
+                  if (settled) return;
+                  settled = true;
+                  done(result);
+                };
+                loader.onAbort = () => finish({ kind: "cancelled" });
+                Effect.runFork(
+                  generateHandoffSummaryEffect(ctx, conversation, focus, {
+                    maxTokens,
+                    signal: loader.signal,
+                    sourceGoal,
+                  }).pipe(
+                    Effect.tap((summary) =>
+                      Effect.sync(() => finish({ kind: "summary", summary })),
+                    ),
+                    Effect.catchCause((cause) =>
+                      Effect.sync(() =>
+                        finish({
+                          kind: "error",
+                          error: Cause.squash(cause),
+                        }),
+                      ),
+                    ),
+                  ),
+                );
+                return loader;
+              },
+            ),
+          catch: (cause) =>
+            new HandoffError({ message: errorMessage(cause), cause }),
+        })
+      : {
+          kind: "summary",
+          summary: yield* generateHandoffSummaryEffect(
+            ctx,
+            conversation,
+            focus,
+            { maxTokens, sourceGoal },
+          ),
+        };
+  if (generation.kind === "cancelled") {
+    ctx.ui.notify("Handoff cancelled", "info");
+    return { kind: "reported" };
+  }
+  if (generation.kind === "error") return yield* Effect.die(generation.error);
+
+  const document = handoffDocument(generation.summary);
+  if (!hasRequiredHandoffContent(document, focus, sourceGoal)) {
+    return yield* handoffError(
+      sourceGoal
+        ? "The handoff summary did not contain every required section or preserve the saved goal"
+        : "The handoff summary did not contain every required section",
+    );
+  }
+  if (
+    !(yield* sourceHandoffAvailableEffect(
+      ctx,
+      goalRuntime,
+      sourceSession,
+      sourceLeaf,
+      sourceState,
+      sourceGeneration,
+    ))
+  ) {
+    yield* notifyHandoffUnavailableEffect(ctx);
+    return { kind: "reported" };
+  }
+  return { kind: "ready", document, focus };
+});
+
+const handoffCommandEffect = Effect.fnUntraced(function* (
+  args: string,
+  ctx: ExtensionCommandContext,
+  goalRuntime: GoalRuntime,
+  handoffMaxTokens: number | undefined,
+): Effect.fn.Return<void> {
+  if (!handoffAvailable(ctx, goalRuntime)) {
+    yield* notifyHandoffUnavailableEffect(ctx);
+    return;
+  }
+
+  const sourceSession = ctx.sessionManager.getSessionFile();
+  if (!sourceSession) {
+    ctx.ui.notify("Handoff requires a saved session", "error");
+    return;
+  }
+  const sourceName = ctx.sessionManager.getSessionName();
+
+  const prepareExit = yield* Effect.exit(
+    prepareHandoffEffect(
+      ctx,
+      goalRuntime,
+      args,
+      handoffMaxTokens,
+      sourceSession,
+    ),
+  );
+  if (Exit.isFailure(prepareExit)) {
+    reportError(ctx, "Handoff failed", Cause.squash(prepareExit.cause));
+    return;
+  }
+  const prepared = prepareExit.value;
+  if (prepared.kind === "reported") return;
+  const { document, focus } = prepared;
+
+  const setupState: { failure?: { error: unknown } } = {};
+  const setupEffect = (sessionManager: SessionManager) =>
+    Effect.gen(function* (): Effect.fn.Return<void> {
+      const timestamp = yield* Clock.currentTimeMillis;
+      sessionManager.appendMessage({
+        role: "user",
+        content: document,
+        timestamp,
+      });
+      sessionManager.appendSessionInfo(
+        sessionName(sourceName, focus, document),
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => {
+          setupState.failure = { error: Cause.squash(cause) };
+        }),
+      ),
+    );
+  const withSessionEffect = (destination: ReplacedSessionContext) =>
+    Effect.gen(function* (): Effect.fn.Return<void> {
+      if (setupState.failure) {
+        reportError(destination, "Handoff failed", setupState.failure.error);
+        return;
+      }
+      destination.ui.notify("Handoff ready in a new session", "info");
+    });
+
+  const newSessionExit = yield* Effect.exit(
+    Effect.tryPromise({
+      try: () =>
+        ctx.newSession({
+          parentSession: sourceSession,
+          setup: (sessionManager) =>
+            Effect.runPromise(setupEffect(sessionManager)),
+          withSession: (destination) =>
+            Effect.runPromise(withSessionEffect(destination)),
+        }),
+      catch: (cause) => cause,
+    }),
+  );
+  if (Exit.isFailure(newSessionExit)) {
+    const error: unknown = Cause.squash(newSessionExit.cause);
+    const reportExit = yield* Effect.exit(
+      Effect.sync(() => reportError(ctx, "Handoff failed", error)),
+    );
+    if (Exit.isFailure(reportExit)) return yield* Effect.die(error);
+  }
+});
 
 export function registerHandoff(
   pi: ExtensionAPI,
@@ -331,163 +600,9 @@ export function registerHandoff(
 ): void {
   pi.registerCommand("handoff", {
     description: "Create a fresh session with a continuation handoff",
-    handler: async (args, ctx) => {
-      if (!handoffAvailable(ctx, goalRuntime)) {
-        notifyHandoffUnavailable(ctx);
-        return;
-      }
-
-      const sourceSession = ctx.sessionManager.getSessionFile();
-      if (!sourceSession) {
-        ctx.ui.notify("Handoff requires a saved session", "error");
-        return;
-      }
-      const sourceName = ctx.sessionManager.getSessionName();
-
-      let document: string;
-      let focus: string;
-      try {
-        const entries = ctx.sessionManager.buildContextEntries();
-        const sourceLeaf = entries.at(-1)?.id;
-        const sourceGeneration = goalRuntime.lifecycleGeneration;
-        const sourceState = goalRuntime.state;
-        const sourceGoal: HandoffGoalSnapshot | undefined = sourceState
-          ? {
-              objective: sourceState.objective,
-              status: sourceState.status,
-              lastDecision: sourceState.lastDecision,
-              deliverablePath: sourceState.verification?.path,
-            }
-          : undefined;
-        const sessionManager =
-          ctx.sessionManager as typeof ctx.sessionManager & {
-            buildSessionProjection?: () => {
-              messages: ReturnType<typeof sessionEntryToContextMessages>;
-            };
-          };
-        const messages =
-          typeof sessionManager.buildSessionProjection === "function"
-            ? sessionManager.buildSessionProjection().messages
-            : entries.flatMap(sessionEntryToContextMessages);
-        const conversation = serializeConversation(convertToLlm(messages));
-        if (!conversation.trim())
-          throw new Error("No usable session context is available");
-        focus = safeTerminalText(args).trim();
-        let maxTokens = handoffMaxTokens;
-        if (!isPositiveInt(maxTokens)) {
-          let settings: KillerosSettings = {};
-          try {
-            settings = createKillerosSettingsStore().load();
-          } catch (error) {
-            ctx.ui.notify(
-              `killeros.json could not be read; using the default handoff budget: ${errorMessage(error)}`,
-              "warning",
-            );
-          }
-          maxTokens = resolveHandoffMaxTokens(settings);
-        }
-        const generation =
-          ctx.mode === "tui"
-            ? await ctx.ui.custom<HandoffGenerationResult>(
-                (tui, theme, _keybindings, done) => {
-                  const loader = new BorderedLoader(
-                    tui,
-                    theme,
-                    "Generating handoff...",
-                  );
-                  let settled = false;
-                  const finish = (result: HandoffGenerationResult): void => {
-                    if (settled) return;
-                    settled = true;
-                    done(result);
-                  };
-                  loader.onAbort = () => finish({ kind: "cancelled" });
-                  generateHandoffSummary(ctx, conversation, focus, {
-                    maxTokens,
-                    signal: loader.signal,
-                    sourceGoal,
-                  })
-                    .then((summary) => finish({ kind: "summary", summary }))
-                    .catch((error: unknown) =>
-                      finish({ kind: "error", error }),
-                    );
-                  return loader;
-                },
-              )
-            : ({
-                kind: "summary",
-                summary: await generateHandoffSummary(
-                  ctx,
-                  conversation,
-                  focus,
-                  { maxTokens, sourceGoal },
-                ),
-              } as const);
-        if (generation.kind === "cancelled") {
-          ctx.ui.notify("Handoff cancelled", "info");
-          return;
-        }
-        if (generation.kind === "error") throw generation.error;
-
-        document = handoffDocument(generation.summary);
-        if (!hasRequiredHandoffContent(document, focus, sourceGoal)) {
-          throw new Error(
-            sourceGoal
-              ? "The handoff summary did not contain every required section or preserve the saved goal"
-              : "The handoff summary did not contain every required section",
-          );
-        }
-        if (
-          !sourceHandoffAvailable(
-            ctx,
-            goalRuntime,
-            sourceSession,
-            sourceLeaf,
-            sourceState,
-            sourceGeneration,
-          )
-        ) {
-          notifyHandoffUnavailable(ctx);
-          return;
-        }
-      } catch (error) {
-        reportError(ctx, "Handoff failed", error);
-        return;
-      }
-
-      let setupFailure: { error: unknown } | undefined;
-      try {
-        await ctx.newSession({
-          parentSession: sourceSession,
-          setup: async (sessionManager) => {
-            try {
-              sessionManager.appendMessage({
-                role: "user",
-                content: document,
-                timestamp: Date.now(),
-              });
-              sessionManager.appendSessionInfo(
-                sessionName(sourceName, focus, document),
-              );
-            } catch (error) {
-              setupFailure = { error };
-            }
-          },
-          withSession: async (destination) => {
-            if (setupFailure) {
-              reportError(destination, "Handoff failed", setupFailure.error);
-              return;
-            }
-            destination.ui.notify("Handoff ready in a new session", "info");
-          },
-        });
-      } catch (error) {
-        try {
-          reportError(ctx, "Handoff failed", error);
-        } catch {
-          throw error;
-        }
-      }
-    },
+    handler: (args, ctx) =>
+      Effect.runPromise(
+        handoffCommandEffect(args, ctx, goalRuntime, handoffMaxTokens),
+      ),
   });
 }

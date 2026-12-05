@@ -3093,7 +3093,7 @@ const readPlan=()=>JSON.parse(fs.readFileSync(plan,"utf8"));
 const wait=async name=>{for(let i=0;i<1000;i++){if(fs.existsSync(file(name)))return;await new Promise(r=>setTimeout(r,10));}throw new Error("Boundary gate timeout "+name);};
 boundary.wrapper??=async function(target,...args){
  const p=readPlan(), stack=new Error().stack??"";
- if(boundary.requestStarted&&p.armed&&boundary.intercepted!==p.id&&String(target)===${JSON.stringify(path.join(family.project, "baseline.txt"))}&&stack.includes("change-receipt")){
+ if(boundary.requestStarted&&p.armed&&boundary.intercepted!==p.id&&String(target)===${JSON.stringify(family.project)}+${JSON.stringify(path.sep)}+"parked-"+p.id+".txt"){
   boundary.intercepted=p.id;fs.writeFileSync(file("entered-"+p.id),JSON.stringify({stack}));
   await wait("release-"+p.id);
  }
@@ -3217,7 +3217,7 @@ export default function(pi){
             { signal: t.signal },
           );
           writeFileSync(
-            path.join(family.project, "baseline.txt"),
+            path.join(family.project, `parked-${id}.txt`),
             `changed ${id}\n`,
           );
           release();
@@ -3233,8 +3233,8 @@ export default function(pi){
           );
           assert.match(
             String(entered.stack),
-            /change-receipt/u,
-            "The real receipt scan, not a footer read, is parked",
+            /passive-git-status/u,
+            "Only the receipt scan opens untracked content; the footer reads untracked paths without opening them",
           );
           if (failedScan)
             writeFileSync(

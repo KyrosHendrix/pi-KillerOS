@@ -27,7 +27,7 @@ import { entryUsage, lastAssistantMessage, wasAborted } from "./pi-context.ts";
 import { formatTokens, modelDisplayName } from "./display.ts";
 import { errorMessage } from "./errors.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
-import { isRecord } from "./guards.ts";
+import { Clock, Effect, Predicate } from "effect";
 
 const WORKED_FOR_ENTRY_TYPE = "killeros-worked-for";
 const MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -84,7 +84,7 @@ function isWorkedForOutcome(value: unknown): value is WorkedForOutcome {
 
 function integer(value: unknown): value is number {
   return (
-    typeof value === "number" &&
+    Predicate.isNumber(value) &&
     Number.isFinite(value) &&
     Number.isInteger(value) &&
     value >= 0
@@ -96,11 +96,11 @@ function positiveInteger(value: unknown): value is number {
 }
 
 function positiveDuration(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0;
+  return Predicate.isNumber(value) && Number.isFinite(value) && value > 0;
 }
 
 function validPath(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.includes("\0"))
+  if (!Predicate.isString(value) || value.length === 0 || value.includes("\0"))
     return false;
   if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value))
     return false;
@@ -109,7 +109,7 @@ function validPath(value: unknown): value is string {
 
 function parseFile(value: unknown): ChangedFile | undefined {
   if (
-    !isRecord(value) ||
+    !Predicate.isObject(value) ||
     !validPath(value.path) ||
     !integer(value.additions) ||
     !integer(value.deletions)
@@ -148,7 +148,7 @@ function parseFile(value: unknown): ChangedFile | undefined {
 }
 
 function parseChanges(value: unknown): ChangeSummary | undefined {
-  if (!isRecord(value)) return undefined;
+  if (!Predicate.isObject(value)) return undefined;
   if (value.state === "unavailable") {
     const reason = CHANGE_UNAVAILABLE_REASONS.find(
       (candidate) => candidate === value.reason,
@@ -188,7 +188,7 @@ function parseChanges(value: unknown): ChangeSummary | undefined {
 }
 
 function parseModelName(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > 200) return undefined;
+  if (!Predicate.isString(value) || value.length > 200) return undefined;
   const sanitized = safeTerminalText(value).replaceAll("\n", "").trim();
   return sanitized || undefined;
 }
@@ -213,7 +213,7 @@ function parseV4(
     !changes ||
     !Array.isArray(data.checks) ||
     data.checks.length > MAX_RECEIPT_CHECKS ||
-    !isRecord(data.omittedChecks) ||
+    !Predicate.isObject(data.omittedChecks) ||
     !integer(data.omittedChecks.passed) ||
     !integer(data.omittedChecks.failed)
   )
@@ -226,7 +226,7 @@ function parseV4(
   const checks: CheckAttempt[] = [];
   for (const check of data.checks) {
     if (
-      !isRecord(check) ||
+      !Predicate.isObject(check) ||
       (check.outcome !== "passed" && check.outcome !== "failed")
     )
       return undefined;
@@ -272,7 +272,7 @@ function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
     let total = 0;
     for (const entry of ctx.sessionManager.getEntries()) {
       const tokens = entryUsage(entry)?.totalTokens;
-      if (typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0)
+      if (Predicate.isNumber(tokens) && Number.isFinite(tokens) && tokens > 0)
         total += tokens;
     }
     return total;
@@ -296,11 +296,15 @@ function formatWorkedForDuration(milliseconds: number): string {
 function parseWorkedForEntryData(
   data: unknown,
 ): WorkedForEntryData | undefined {
-  if (!isRecord(data) || !("version" in data) || !("milliseconds" in data))
+  if (
+    !Predicate.isObject(data) ||
+    !("version" in data) ||
+    !("milliseconds" in data)
+  )
     return undefined;
   if (data.version === 4) return parseV4(data);
   if (
-    typeof data.milliseconds !== "number" ||
+    !Predicate.isNumber(data.milliseconds) ||
     !Number.isFinite(data.milliseconds) ||
     data.milliseconds < 0
   )
@@ -317,7 +321,7 @@ function parseWorkedForEntryData(
     };
   if (
     data.version !== 3 ||
-    typeof data.tokens !== "number" ||
+    !Predicate.isNumber(data.tokens) ||
     !Number.isFinite(data.tokens) ||
     data.tokens < 0
   )
@@ -562,38 +566,63 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     },
   );
 
-  const resetForBranch = async (): Promise<void> => {
-    lifecycleGeneration += 1;
-    const stale = active;
-    active = undefined;
-    collectionNoticeShown = false;
-    if (stale) await (await stale.collection).dispose();
-  };
+  const resetForBranch = (): Promise<void> =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        lifecycleGeneration += 1;
+        const stale = active;
+        active = undefined;
+        collectionNoticeShown = false;
+        if (stale) {
+          const collection = yield* Effect.tryPromise({
+            try: () => stale.collection,
+            catch: (cause) => cause,
+          });
+          yield* Effect.tryPromise({
+            try: () => collection.dispose(),
+            catch: (cause) => cause,
+          });
+        }
+      }),
+    );
   pi.on("session_start", resetForBranch);
   pi.on("session_tree", resetForBranch);
 
-  pi.on("agent_start", async (_event, ctx) => {
-    if (ctx.mode !== "tui" || active || !ctx.isProjectTrusted()) return;
-    const state: ActiveReceipt = {
-      leafId: ctx.sessionManager.getLeafId(),
-      startedAt: Date.now(),
-      startedTokens: sessionTokenTotal(ctx),
-      stopReason: undefined,
-      collection: beginChangeReceipt(ctx.cwd),
-      checks: [],
-      omittedChecks: { passed: 0, failed: 0 },
-      modelProvider: undefined,
-      modelId: undefined,
-      modelMismatch: false,
-      outputTokens: 0,
-      responseMilliseconds: 0,
-      responseStartedAt: undefined,
-      throughputInvalid: false,
-    };
-    active = state;
-    const collection = await state.collection;
-    if (active !== state) await collection.dispose();
-  });
+  pi.on("agent_start", (_event, ctx) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        if (ctx.mode !== "tui" || active || !ctx.isProjectTrusted()) return;
+        const startedAt = yield* Clock.currentTimeMillis;
+        const state: ActiveReceipt = {
+          leafId: ctx.sessionManager.getLeafId(),
+          startedAt,
+          startedTokens: sessionTokenTotal(ctx),
+          stopReason: undefined,
+          collection: beginChangeReceipt(ctx.cwd),
+          checks: [],
+          omittedChecks: { passed: 0, failed: 0 },
+          modelProvider: undefined,
+          modelId: undefined,
+          modelMismatch: false,
+          outputTokens: 0,
+          responseMilliseconds: 0,
+          responseStartedAt: undefined,
+          throughputInvalid: false,
+        };
+        active = state;
+        const collection = yield* Effect.tryPromise({
+          try: () => state.collection,
+          catch: (cause) => cause,
+        });
+        if (active !== state) {
+          yield* Effect.tryPromise({
+            try: () => collection.dispose(),
+            catch: (cause) => cause,
+          });
+        }
+      }),
+    ),
+  );
 
   pi.on("message_start", (event, ctx) => {
     if (ctx.mode !== "tui" || !active || event.message.role !== "assistant")
@@ -609,9 +638,9 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     const requestedModelId: unknown = event.message.model;
     const responseModelId: unknown = event.message.responseModel;
     if (
-      typeof provider !== "string" ||
-      typeof requestedModelId !== "string" ||
-      (responseModelId !== undefined && typeof responseModelId !== "string")
+      !Predicate.isString(provider) ||
+      !Predicate.isString(requestedModelId) ||
+      (responseModelId !== undefined && !Predicate.isString(responseModelId))
     )
       active.modelMismatch = true;
     else {
@@ -655,74 +684,108 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     if (finalAssistant) active.stopReason = finalAssistant.stopReason;
   });
 
-  pi.on("agent_settled", async (event, ctx) => {
-    if (!active || ctx.mode !== "tui") return;
-    const settled = active;
-    const generation = lifecycleGeneration;
-    active = undefined;
-    const model = receiptModelName(settled, ctx.model);
-    const changes = await (await settled.collection).finish();
-    if (
-      generation !== lifecycleGeneration ||
-      !ctx.sessionManager
-        .getBranch()
-        .some((entry) => entry.id === settled.leafId)
-    )
-      return;
-    if (
-      changes.state === "unavailable" &&
-      changes.reason !== "not-git" &&
-      changes.reason !== "head-changed" &&
-      changes.reason !== "timeout" &&
-      !collectionNoticeShown
-    ) {
-      collectionNoticeShown = true;
-      ctx.ui.notify(`Change receipt unavailable: ${changes.reason}`, "warning");
-    }
-    const settledTokens = sessionTokenTotal(ctx);
-    const outcome = wasAborted(event)
-      ? "stopped"
-      : workedForOutcome(settled.stopReason);
-    const throughput =
-      outcome === "done" &&
-      !settled.throughputInvalid &&
-      settled.responseStartedAt === undefined &&
-      positiveInteger(settled.outputTokens) &&
-      positiveDuration(settled.responseMilliseconds)
-        ? {
-            outputTokens: settled.outputTokens,
-            responseMilliseconds: settled.responseMilliseconds,
-          }
-        : {};
-    const data = fitPayload({
-      version: 4,
-      milliseconds: Math.max(0, Date.now() - settled.startedAt),
-      outcome,
-      tokens:
-        settled.startedTokens === undefined || settledTokens === undefined
-          ? 0
-          : Math.max(0, settledTokens - settled.startedTokens),
-      changes,
-      checks: settled.checks,
-      omittedChecks: settled.omittedChecks,
-      ...(model ? { model } : {}),
-      ...throughput,
-    });
-    try {
-      pi.appendEntry<WorkedForEntryDataV4>(WORKED_FOR_ENTRY_TYPE, data);
-    } catch (error) {
-      ctx.ui.notify(
-        `Worked-for timing could not be saved: ${errorMessage(error)}`,
-        "error",
-      );
-    }
-  });
+  pi.on("agent_settled", (event, ctx) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        if (!active || ctx.mode !== "tui") return;
+        const settled = active;
+        const generation = lifecycleGeneration;
+        active = undefined;
+        const model = receiptModelName(settled, ctx.model);
+        const changes = yield* Effect.tryPromise({
+          try: () =>
+            settled.collection.then((collection) => collection.finish()),
+          catch: (cause) => cause,
+        });
+        if (
+          generation !== lifecycleGeneration ||
+          !ctx.sessionManager
+            .getBranch()
+            .some((entry) => entry.id === settled.leafId)
+        )
+          return;
+        if (
+          changes.state === "unavailable" &&
+          changes.reason !== "not-git" &&
+          changes.reason !== "head-changed" &&
+          changes.reason !== "timeout" &&
+          !collectionNoticeShown
+        ) {
+          collectionNoticeShown = true;
+          ctx.ui.notify(
+            `Change receipt unavailable: ${changes.reason}`,
+            "warning",
+          );
+        }
+        const settledTokens = sessionTokenTotal(ctx);
+        const outcome = wasAborted(event)
+          ? "stopped"
+          : workedForOutcome(settled.stopReason);
+        const throughput =
+          outcome === "done" &&
+          !settled.throughputInvalid &&
+          settled.responseStartedAt === undefined &&
+          positiveInteger(settled.outputTokens) &&
+          positiveDuration(settled.responseMilliseconds)
+            ? {
+                outputTokens: settled.outputTokens,
+                responseMilliseconds: settled.responseMilliseconds,
+              }
+            : {};
+        const settledAt = yield* Clock.currentTimeMillis;
+        const data = fitPayload({
+          version: 4,
+          milliseconds: Math.max(0, settledAt - settled.startedAt),
+          outcome,
+          tokens:
+            settled.startedTokens === undefined || settledTokens === undefined
+              ? 0
+              : Math.max(0, settledTokens - settled.startedTokens),
+          changes,
+          checks: settled.checks,
+          omittedChecks: settled.omittedChecks,
+          ...(model ? { model } : {}),
+          ...throughput,
+        });
+        yield* Effect.try({
+          try: () => {
+            pi.appendEntry<WorkedForEntryDataV4>(WORKED_FOR_ENTRY_TYPE, data);
+          },
+          catch: (cause) => cause,
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              ctx.ui.notify(
+                `Worked-for timing could not be saved: ${errorMessage(error)}`,
+                "error",
+              );
+            }),
+          ),
+        );
+      }),
+    ),
+  );
 
-  pi.on("session_shutdown", async () => {
-    lifecycleGeneration += 1;
-    const stale = active;
-    active = undefined;
-    if (stale) await (await stale.collection).dispose();
-    disposeChangeReceipts();
-  });
+  pi.on("session_shutdown", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        lifecycleGeneration += 1;
+        const stale = active;
+        active = undefined;
+        if (stale) {
+          const collection = yield* Effect.tryPromise({
+            try: () => stale.collection,
+            catch: (cause) => cause,
+          });
+          yield* Effect.tryPromise({
+            try: () => collection.dispose(),
+            catch: (cause) => cause,
+          });
+        }
+        yield* Effect.sync(() => {
+          disposeChangeReceipts();
+        });
+      }),
+    ),
+  );
 }

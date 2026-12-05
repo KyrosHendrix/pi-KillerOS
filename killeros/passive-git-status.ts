@@ -10,12 +10,70 @@ import {
 import { spawn } from "node:child_process";
 import { lstat, open, readlink } from "node:fs/promises";
 import path from "node:path";
+import { Effect, Schema } from "effect";
 import { hasErrorCode } from "./errors.ts";
 
 export const WORKTREE_CONTENT_LIMIT = 128 * 1024 * 1024;
 const PASSIVE_METADATA_ARGS = ["-c", "core.fsmonitor=false"] as const;
+const GIT_TIMEOUT_MS = 5_000;
+const GIT_OUTPUT_LIMIT = 16 * 1024 * 1024;
+
+export class PassiveGitFailure extends Error {
+  readonly reason: "error" | "timeout" | "too-large";
+  readonly stderr: Buffer;
+
+  constructor(reason: PassiveGitFailure["reason"], stderr = Buffer.alloc(0)) {
+    super(reason);
+    this.reason = reason;
+    this.stderr = stderr;
+  }
+}
+
+export class PassiveGitScanError extends Schema.TaggedError<PassiveGitScanError>()(
+  "PassiveGitScanError",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+export type PassiveGitEffectError = PassiveGitFailure | PassiveGitScanError;
+
+function toPassiveGitError(cause: unknown): PassiveGitEffectError {
+  if (
+    cause instanceof PassiveGitFailure ||
+    cause instanceof PassiveGitScanError
+  )
+    return cause;
+  return new PassiveGitScanError({
+    message: cause instanceof Error ? cause.message : String(cause),
+    cause,
+  });
+}
+
+function hasPassiveCode(error: PassiveGitEffectError, code: string): boolean {
+  return (
+    hasErrorCode(error, code) ||
+    (error instanceof PassiveGitScanError && hasErrorCode(error.cause, code))
+  );
+}
 
 export type PassiveGitRunner = (args: readonly string[]) => Promise<Buffer>;
+
+export type PassiveGitRunnerEffect = (
+  args: readonly string[],
+) => Effect.Effect<Buffer, PassiveGitEffectError>;
+
+function runnerEffect(runGit: PassiveGitRunner): PassiveGitRunnerEffect {
+  return (args) =>
+    Effect.tryPromise({ try: () => runGit(args), catch: toPassiveGitError });
+}
+
+function decodeBufferEffect(
+  buffer: Buffer,
+): Effect.Effect<string, PassiveGitEffectError> {
+  return Effect.try({ try: () => decode(buffer), catch: toPassiveGitError });
+}
 
 let consoleAttached: boolean | undefined;
 
@@ -31,16 +89,19 @@ export function hideGitConsole(): boolean {
   return !consoleAttached;
 }
 
-export async function resolvePassiveHead(
-  runGit: PassiveGitRunner,
-): Promise<string> {
-  const head = decode(
-    await runGit(["rev-parse", "--revs-only", "--end-of-options", "HEAD"]),
-  ).trim();
+export const resolvePassiveHeadEffect = Effect.fn(
+  "passiveGit.resolvePassiveHead",
+)(function* (runGit: PassiveGitRunnerEffect) {
+  const head = (yield* decodeBufferEffect(
+    yield* runGit(["rev-parse", "--revs-only", "--end-of-options", "HEAD"]),
+  )).trim();
   if (head && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(head))
-    throw new Error("invalid HEAD");
+    return yield* new PassiveGitScanError({
+      message: "invalid HEAD",
+      cause: new Error("invalid HEAD"),
+    });
   return head || "(initial)";
-}
+});
 
 export type PassiveWorktreeFile = {
   path: string;
@@ -65,11 +126,11 @@ type PassiveWorktreeSettings = Pick<
   "fileMode" | "symlinks"
 > & { autoCrlf: string };
 
-export async function passiveWorktreeSettings(
-  runGit: PassiveGitRunner,
-): Promise<PassiveWorktreeSettings> {
-  const output = decode(
-    await runGit([
+export const passiveWorktreeSettingsEffect = Effect.fn(
+  "passiveGit.passiveWorktreeSettings",
+)(function* (runGit: PassiveGitRunnerEffect) {
+  const output = yield* decodeBufferEffect(
+    yield* runGit([
       "-c",
       "killeros.probe=true",
       "config",
@@ -89,20 +150,37 @@ export async function passiveWorktreeSettings(
       separator < 0 ? "true" : record.slice(separator + 1),
     ]);
   }
-  if (!values.has("killeros.probe")) throw new Error("incomplete Git settings");
-  const bool = (key: string): boolean => {
+  if (!values.has("killeros.probe"))
+    return yield* new PassiveGitScanError({
+      message: "incomplete Git settings",
+      cause: new Error("incomplete Git settings"),
+    });
+  const bool = (key: string): boolean | PassiveGitScanError => {
     const all = values.get(key) ?? ["true"];
     if (all.some((value) => value !== "true" && value !== "false"))
-      throw new Error(`invalid ${key}`);
+      return new PassiveGitScanError({
+        message: `invalid ${key}`,
+        cause: new Error(`invalid ${key}`),
+      });
     return all.at(-1) === "true";
   };
+  const fileMode = bool("core.filemode");
+  if (fileMode instanceof PassiveGitScanError) return yield* fileMode;
+  const symlinks = bool("core.symlinks");
+  if (symlinks instanceof PassiveGitScanError) return yield* symlinks;
   return {
     autoCrlf: (values.get("core.autocrlf")?.at(-1) ?? "false")
       .trim()
       .toLowerCase(),
-    fileMode: bool("core.filemode"),
-    symlinks: bool("core.symlinks"),
+    fileMode,
+    symlinks,
   };
+});
+
+export function passiveWorktreeSettings(
+  runGit: PassiveGitRunner,
+): Promise<PassiveWorktreeSettings> {
+  return Effect.runPromise(passiveWorktreeSettingsEffect(runnerEffect(runGit)));
 }
 
 export function passiveWorktreeMode(
@@ -312,14 +390,18 @@ export function decode(buffer: Buffer): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
 }
 
-function parseIndex(output: Buffer): Map<string, IndexEntry> {
-  const text = decode(output);
+const parseIndexEffect = Effect.fnUntraced(function* (output: Buffer) {
+  const text = yield* decodeBufferEffect(output);
   const pattern =
     /([0-7]{6}) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-3])\t([^\t]*)\t([^\0]*)\0  ctime: (\d+):(\d+)\n  mtime: (\d+):(\d+)\n  dev: \d+\tino: \d+\n  uid: \d+\tgid: \d+\n  size: (\d+)\tflags: ([0-9a-f]+)\n/gu;
   const entries = new Map<string, IndexEntry>();
   let end = 0;
   for (const match of text.matchAll(pattern)) {
-    if (match.index !== end) throw new Error("invalid index metadata");
+    if (match.index !== end)
+      return yield* new PassiveGitScanError({
+        message: "invalid index metadata",
+        cause: new Error("invalid index metadata"),
+      });
     end = match.index + match[0].length;
     const [
       ,
@@ -349,7 +431,10 @@ function parseIndex(output: Buffer): Map<string, IndexEntry> {
       !flags ||
       stage !== "0"
     ) {
-      throw new Error("unsupported index entry");
+      return yield* new PassiveGitScanError({
+        message: "unsupported index entry",
+        cause: new Error("unsupported index entry"),
+      });
     }
     entries.set(filePath, {
       mode,
@@ -363,110 +448,152 @@ function parseIndex(output: Buffer): Map<string, IndexEntry> {
       skipWorktree: (Number.parseInt(flags, 16) & 0x40000000) !== 0,
     });
   }
-  if (end !== text.length) throw new Error("incomplete index metadata");
+  if (end !== text.length)
+    return yield* new PassiveGitScanError({
+      message: "incomplete index metadata",
+      cause: new Error("incomplete index metadata"),
+    });
   return entries;
-}
+});
 
-function parseTree(output: Buffer): Map<string, TreeEntry> {
+const parseTreeEffect = Effect.fnUntraced(function* (output: Buffer) {
   const entries = new Map<string, TreeEntry>();
-  for (const record of decode(output).split("\0")) {
+  for (const record of (yield* decodeBufferEffect(output)).split("\0")) {
     if (!record) continue;
     const match =
       /^([0-7]{6}) (?:blob|commit) ([0-9a-f]{40}(?:[0-9a-f]{24})?)\t([^\0]+)$/u.exec(
         record,
       );
     if (!match?.[1] || !match[2] || !match[3])
-      throw new Error("invalid tree entry");
+      return yield* new PassiveGitScanError({
+        message: "invalid tree entry",
+        cause: new Error("invalid tree entry"),
+      });
     entries.set(match[3], { mode: match[1], objectId: match[2] });
   }
   return entries;
-}
+});
 
-function parsePaths(output: Buffer): string[] {
-  const records = decode(output).split("\0");
-  if (records.at(-1) !== "") throw new Error("incomplete path list");
+const parsePathsEffect = Effect.fnUntraced(function* (output: Buffer) {
+  const records = (yield* decodeBufferEffect(output)).split("\0");
+  if (records.at(-1) !== "")
+    return yield* new PassiveGitScanError({
+      message: "incomplete path list",
+      cause: new Error("incomplete path list"),
+    });
   return records.slice(0, -1);
-}
+});
 
-function worktreeMode(stats: BigIntStats): string {
+const worktreeModeEffect = Effect.fnUntraced(function* (stats: BigIntStats) {
   if (stats.isSymbolicLink()) return "120000";
-  if (!stats.isFile()) throw new Error("unsupported worktree entry");
+  if (!stats.isFile())
+    return yield* new PassiveGitScanError({
+      message: "unsupported worktree entry",
+      cause: new Error("unsupported worktree entry"),
+    });
   return stats.mode & 0o111n ? "100755" : "100644";
-}
+});
 
-async function worktreeContent(
+const readBoundedFileEffect = Effect.fnUntraced(function* (
+  filePath: string,
+  limit: number,
+) {
+  return yield* Effect.acquireUseRelease(
+    Effect.tryPromise({
+      try: () => open(filePath, "r"),
+      catch: toPassiveGitError,
+    }),
+    (handle) =>
+      Effect.exit(
+        Effect.gen(function* () {
+          const stats = yield* Effect.tryPromise({
+            try: () => handle.stat(),
+            catch: toPassiveGitError,
+          });
+          if (!stats.isFile())
+            return yield* Effect.fail(new PassiveGitFailure("error"));
+          if (stats.size > limit)
+            return yield* Effect.fail(new PassiveGitFailure("too-large"));
+          const content = Buffer.alloc(stats.size + 1);
+          let length = 0;
+          while (length < content.length) {
+            const { bytesRead } = yield* Effect.tryPromise({
+              try: () =>
+                handle.read(content, length, content.length - length, length),
+              catch: toPassiveGitError,
+            });
+            if (bytesRead === 0) break;
+            length += bytesRead;
+          }
+          if (length > stats.size)
+            return yield* Effect.fail(new PassiveGitFailure("error"));
+          return content.subarray(0, length);
+        }),
+      ),
+    (handle) =>
+      Effect.tryPromise({
+        try: () => handle.close(),
+        catch: toPassiveGitError,
+      }),
+  ).pipe(Effect.flatten);
+});
+
+const worktreeContentEffect = Effect.fnUntraced(function* (
   absolutePath: string,
   stats: BigIntStats,
   limit: number,
-): Promise<Buffer> {
-  if (stats.isSymbolicLink()) return Buffer.from(await readlink(absolutePath));
-  if (stats.size > BigInt(limit)) throw new PassiveGitFailure("too-large");
-  return readBoundedFile(absolutePath, limit);
-}
+) {
+  if (stats.isSymbolicLink()) {
+    const target = yield* Effect.tryPromise({
+      try: () => readlink(absolutePath),
+      catch: toPassiveGitError,
+    });
+    return Buffer.from(target);
+  }
+  if (stats.size > BigInt(limit))
+    return yield* Effect.fail(new PassiveGitFailure("too-large"));
+  return yield* readBoundedFileEffect(absolutePath, limit);
+});
 
-export async function readWorktreeFile(
-  root: string,
-  filePath: string,
-  limit: number,
-): Promise<{ mode: string; content: Buffer }> {
-  const absolutePath = path.join(root, ...filePath.split("/"));
-  const stats = await lstat(absolutePath, { bigint: true });
-  return {
-    mode: worktreeMode(stats),
-    content: await worktreeContent(absolutePath, stats, limit),
-  };
-}
+export const readWorktreeFileEffect = Effect.fn("passiveGit.readWorktreeFile")(
+  function* (root: string, filePath: string, limit: number) {
+    const absolutePath = path.join(root, ...filePath.split("/"));
+    const stats = yield* Effect.tryPromise({
+      try: () => lstat(absolutePath, { bigint: true }),
+      catch: toPassiveGitError,
+    });
+    return {
+      mode: yield* worktreeModeEffect(stats),
+      content: yield* worktreeContentEffect(absolutePath, stats, limit),
+    };
+  },
+);
 
-async function readFileState(
+const readFileStateEffect = Effect.fnUntraced(function* (
   root: string,
   entry: IndexEntry | undefined,
   filePath: string,
   remaining: number,
-): Promise<{ mode: string; content?: Buffer; statsMatch: boolean }> {
+) {
   const absolutePath = path.join(root, ...filePath.split("/"));
-  const stats = await lstat(absolutePath, { bigint: true });
-  const mode = worktreeMode(stats);
+  const stats = yield* Effect.tryPromise({
+    try: () => lstat(absolutePath, { bigint: true }),
+    catch: toPassiveGitError,
+  });
+  const mode = yield* worktreeModeEffect(stats);
   const statsMatch =
     entry !== undefined &&
     entry.mode === mode &&
     entry.size === stats.size &&
     entry.ctimeNanoseconds === stats.ctimeNs &&
     entry.mtimeNanoseconds === stats.mtimeNs;
-  if (statsMatch) return { mode, statsMatch };
+  if (statsMatch) return { mode, statsMatch, content: undefined };
   return {
     mode,
-    content: await worktreeContent(absolutePath, stats, remaining),
+    content: yield* worktreeContentEffect(absolutePath, stats, remaining),
     statsMatch,
   };
-}
-
-async function readBoundedFile(
-  filePath: string,
-  limit: number,
-): Promise<Buffer> {
-  const handle = await open(filePath, "r");
-  try {
-    const stats = await handle.stat();
-    if (!stats.isFile()) throw new PassiveGitFailure("error");
-    if (stats.size > limit) throw new PassiveGitFailure("too-large");
-    const content = Buffer.alloc(stats.size + 1);
-    let length = 0;
-    while (length < content.length) {
-      const { bytesRead } = await handle.read(
-        content,
-        length,
-        content.length - length,
-        length,
-      );
-      if (bytesRead === 0) break;
-      length += bytesRead;
-    }
-    if (length > stats.size) throw new PassiveGitFailure("error");
-    return content.subarray(0, length);
-  } finally {
-    await handle.close();
-  }
-}
+});
 
 function blobObjectId(content: Buffer, length: number): string {
   const algorithm = length === 64 ? "sha256" : "sha1";
@@ -515,37 +642,45 @@ function matchesIndex(
   return blobObjectId(normalized, entry.objectId.length) === entry.objectId;
 }
 
-export async function inspectWorktreeWithoutFilters(
+export const inspectWorktreeWithoutFiltersEffect = Effect.fn(
+  "passiveGit.inspectWorktreeWithoutFilters",
+)(function* (
   root: string,
-  runGit: PassiveGitRunner,
+  runGit: PassiveGitRunnerEffect,
   untracked: "content" | "paths" = "content",
-): Promise<PassiveWorktreeSnapshot> {
-  const [indexOutput, untrackedOutput, head, { autoCrlf, ...settings }] =
-    await Promise.all([
-      runGit([
-        ...PASSIVE_METADATA_ARGS,
-        "ls-files",
-        "--cached",
-        "--debug",
-        "-z",
-        "--full-name",
-        "--format=%(objectmode) %(objectname) %(stage)%x09%(eolattr)%x09%(path)",
-      ]),
-      runGit([
-        ...PASSIVE_METADATA_ARGS,
-        "ls-files",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--full-name",
-      ]),
-      resolvePassiveHead(runGit),
-      passiveWorktreeSettings(runGit),
-    ]);
-  const index = parseIndex(indexOutput);
+) {
+  const [indexOutput, untrackedOutput, head, settingsResult] =
+    yield* Effect.all(
+      [
+        runGit([
+          ...PASSIVE_METADATA_ARGS,
+          "ls-files",
+          "--cached",
+          "--debug",
+          "-z",
+          "--full-name",
+          "--format=%(objectmode) %(objectname) %(stage)%x09%(eolattr)%x09%(path)",
+        ]),
+        runGit([
+          ...PASSIVE_METADATA_ARGS,
+          "ls-files",
+          "--others",
+          "--exclude-standard",
+          "-z",
+          "--full-name",
+        ]),
+        resolvePassiveHeadEffect(runGit),
+        passiveWorktreeSettingsEffect(runGit),
+      ],
+      { concurrency: "unbounded" },
+    );
+  const { autoCrlf, ...settings } = settingsResult;
+  const index = yield* parseIndexEffect(indexOutput);
   const tree =
     head !== "(initial)"
-      ? parseTree(await runGit(["ls-tree", "-r", "-z", "--full-tree", head]))
+      ? yield* parseTreeEffect(
+          yield* runGit(["ls-tree", "-r", "-z", "--full-tree", head]),
+        )
       : new Map<string, TreeEntry>();
   const files = new Map<string, PassiveWorktreeFile>();
   let contentBytes = 0;
@@ -561,13 +696,21 @@ export async function inspectWorktreeWithoutFilters(
     let content: Buffer | undefined;
     let worktreeChanged = false;
     if (indexEntry && !indexEntry.skipWorktree) {
-      try {
-        const state = await readFileState(
-          root,
-          indexEntry,
-          filePath,
-          WORKTREE_CONTENT_LIMIT - contentBytes,
-        );
+      const state = yield* readFileStateEffect(
+        root,
+        indexEntry,
+        filePath,
+        WORKTREE_CONTENT_LIMIT - contentBytes,
+      ).pipe(
+        Effect.catchTag("PassiveGitScanError", (error) =>
+          hasPassiveCode(error, "ENOENT")
+            ? Effect.succeed("enoent" as const)
+            : Effect.fail(error),
+        ),
+      );
+      if (state === "enoent") {
+        worktreeChanged = true;
+      } else {
         mode = passiveWorktreeMode(state.mode, indexEntry.mode, settings);
         content = state.content;
         if (content) contentBytes += content.length;
@@ -576,9 +719,6 @@ export async function inspectWorktreeWithoutFilters(
           (mode !== indexEntry.mode ||
             !content ||
             !matchesIndex(content, indexEntry, autoCrlf));
-      } catch (error) {
-        if (hasErrorCode(error, "ENOENT")) worktreeChanged = true;
-        else throw error;
       }
     }
     if (!staged && !worktreeChanged) continue;
@@ -597,26 +737,32 @@ export async function inspectWorktreeWithoutFilters(
     });
   }
 
-  for (const filePath of parsePaths(untrackedOutput)) {
+  for (const filePath of yield* parsePathsEffect(untrackedOutput)) {
     if (untracked === "paths") {
-      const stats = await lstat(path.join(root, ...filePath.split("/")), {
-        bigint: true,
+      const stats = yield* Effect.tryPromise({
+        try: () =>
+          lstat(path.join(root, ...filePath.split("/")), { bigint: true }),
+        catch: toPassiveGitError,
       });
       files.set(filePath, {
         ...files.get(filePath),
         path: filePath,
-        mode: worktreeMode(stats),
+        mode: yield* worktreeModeEffect(stats),
         contentObjectId: undefined,
       });
       continue;
     }
-    const state = await readFileState(
+    const state = yield* readFileStateEffect(
       root,
       undefined,
       filePath,
       WORKTREE_CONTENT_LIMIT - contentBytes,
     );
-    if (!state.content) throw new Error("missing untracked content");
+    if (!state.content)
+      return yield* new PassiveGitScanError({
+        message: "missing untracked content",
+        cause: new Error("missing untracked content"),
+      });
     contentBytes += state.content.length;
     const previous = files.get(filePath);
     files.set(filePath, {
@@ -628,20 +774,16 @@ export async function inspectWorktreeWithoutFilters(
     });
   }
   return { head, files, ...settings };
-}
+});
 
-const GIT_TIMEOUT_MS = 5_000;
-const GIT_OUTPUT_LIMIT = 16 * 1024 * 1024;
-
-export class PassiveGitFailure extends Error {
-  readonly reason: "error" | "timeout" | "too-large";
-  readonly stderr: Buffer;
-
-  constructor(reason: PassiveGitFailure["reason"], stderr = Buffer.alloc(0)) {
-    super(reason);
-    this.reason = reason;
-    this.stderr = stderr;
-  }
+export function inspectWorktreeWithoutFilters(
+  root: string,
+  runGit: PassiveGitRunner,
+  untracked: "content" | "paths" = "content",
+): Promise<PassiveWorktreeSnapshot> {
+  return Effect.runPromise(
+    inspectWorktreeWithoutFiltersEffect(root, runnerEffect(runGit), untracked),
+  );
 }
 
 function safeGitCommand(cwd: string): string | undefined {
@@ -652,66 +794,71 @@ function safeGitCommand(cwd: string): string | undefined {
   }
 }
 
-export function runPassiveGit(
-  cwd: string,
-  args: readonly string[],
-  {
-    input,
-    stdoutLimit = GIT_OUTPUT_LIMIT,
-    command = safeGitCommand(cwd),
-  }: { input?: Buffer; stdoutLimit?: number; command?: string } = {},
-): Promise<Buffer> {
-  if (!command) return Promise.reject(new PassiveGitFailure("error"));
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd,
-      env: passiveGitEnv(),
-      stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
-      windowsHide: hideGitConsole(),
+export const runPassiveGitEffect = Effect.fn("passiveGit.runPassiveGit")(
+  function* (
+    cwd: string,
+    args: readonly string[],
+    {
+      input,
+      stdoutLimit = GIT_OUTPUT_LIMIT,
+      command = safeGitCommand(cwd),
+    }: { input?: Buffer; stdoutLimit?: number; command?: string } = {},
+  ) {
+    if (!command) return yield* Effect.fail(new PassiveGitFailure("error"));
+    return yield* Effect.callback<Buffer, PassiveGitFailure>((resume) => {
+      const child = spawn(command, args, {
+        cwd,
+        env: passiveGitEnv(),
+        stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
+        windowsHide: hideGitConsole(),
+      });
+      const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
+      let failure: PassiveGitFailure | undefined;
+      const timer = setTimeout(() => {
+        failure = new PassiveGitFailure("timeout");
+        child.kill();
+      }, GIT_TIMEOUT_MS);
+      timer.unref();
+      const capture =
+        (chunks: Buffer[], isStdout: boolean) =>
+        (chunk: Buffer): void => {
+          const nextBytes =
+            (isStdout ? stdoutBytes : stderrBytes) + chunk.length;
+          if (nextBytes > (isStdout ? stdoutLimit : GIT_OUTPUT_LIMIT)) {
+            failure = new PassiveGitFailure("too-large");
+            child.kill();
+            return;
+          }
+          if (isStdout) stdoutBytes = nextBytes;
+          else stderrBytes = nextBytes;
+          chunks.push(chunk);
+        };
+      child.stdout?.on("data", capture(stdout, true));
+      child.stderr?.on("data", capture(stderr, false));
+      if (input) child.stdin?.end(input);
+      child.once("error", () => {
+        clearTimeout(timer);
+        resume(Effect.fail(new PassiveGitFailure("error")));
+      });
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        if (failure) resume(Effect.fail(failure));
+        else if (code === 0) resume(Effect.succeed(Buffer.concat(stdout)));
+        else
+          resume(
+            Effect.fail(new PassiveGitFailure("error", Buffer.concat(stderr))),
+          );
+      });
+      return Effect.sync(() => {
+        clearTimeout(timer);
+        child.kill();
+      });
     });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let failure: PassiveGitFailure | undefined;
-    let settled = false;
-    const timer = setTimeout(() => {
-      failure = new PassiveGitFailure("timeout");
-      child.kill();
-    }, GIT_TIMEOUT_MS);
-    timer.unref();
-    const capture =
-      (chunks: Buffer[], isStdout: boolean) =>
-      (chunk: Buffer): void => {
-        const nextBytes = (isStdout ? stdoutBytes : stderrBytes) + chunk.length;
-        if (nextBytes > (isStdout ? stdoutLimit : GIT_OUTPUT_LIMIT)) {
-          failure = new PassiveGitFailure("too-large");
-          child.kill();
-          return;
-        }
-        if (isStdout) stdoutBytes = nextBytes;
-        else stderrBytes = nextBytes;
-        chunks.push(chunk);
-      };
-    child.stdout?.on("data", capture(stdout, true));
-    child.stderr?.on("data", capture(stderr, false));
-    if (input) child.stdin?.end(input);
-    child.once("error", () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(new PassiveGitFailure("error"));
-    });
-    child.once("close", (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (failure) reject(failure);
-      else if (code === 0) resolve(Buffer.concat(stdout));
-      else reject(new PassiveGitFailure("error", Buffer.concat(stderr)));
-    });
-  });
-}
+  },
+);
 
 export interface GitFileChanges {
   modified: number;
@@ -719,25 +866,25 @@ export interface GitFileChanges {
   deleted: number;
 }
 
-export async function resolveGitFileChanges(
+export const resolveGitFileChangesEffect = Effect.fnUntraced(function* (
   cwd: string,
   trusted: boolean,
-): Promise<GitFileChanges | undefined> {
+) {
   if (!trusted) return undefined;
-  try {
+  const attempt = Effect.gen(function* () {
     const command = safeGitCommand(cwd);
     if (!command) return undefined;
-    const root = decode(
-      await runPassiveGit(
+    const root = (yield* decodeBufferEffect(
+      yield* runPassiveGitEffect(
         cwd,
         ["rev-parse", "--path-format=absolute", "--show-toplevel"],
         { command },
       ),
-    ).trim();
+    )).trim();
     if (!path.isAbsolute(root)) return undefined;
-    const snapshot = await inspectWorktreeWithoutFilters(
+    const snapshot = yield* inspectWorktreeWithoutFiltersEffect(
       root,
-      (args) => runPassiveGit(root, args, { command }),
+      (args) => runPassiveGitEffect(root, args, { command }),
       "paths",
     );
     const changes: GitFileChanges = { modified: 0, added: 0, deleted: 0 };
@@ -762,26 +909,39 @@ export async function resolveGitFileChanges(
       changes.modified += 1;
     }
     return changes;
-  } catch {
-    return undefined;
-  }
-}
+  });
+  return yield* attempt.pipe(
+    Effect.catch(() => Effect.succeed(undefined)),
+    Effect.catchDefect(() => Effect.succeed(undefined)),
+  );
+});
 
-export async function resolveGitBranch(
+export function resolveGitFileChanges(
   cwd: string,
   trusted: boolean,
-): Promise<string | undefined> {
+): Promise<GitFileChanges | undefined> {
+  return Effect.runPromise(resolveGitFileChangesEffect(cwd, trusted));
+}
+
+export const resolveGitBranchEffect = Effect.fnUntraced(function* (
+  cwd: string,
+  trusted: boolean,
+) {
   if (!trusted) return undefined;
-  try {
-    const branch = (
-      await runPassiveGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], {
+  const attempt = Effect.gen(function* () {
+    const branch = (yield* runPassiveGitEffect(
+      cwd,
+      ["rev-parse", "--abbrev-ref", "HEAD"],
+      {
         stdoutLimit: 64 * 1024,
-      })
-    )
+      },
+    ))
       .toString("utf8")
       .trim();
     return branch === "HEAD" ? "detached" : branch || undefined;
-  } catch {
-    return undefined;
-  }
-}
+  });
+  return yield* attempt.pipe(
+    Effect.catch(() => Effect.succeed(undefined)),
+    Effect.catchDefect(() => Effect.succeed(undefined)),
+  );
+});
