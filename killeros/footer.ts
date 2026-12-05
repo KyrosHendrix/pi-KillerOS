@@ -10,6 +10,7 @@ import {
   visibleWidth,
   type TUI,
 } from "@earendil-works/pi-tui";
+import { Effect, Exit } from "effect";
 import {
   isCodexFastEnabled,
   isCodexFastModel,
@@ -24,7 +25,7 @@ import {
 } from "./display.ts";
 import { entryUsage, readContextUsage } from "./pi-context.ts";
 import {
-  resolveGitFileChanges,
+  resolveGitFileChangesEffect,
   type GitFileChanges,
 } from "./passive-git-status.ts";
 import { goalElapsedMilliseconds } from "./goal-state.ts";
@@ -58,12 +59,25 @@ const GIT_STATUS_WATCH_INTERVAL_MS =
     : 5_000;
 
 function createGitFileChangesRefresh(
-  resolveChanges: () => Promise<GitFileChanges | undefined>,
+  resolveChanges: () => Effect.Effect<GitFileChanges | undefined>,
   onChanges: (changes: GitFileChanges) => void,
 ): { request: () => void; dispose: () => void } {
   let disposed = false;
   let pending = false;
   let queued = false;
+  let interrupt: (() => void) | undefined;
+  const drain = Effect.gen(function* () {
+    while (true) {
+      const outcome = yield* Effect.exit(Effect.suspend(resolveChanges));
+      pending = false;
+      if (disposed) return;
+      if (Exit.isSuccess(outcome) && outcome.value !== undefined)
+        onChanges(outcome.value);
+      if (!queued) return;
+      queued = false;
+      pending = true;
+    }
+  });
   const request = (): void => {
     if (disposed) return;
     if (pending) {
@@ -71,26 +85,17 @@ function createGitFileChangesRefresh(
       return;
     }
     pending = true;
-    void resolveChanges()
-      .then(
-        (changes) => {
-          if (!disposed && changes !== undefined) onChanges(changes);
-        },
-        () => undefined,
-      )
-      .finally(() => {
-        pending = false;
-        if (!disposed && queued) {
-          queued = false;
-          request();
-        }
-      });
+    const fiber = Effect.runFork(
+      drain.pipe(Effect.catchCause(() => Effect.void)),
+    );
+    interrupt = () => fiber.interruptUnsafe();
   };
   return {
     request,
     dispose() {
       disposed = true;
       queued = false;
+      interrupt?.();
     },
   };
 }
@@ -394,7 +399,7 @@ export function registerFooter(
       activeTui = tui;
       let gitFileChanges: GitFileChanges | undefined;
       const gitStatus = createGitFileChangesRefresh(
-        () => resolveGitFileChanges(ctx.cwd, ctx.isProjectTrusted()),
+        () => resolveGitFileChangesEffect(ctx.cwd, ctx.isProjectTrusted()),
         (changes) => {
           if (JSON.stringify(changes) === JSON.stringify(gitFileChanges))
             return;

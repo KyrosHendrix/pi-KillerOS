@@ -16,7 +16,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isRecord } from "../../killeros/guards.ts";
+import { Predicate } from "effect";
 import { nodeDirectory, nodeExecutable } from "./NodeRuntime.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -24,10 +24,12 @@ let template: ReturnType<typeof buildTemplate> | undefined;
 
 function buildTemplate(directory: string) {
   const pack = path.join(directory, "pack");
+  const dependencies = path.join(directory, "dependencies");
   const consumer = path.join(directory, "consumer");
   const userConfig = path.join(directory, "user.npmrc");
   const globalConfig = path.join(directory, "global.npmrc");
   mkdirSync(pack);
+  mkdirSync(dependencies);
   mkdirSync(consumer);
   writeFileSync(userConfig, "");
   writeFileSync(globalConfig, "");
@@ -85,7 +87,7 @@ function buildTemplate(directory: string) {
     assert.equal(packed.length, 1, "npm pack must report exactly one archive");
     entry = packed[0];
   } else {
-    assert.ok(isRecord(packed), "Invalid npm pack output");
+    assert.ok(Predicate.isObject(packed), "Invalid npm pack output");
     assert.deepEqual(
       Object.keys(packed),
       ["killeros"],
@@ -93,7 +95,7 @@ function buildTemplate(directory: string) {
     );
     entry = packed.killeros;
   }
-  assert.ok(isRecord(entry), "Invalid npm pack archive metadata");
+  assert.ok(Predicate.isObject(entry), "Invalid npm pack archive metadata");
   assert.ok(
     typeof entry.filename === "string" &&
       typeof entry.integrity === "string" &&
@@ -119,6 +121,30 @@ function buildTemplate(directory: string) {
     "Archive bytes must match npm pack integrity",
   );
 
+  const rootManifest: unknown = JSON.parse(
+    readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
+  );
+  const manifestDependencies =
+    Predicate.isObject(rootManifest) &&
+    Predicate.isObject(rootManifest.dependencies)
+      ? rootManifest.dependencies
+      : {};
+  const dependencyArchives = Object.keys(manifestDependencies).map((name) => {
+    const dependencyPack: unknown = JSON.parse(
+      npm(
+        ["pack", "--json", "--pack-destination", dependencies],
+        path.join(repositoryRoot, "node_modules", name),
+      ),
+    );
+    assert.ok(
+      Array.isArray(dependencyPack) &&
+        Predicate.isObject(dependencyPack[0]) &&
+        typeof dependencyPack[0].filename === "string",
+      `npm pack must report the ${name} archive`,
+    );
+    return path.join(dependencies, dependencyPack[0].filename);
+  });
+
   npm(
     [
       "install",
@@ -128,6 +154,7 @@ function buildTemplate(directory: string) {
       "--no-package-lock",
       "--no-save",
       "--legacy-peer-deps",
+      ...dependencyArchives,
       archive,
     ],
     consumer,

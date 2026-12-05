@@ -15,6 +15,7 @@ import {
   type EditorTheme,
   type TUI,
 } from "@earendil-works/pi-tui";
+import { Effect, Fiber, Option, Schema } from "effect";
 import {
   colorDirectory,
   formatCwd,
@@ -25,25 +26,49 @@ import {
   findSlashCommandTokens,
   type SlashCommandResolver,
 } from "./commands.ts";
-import { reportError } from "./errors.ts";
-import { resolveGitBranch } from "./passive-git-status.ts";
+import { reportErrorEffect } from "./errors.ts";
+import { resolveGitBranchEffect } from "./passive-git-status.ts";
 
-function readPackageVersion(path: string | URL): string | undefined {
-  try {
-    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return typeof value === "object" &&
-      value !== null &&
-      "version" in value &&
-      typeof value.version === "string"
-      ? value.version
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
+class PackageVersionReadError extends Schema.TaggedError<PackageVersionReadError>()(
+  "PackageVersionReadError",
+  {
+    cause: Schema.Defect(),
+  },
+) {}
 
-const KILLEROS_VERSION = readPackageVersion(
-  new URL("../package.json", import.meta.url),
+class ShellUiInitializationError extends Schema.TaggedError<ShellUiInitializationError>()(
+  "ShellUiInitializationError",
+  {
+    cause: Schema.Defect(),
+  },
+) {}
+
+const PackageVersion = Schema.Struct({
+  version: Schema.String,
+});
+
+const readPackageVersionEffect = Effect.fn("shell-ui.readPackageVersion")(
+  function* (
+    path: string | URL,
+  ): Effect.fn.Return<string | undefined, PackageVersionReadError> {
+    const parsed: unknown = yield* Effect.try({
+      try: (): unknown => JSON.parse(readFileSync(path, "utf8")),
+      catch: (cause) => new PackageVersionReadError({ cause }),
+    });
+    return Option.getOrUndefined(
+      Option.map(
+        Schema.decodeUnknownOption(PackageVersion)(parsed),
+        (value) => value.version,
+      ),
+    );
+  },
+  Effect.catchTag("PackageVersionReadError", () =>
+    Effect.succeed<string | undefined>(undefined),
+  ),
+);
+
+const KILLEROS_VERSION = Effect.runSync(
+  readPackageVersionEffect(new URL("../package.json", import.meta.url)),
 );
 
 const STARTUP_TIPS = [
@@ -107,6 +132,7 @@ class PiStartupHeader {
   private readonly tip: string;
   private readonly tui: TUI;
   private readonly refreshTitle: (ctx: ExtensionContext) => void;
+  private readonly branchFiber: Fiber.Fiber<void>;
   private branch: string | undefined;
   private disposed = false;
 
@@ -122,7 +148,16 @@ class PiStartupHeader {
     this.tip = tip;
     this.tui = tui;
     this.refreshTitle = refreshTitle;
-    void resolveGitBranch(ctx.cwd, ctx.isProjectTrusted()).then((branch) => {
+    this.branchFiber = Effect.runFork(this.loadBranch());
+  }
+
+  private loadBranch(): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const branch = yield* Effect.suspend(() =>
+        resolveGitBranchEffect(this.ctx.cwd, this.ctx.isProjectTrusted()),
+      ).pipe(
+        Effect.catchCause(() => Effect.succeed<string | undefined>(undefined)),
+      );
       if (this.disposed) return;
       this.branch = branch;
       this.tui.requestRender();
@@ -169,6 +204,7 @@ class PiStartupHeader {
   invalidate(): void {}
   dispose(): void {
     this.disposed = true;
+    void Effect.runFork(Fiber.interrupt(this.branchFiber));
   }
 }
 
@@ -426,49 +462,60 @@ export function registerShellUi(
 ): void {
   let activeHeader: PiStartupHeader | undefined;
 
-  pi.on("session_start", (_event, ctx) => {
+  const initializeShellUi = Effect.fnUntraced(function* (
+    ctx: ExtensionContext,
+  ): Effect.fn.Return<void> {
     if (ctx.mode !== "tui") return;
-    try {
-      ctx.ui.setTheme("killeros");
-      const startupTip = nextStartupTip();
-      ctx.ui.setHeader((tui) => {
-        activeHeader?.dispose();
-        activeHeader = new PiStartupHeader(
-          pi,
-          ctx,
-          startupTip,
-          tui,
-          refreshTitle,
-        );
-        return activeHeader;
-      });
-      ctx.ui.setWorkingIndicator({
-        frames: ACTIVITY_FRAMES.map((frame) =>
-          ctx.ui.theme.fg("accent", frame),
-        ),
-        intervalMs: ACTIVITY_FRAME_INTERVAL_MS,
-      });
-      ctx.ui.setHiddenThinkingLabel("└ Thinking…");
-      const existingEditorFactory = ctx.ui.getEditorComponent?.();
-      if (
-        !existingEditorFactory ||
-        existingEditorFactory === killerosEditorFactory
-      ) {
-        const editorSuggestion = nextEditorSuggestion();
-        killerosEditorFactory = (tui, editorTheme, keybindings) =>
-          new PiCodeEditor(
+    yield* Effect.try({
+      try: () => {
+        ctx.ui.setTheme("killeros");
+        const startupTip = nextStartupTip();
+        ctx.ui.setHeader((tui) => {
+          activeHeader?.dispose();
+          activeHeader = new PiStartupHeader(
+            pi,
+            ctx,
+            startupTip,
             tui,
-            editorTheme,
-            keybindings,
-            ctx.ui.theme,
-            editorSuggestion,
-            commandResolver,
+            refreshTitle,
           );
-        ctx.ui.setEditorComponent(killerosEditorFactory);
-      }
-    } catch (error) {
-      reportError(ctx, "Killeros UI failed to initialize", error);
-    }
+          return activeHeader;
+        });
+        ctx.ui.setWorkingIndicator({
+          frames: ACTIVITY_FRAMES.map((frame) =>
+            ctx.ui.theme.fg("accent", frame),
+          ),
+          intervalMs: ACTIVITY_FRAME_INTERVAL_MS,
+        });
+        ctx.ui.setHiddenThinkingLabel("└ Thinking…");
+        const existingEditorFactory = ctx.ui.getEditorComponent?.();
+        if (
+          !existingEditorFactory ||
+          existingEditorFactory === killerosEditorFactory
+        ) {
+          const editorSuggestion = nextEditorSuggestion();
+          killerosEditorFactory = (tui, editorTheme, keybindings) =>
+            new PiCodeEditor(
+              tui,
+              editorTheme,
+              keybindings,
+              ctx.ui.theme,
+              editorSuggestion,
+              commandResolver,
+            );
+          ctx.ui.setEditorComponent(killerosEditorFactory);
+        }
+      },
+      catch: (cause) => new ShellUiInitializationError({ cause }),
+    }).pipe(
+      Effect.catchTag("ShellUiInitializationError", (error) =>
+        reportErrorEffect(ctx, "Killeros UI failed to initialize", error.cause),
+      ),
+    );
+  });
+
+  pi.on("session_start", (_event, ctx) => {
+    Effect.runSync(initializeShellUi(ctx));
   });
 
   pi.on("session_shutdown", () => {

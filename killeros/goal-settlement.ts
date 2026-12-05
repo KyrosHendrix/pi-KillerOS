@@ -1,3 +1,4 @@
+import { Cause, Effect, Exit, Schema } from "effect";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -21,6 +22,19 @@ import { boundGoalText } from "./goal-state.ts";
 import type { GoalRuntime, GoalState } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
+export class GoalTransitionError extends Schema.TaggedError<GoalTransitionError>()(
+  "GoalTransitionError",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+const deferGoalTurnWorkEffect = (work: () => void): Effect.Effect<void> =>
+  Effect.sync(() => {
+    setImmediate(work);
+  });
+
 function pauseGoalForPossibleManualCompaction(
   pi: ExtensionAPI,
   runtime: GoalRuntime,
@@ -38,11 +52,11 @@ function pauseGoalForPossibleManualCompaction(
   );
 }
 
-function recoverGoalAfterManualCompaction(
+const recoverGoalAfterManualCompactionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-): boolean {
+): Effect.fn.Return<boolean> {
   if (
     runtime.state?.status !== "paused" ||
     runtime.state.resumeAfterManualCompaction !== true
@@ -52,20 +66,29 @@ function recoverGoalAfterManualCompaction(
   const resumeUndecidedTurn = state.turnDecision === undefined;
   const turn = runtime.goalTurn?.turn ?? state.turns;
   const generation = runtime.lifecycleGeneration;
-  let resumed: GoalState;
-  try {
-    resumed = transitionGoal(pi, runtime, "resume", "active", undefined, {
-      resume: resumeUndecidedTurn ? "same-turn" : "next-turn",
-    });
-  } catch (error) {
+  const transitionExit = yield* Effect.exit(
+    Effect.try({
+      try: () =>
+        transitionGoal(pi, runtime, "resume", "active", undefined, {
+          resume: resumeUndecidedTurn ? "same-turn" : "next-turn",
+        }),
+      catch: (cause) =>
+        new GoalTransitionError({
+          message: errorMessage(cause),
+          cause,
+        }),
+    }),
+  );
+  if (Exit.isFailure(transitionExit)) {
     runtime.persistenceRetryNeeded = true;
     reportError(
       ctx,
       "Manual compaction succeeded, but the goal could not be resumed",
-      error,
+      Cause.squash(transitionExit.cause),
     );
     return false;
   }
+  const resumed: GoalState = transitionExit.value;
   runtime.automaticCompaction = undefined;
   if (resumeUndecidedTurn) {
     runtime.goalTurn = {
@@ -79,7 +102,7 @@ function recoverGoalAfterManualCompaction(
         "Manual compaction complete. The interrupted goal turn resumed.",
         "info",
       );
-    setImmediate(() => {
+    yield* deferGoalTurnWorkEffect(() => {
       if (
         runtime.lifecycleGeneration !== generation ||
         runtime.state !== resumed
@@ -92,25 +115,13 @@ function recoverGoalAfterManualCompaction(
       ctx.ui.notify("Manual compaction complete. Goal resumed.", "info");
   }
   return true;
-}
+});
 
-export function releaseContinuationHold(
+const finalizeAutomaticCompactionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-  hold: symbol,
-): boolean {
-  if (runtime.continuationHeld !== hold) return false;
-  runtime.continuationHeld = undefined;
-  finalizeAutomaticCompaction(pi, runtime, ctx);
-  return true;
-}
-
-function finalizeAutomaticCompaction(
-  pi: ExtensionAPI,
-  runtime: GoalRuntime,
-  ctx: ExtensionContext,
-): void {
+): Effect.fn.Return<void> {
   const recovery = runtime.automaticCompaction;
   if (
     !recovery ||
@@ -130,22 +141,31 @@ function finalizeAutomaticCompaction(
   const resumeUndecidedTurn = recovery.resumeUndecidedTurn;
   const generation = runtime.lifecycleGeneration;
   runtime.automaticCompaction = undefined;
-  let resumed: GoalState;
-  try {
-    resumed = transitionGoal(pi, runtime, "resume", "active", undefined, {
-      resume: resumeUndecidedTurn ? "same-turn" : "next-turn",
-    });
-  } catch (error) {
+  const transitionExit = yield* Effect.exit(
+    Effect.try({
+      try: () =>
+        transitionGoal(pi, runtime, "resume", "active", undefined, {
+          resume: resumeUndecidedTurn ? "same-turn" : "next-turn",
+        }),
+      catch: (cause) =>
+        new GoalTransitionError({
+          message: errorMessage(cause),
+          cause,
+        }),
+    }),
+  );
+  if (Exit.isFailure(transitionExit)) {
     runtime.persistenceRetryNeeded = true;
     reportError(
       ctx,
       resumeUndecidedTurn
         ? "Automatic compaction succeeded, but the interrupted goal turn could not be resumed"
         : "Automatic compaction succeeded, but the goal could not be resumed",
-      error,
+      Cause.squash(transitionExit.cause),
     );
     return;
   }
+  const resumed: GoalState = transitionExit.value;
   if (resumeUndecidedTurn) {
     runtime.goalTurn = {
       turn: recovery.turn,
@@ -153,7 +173,7 @@ function finalizeAutomaticCompaction(
     };
     runtime.goalTurnInFlight = false;
     runtime.agentEndObserved = false;
-    setImmediate(() => {
+    yield* deferGoalTurnWorkEffect(() => {
       if (
         runtime.lifecycleGeneration !== generation ||
         runtime.state !== resumed ||
@@ -166,30 +186,30 @@ function finalizeAutomaticCompaction(
     return;
   }
   if (pauseGoalAtTurnLimit(pi, runtime, ctx)) return;
-  setImmediate(() =>
-    scheduleGoalContinuation(pi, runtime, ctx, { generation, state: resumed }),
-  );
-}
+  yield* deferGoalTurnWorkEffect(() => {
+    scheduleGoalContinuation(pi, runtime, ctx, { generation, state: resumed });
+  });
+});
 
-function completeAutomaticCompaction(
+const completeAutomaticCompactionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-): void {
+): Effect.fn.Return<void> {
   if (!runtime.automaticCompaction) return;
   runtime.automaticCompaction.outcome = "completed";
-  finalizeAutomaticCompaction(pi, runtime, ctx);
-}
+  yield* finalizeAutomaticCompactionEffect(pi, runtime, ctx);
+});
 
-function skipAutomaticCompaction(
+const skipAutomaticCompactionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-): void {
+): Effect.fn.Return<void> {
   if (!runtime.automaticCompaction) return;
   runtime.automaticCompaction.outcome = "skipped";
-  finalizeAutomaticCompaction(pi, runtime, ctx);
-}
+  yield* finalizeAutomaticCompactionEffect(pi, runtime, ctx);
+});
 
 function stopAutomaticCompactionRecovery(
   pi: ExtensionAPI,
@@ -250,126 +270,117 @@ function settleGoalTurn(
   scheduleGoalContinuation(pi, runtime, ctx);
 }
 
-export function registerGoalSettlement(
+const releaseContinuationHoldEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
-): AutoCompactionGoalHandlers {
-  pi.on("agent_settled", (event, ctx) => {
-    runtime.blockedCompletion = undefined;
-    syncGoalUpdateTool(pi, runtime);
-    const wasGoalTurn = runtime.goalTurnInFlight;
-    const continuationWasScheduled = runtime.continuationScheduled;
-    const agentEndObserved = runtime.agentEndObserved;
-    const settledTurn = runtime.goalTurn?.turn;
-    runtime.goalTurnInFlight = false;
-    runtime.agentEndObserved = false;
-    runtime.continuationScheduled = false;
+  ctx: ExtensionContext,
+  hold: symbol,
+): Effect.fn.Return<boolean> {
+  if (runtime.continuationHeld !== hold) return false;
+  runtime.continuationHeld = undefined;
+  yield* finalizeAutomaticCompactionEffect(pi, runtime, ctx);
+  return true;
+});
 
-    if (
-      wasAborted(event) &&
-      !runtime.automaticCompaction &&
-      runtime.lastStopReason !== "aborted"
-    ) {
-      runtime.lastStopReason = undefined;
-      runtime.lastError = undefined;
-      if (runtime.state?.status === "active") {
-        pauseGoalAfterFailure(
-          pi,
-          runtime,
-          ctx,
-          "the agent request was cancelled",
-        );
-      }
-      return;
-    }
+export function releaseContinuationHold(
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  ctx: ExtensionContext,
+  hold: symbol,
+): boolean {
+  return Effect.runSync(releaseContinuationHoldEffect(pi, runtime, ctx, hold));
+}
 
-    if (runtime.automaticCompaction) {
-      const stopReason = runtime.lastStopReason;
-      const error = safeTerminalText(runtime.lastError ?? "");
-      runtime.lastStopReason = undefined;
-      runtime.lastError = undefined;
-      const duplicateCompactionSettlement =
-        runtime.automaticCompaction.turnSettled &&
-        (settledTurn === undefined ||
-          settledTurn === runtime.automaticCompaction.turn);
-      if (duplicateCompactionSettlement) return;
-      const expectedInterruption =
-        stopReason === "aborted" ||
-        (stopReason === "error" && error === "This operation was aborted");
-      if (!wasGoalTurn || !agentEndObserved) {
-        stopAutomaticCompactionRecovery(
-          pi,
-          runtime,
-          ctx,
-          "the goal turn ended without an agent result",
-        );
-        return;
-      }
-      if (
-        (stopReason === "error" || stopReason === "aborted") &&
-        !expectedInterruption
-      ) {
-        stopAutomaticCompactionRecovery(
-          pi,
-          runtime,
-          ctx,
-          error || "the agent turn failed",
-        );
-        return;
-      }
-      if (
-        !expectedInterruption &&
-        runtime.automaticCompaction.resumeUndecidedTurn
-      ) {
-        stopAutomaticCompactionRecovery(pi, runtime, ctx, "no turn decision");
-        return;
-      }
-      if (
-        settledTurn !== undefined &&
-        runtime.automaticCompaction.turn === settledTurn
-      ) {
-        runtime.automaticCompaction.turnSettled = true;
-      } else {
-        stopAutomaticCompactionRecovery(
-          pi,
-          runtime,
-          ctx,
-          "the goal turn identity changed during compaction",
-        );
-        return;
-      }
-      finalizeAutomaticCompaction(pi, runtime, ctx);
-      return;
-    }
+const onRequestedEffect = Effect.fnUntraced(function* (
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+): Effect.fn.Return<void, GoalTransitionError> {
+  if (runtime.state?.status !== "active") return;
+  const current = runtime.state;
+  const resumeUndecidedTurn =
+    runtime.goalTurnInFlight && current.turnDecision === undefined;
+  const transitionExit = yield* Effect.exit(
+    Effect.try({
+      try: () =>
+        transitionGoal(pi, runtime, "pause", "paused", undefined, {
+          hold: "automatic-compaction",
+        }),
+      catch: (cause) =>
+        new GoalTransitionError({
+          message: errorMessage(cause),
+          cause,
+        }),
+    }),
+  );
+  if (Exit.isFailure(transitionExit)) {
+    pauseGoalUnsaved(
+      pi,
+      runtime,
+      boundGoalText(
+        `automatic compaction pause could not be saved: ${errorMessage(Cause.squash(transitionExit.cause))}`,
+      ),
+    );
+    return yield* Effect.failCause(transitionExit.cause);
+  }
+  const paused = transitionExit.value;
+  runtime.automaticCompaction = {
+    pausedRevision: paused.revision,
+    outcome: "pending",
+    turnSettled: false,
+    turn: current.turns,
+    resumeUndecidedTurn,
+  };
+});
 
-    if (!wasGoalTurn || runtime.state?.status !== "active") {
-      if (continuationWasScheduled && runtime.state?.status === "active") {
-        pauseGoalAfterFailure(
-          pi,
-          runtime,
-          ctx,
-          "the goal continuation ended before an agent turn started",
-        );
-      } else if (
-        runtime.state?.status === "active" &&
-        (runtime.state.turnPhase === "ready" ||
-          runtime.state.turnPhase === "authorized")
-      ) {
-        scheduleGoalContinuation(pi, runtime, ctx);
-      }
-      return;
-    }
-    if (settledTurn === undefined) {
+const agentSettledEffect = Effect.fnUntraced(function* (
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  event: object,
+  ctx: ExtensionContext,
+): Effect.fn.Return<void> {
+  runtime.blockedCompletion = undefined;
+  syncGoalUpdateTool(pi, runtime);
+  const wasGoalTurn = runtime.goalTurnInFlight;
+  const continuationWasScheduled = runtime.continuationScheduled;
+  const agentEndObserved = runtime.agentEndObserved;
+  const settledTurn = runtime.goalTurn?.turn;
+  runtime.goalTurnInFlight = false;
+  runtime.agentEndObserved = false;
+  runtime.continuationScheduled = false;
+
+  if (
+    wasAborted(event) &&
+    !runtime.automaticCompaction &&
+    runtime.lastStopReason !== "aborted"
+  ) {
+    runtime.lastStopReason = undefined;
+    runtime.lastError = undefined;
+    if (runtime.state?.status === "active") {
       pauseGoalAfterFailure(
         pi,
         runtime,
         ctx,
-        "the goal turn identity was lost",
+        "the agent request was cancelled",
       );
-      return;
     }
-    if (!agentEndObserved) {
-      pauseGoalAfterFailure(
+    return;
+  }
+
+  if (runtime.automaticCompaction) {
+    const stopReason = runtime.lastStopReason;
+    const error = safeTerminalText(runtime.lastError ?? "");
+    runtime.lastStopReason = undefined;
+    runtime.lastError = undefined;
+    const duplicateCompactionSettlement =
+      runtime.automaticCompaction.turnSettled &&
+      (settledTurn === undefined ||
+        settledTurn === runtime.automaticCompaction.turn);
+    if (duplicateCompactionSettlement) return;
+    const expectedInterruption =
+      stopReason === "aborted" ||
+      (stopReason === "error" && error === "This operation was aborted");
+    if (!wasGoalTurn || !agentEndObserved) {
+      stopAutomaticCompactionRecovery(
         pi,
         runtime,
         ctx,
@@ -377,29 +388,113 @@ export function registerGoalSettlement(
       );
       return;
     }
-    if (runtime.lastStopReason === "aborted") {
-      const reason = runtime.lastError || "the agent turn was aborted";
-      runtime.lastStopReason = undefined;
-      runtime.lastError = undefined;
-      pauseGoalForPossibleManualCompaction(pi, runtime, ctx, reason);
+    if (
+      (stopReason === "error" || stopReason === "aborted") &&
+      !expectedInterruption
+    ) {
+      stopAutomaticCompactionRecovery(
+        pi,
+        runtime,
+        ctx,
+        error || "the agent turn failed",
+      );
       return;
     }
-    if (runtime.lastStopReason === "error") {
-      const reason = runtime.lastError || "the agent turn failed";
-      runtime.lastStopReason = undefined;
-      runtime.lastError = undefined;
-      pauseGoalAfterFailure(pi, runtime, ctx, reason);
+    if (
+      !expectedInterruption &&
+      runtime.automaticCompaction.resumeUndecidedTurn
+    ) {
+      stopAutomaticCompactionRecovery(pi, runtime, ctx, "no turn decision");
       return;
     }
+    if (
+      settledTurn !== undefined &&
+      runtime.automaticCompaction.turn === settledTurn
+    ) {
+      runtime.automaticCompaction.turnSettled = true;
+    } else {
+      stopAutomaticCompactionRecovery(
+        pi,
+        runtime,
+        ctx,
+        "the goal turn identity changed during compaction",
+      );
+      return;
+    }
+    yield* finalizeAutomaticCompactionEffect(pi, runtime, ctx);
+    return;
+  }
+
+  if (!wasGoalTurn || runtime.state?.status !== "active") {
+    if (continuationWasScheduled && runtime.state?.status === "active") {
+      pauseGoalAfterFailure(
+        pi,
+        runtime,
+        ctx,
+        "the goal continuation ended before an agent turn started",
+      );
+    } else if (
+      runtime.state?.status === "active" &&
+      (runtime.state.turnPhase === "ready" ||
+        runtime.state.turnPhase === "authorized")
+    ) {
+      scheduleGoalContinuation(pi, runtime, ctx);
+    }
+    return;
+  }
+  if (settledTurn === undefined) {
+    pauseGoalAfterFailure(pi, runtime, ctx, "the goal turn identity was lost");
+    return;
+  }
+  if (!agentEndObserved) {
+    pauseGoalAfterFailure(
+      pi,
+      runtime,
+      ctx,
+      "the goal turn ended without an agent result",
+    );
+    return;
+  }
+  if (runtime.lastStopReason === "aborted") {
+    const reason = runtime.lastError || "the agent turn was aborted";
     runtime.lastStopReason = undefined;
     runtime.lastError = undefined;
-    settleGoalTurn(pi, runtime, ctx, settledTurn);
+    pauseGoalForPossibleManualCompaction(pi, runtime, ctx, reason);
+    return;
+  }
+  if (runtime.lastStopReason === "error") {
+    const reason = runtime.lastError || "the agent turn failed";
+    runtime.lastStopReason = undefined;
+    runtime.lastError = undefined;
+    pauseGoalAfterFailure(pi, runtime, ctx, reason);
+    return;
+  }
+  runtime.lastStopReason = undefined;
+  runtime.lastError = undefined;
+  settleGoalTurn(pi, runtime, ctx, settledTurn);
+});
+
+const sessionCompactEffect = Effect.fnUntraced(function* (
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  event: { reason: string },
+  ctx: ExtensionContext,
+): Effect.fn.Return<void> {
+  if (runtime.automaticCompaction !== undefined) return;
+  if (event.reason !== "manual") return;
+  yield* recoverGoalAfterManualCompactionEffect(pi, runtime, ctx);
+});
+
+export function registerGoalSettlement(
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+): AutoCompactionGoalHandlers {
+  pi.on("agent_settled", (event, ctx) => {
+    Effect.runSync(agentSettledEffect(pi, runtime, event, ctx));
   });
 
   pi.on("session_compact", (event, ctx) => {
-    if (runtime.automaticCompaction !== undefined) return;
-    if (event.reason !== "manual") return;
-    recoverGoalAfterManualCompaction(pi, runtime, ctx);
+    Effect.runSync(sessionCompactEffect(pi, runtime, event, ctx));
   });
 
   return {
@@ -411,44 +506,13 @@ export function registerGoalSettlement(
       isSavedSession(ctx) &&
       runtime.state?.status === "active",
     onRequested: (): void => {
-      if (runtime.state?.status !== "active") return;
-      const current = runtime.state;
-      const resumeUndecidedTurn =
-        runtime.goalTurnInFlight && current.turnDecision === undefined;
-      try {
-        const paused = transitionGoal(
-          pi,
-          runtime,
-          "pause",
-          "paused",
-          undefined,
-          {
-            hold: "automatic-compaction",
-          },
-        );
-        runtime.automaticCompaction = {
-          pausedRevision: paused.revision,
-          outcome: "pending",
-          turnSettled: false,
-          turn: current.turns,
-          resumeUndecidedTurn,
-        };
-      } catch (error) {
-        pauseGoalUnsaved(
-          pi,
-          runtime,
-          boundGoalText(
-            `automatic compaction pause could not be saved: ${errorMessage(error)}`,
-          ),
-        );
-        throw error;
-      }
+      Effect.runSync(onRequestedEffect(pi, runtime));
     },
     onCompleted: (ctx: ExtensionContext): void =>
-      completeAutomaticCompaction(pi, runtime, ctx),
+      Effect.runSync(completeAutomaticCompactionEffect(pi, runtime, ctx)),
     onFailed: (ctx: ExtensionContext, error: unknown): void =>
       failAutomaticCompaction(pi, runtime, ctx, error),
     onSkipped: (ctx: ExtensionContext): void =>
-      skipAutomaticCompaction(pi, runtime, ctx),
+      Effect.runSync(skipAutomaticCompactionEffect(pi, runtime, ctx)),
   };
 }

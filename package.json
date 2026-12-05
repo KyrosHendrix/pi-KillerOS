@@ -74,5 +74,8 @@
   },
   "overrides": {
     "brace-expansion": "5.0.12"
+  },
+  "dependencies": {
+    "effect": "4.2.0"
   }
 }

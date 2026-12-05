@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type SessionEntry = ReturnType<
@@ -8,14 +9,19 @@ export function isAutomationMode(ctx: Pick<ExtensionContext, "mode">): boolean {
   return ctx.mode === "tui" || ctx.mode === "rpc";
 }
 
+export const readContextUsageEffect = Effect.fnUntraced(function* (
+  ctx: Pick<ExtensionContext, "getContextUsage">,
+): Effect.fn.Return<ReturnType<ExtensionContext["getContextUsage"]>> {
+  return yield* Effect.try({
+    try: () => ctx.getContextUsage(),
+    catch: (cause) => cause,
+  }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+});
+
 export function readContextUsage(
   ctx: Pick<ExtensionContext, "getContextUsage">,
 ): ReturnType<ExtensionContext["getContextUsage"]> {
-  try {
-    return ctx.getContextUsage();
-  } catch {
-    return undefined;
-  }
+  return Effect.runSync(readContextUsageEffect(ctx));
 }
 
 export function entryUsage(entry: SessionEntry) {
