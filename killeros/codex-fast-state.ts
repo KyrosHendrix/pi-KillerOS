@@ -1,3 +1,4 @@
+import { Option, Predicate, Schema } from "effect";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type CodexFastStateListener = () => void;
@@ -11,15 +12,27 @@ declare global {
   var __killerosCodexFastState: unknown;
 }
 
+const codexFastStateSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  listeners: Schema.Unknown,
+});
+
 function isCodexFastState(value: unknown): value is CodexFastState {
+  if (!Predicate.isObject(value)) return false;
+  if (Option.isNone(Schema.decodeUnknownOption(codexFastStateSchema)(value)))
+    return false;
+  const listeners: unknown = value.listeners;
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "enabled" in value &&
-    typeof value.enabled === "boolean" &&
-    "listeners" in value &&
-    value.listeners instanceof Set &&
-    [...value.listeners].every((listener) => typeof listener === "function")
+    Predicate.isSet(listeners) &&
+    [...listeners].every((listener) => Predicate.isFunction(listener))
+  );
+}
+
+function savedEnabled(value: unknown): boolean {
+  return Option.isSome(
+    Schema.decodeUnknownOption(
+      Schema.Struct({ enabled: Schema.Literal(true) }),
+    )(value),
   );
 }
 
@@ -27,11 +40,7 @@ const savedState = globalThis.__killerosCodexFastState;
 const state: CodexFastState = isCodexFastState(savedState)
   ? savedState
   : {
-      enabled:
-        typeof savedState === "object" &&
-        savedState !== null &&
-        "enabled" in savedState &&
-        savedState.enabled === true,
+      enabled: savedEnabled(savedState),
       listeners: new Set<CodexFastStateListener>(),
     };
 globalThis.__killerosCodexFastState = state;

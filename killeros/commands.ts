@@ -1,14 +1,25 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
+import { Effect, Schema } from "effect";
 import { safeTerminalText } from "./safe-terminal-text.ts";
+
+class SlashSuggestionsError extends Schema.TaggedError<SlashSuggestionsError>()(
+  "SlashSuggestionsError",
+  {
+    cause: Schema.Defect(),
+  },
+) {}
 
 export function registerAliases(pi: ExtensionAPI): void {
   pi.registerCommand("exit", {
     description: "Quit Pi gracefully",
-    handler: async (_args, ctx) => {
-      if (!ctx.isIdle()) ctx.abort();
-      ctx.shutdown();
-    },
+    handler: (_args, ctx) =>
+      Effect.runPromise(
+        Effect.sync(() => {
+          if (!ctx.isIdle()) ctx.abort();
+          ctx.shutdown();
+        }),
+      ),
   });
 }
 
@@ -229,53 +240,68 @@ export function registerSlashAutocomplete(
     resolver.clearFallbackCommands();
     ctx.ui.addAutocompleteProvider((current) => ({
       triggerCharacters: ["/"],
-      async getSuggestions(lines, cursorLine, cursorCol, options) {
-        const line = lines[cursorLine] ?? "";
-        const beforeCursor = line.slice(0, cursorCol);
-        const prefixMatch = getSlashCommandPrefix(beforeCursor);
-        if (!prefixMatch)
-          return current.getSuggestions(lines, cursorLine, cursorCol, options);
+      getSuggestions(lines, cursorLine, cursorCol, options) {
+        return Effect.runPromise(
+          Effect.gen(function* () {
+            const line = lines[cursorLine] ?? "";
+            const beforeCursor = line.slice(0, cursorCol);
+            const prefixMatch = getSlashCommandPrefix(beforeCursor);
+            if (!prefixMatch)
+              return yield* Effect.tryPromise({
+                try: () =>
+                  current.getSuggestions(lines, cursorLine, cursorCol, options),
+                catch: (cause) => new SlashSuggestionsError({ cause }),
+              });
 
-        const prefix = prefixMatch.prefix.toLowerCase();
-        const baseSuggestions = await current.getSuggestions(
-          lines,
-          cursorLine,
-          cursorCol,
-          options,
-        );
-        resolver.updateFallbackCommands(baseSuggestions?.items ?? []);
-        const commands = resolver.getCommandCatalog(
-          baseSuggestions?.items ?? [],
-        );
+            const prefix = prefixMatch.prefix.toLowerCase();
+            const baseSuggestions = yield* Effect.tryPromise({
+              try: () =>
+                current.getSuggestions(lines, cursorLine, cursorCol, options),
+              catch: (cause) => new SlashSuggestionsError({ cause }),
+            });
+            resolver.updateFallbackCommands(baseSuggestions?.items ?? []);
+            const commands = resolver.getCommandCatalog(
+              baseSuggestions?.items ?? [],
+            );
 
-        const ranked = [...commands.values()]
-          .map((command) => ({
-            command,
-            score:
-              scoreCommandMatch(command.name, prefix) +
-              Math.min((usage.get(command.name) ?? 0) * 2, 15),
-          }))
-          .filter(({ command }) => scoreCommandMatch(command.name, prefix) > 0)
-          .sort(
-            (left, right) =>
-              right.score - left.score ||
-              left.command.name.localeCompare(right.command.name),
-          );
-        if (!ranked.length) return baseSuggestions;
+            const ranked = [...commands.values()]
+              .map((command) => ({
+                command,
+                score:
+                  scoreCommandMatch(command.name, prefix) +
+                  Math.min((usage.get(command.name) ?? 0) * 2, 15),
+              }))
+              .filter(
+                ({ command }) => scoreCommandMatch(command.name, prefix) > 0,
+              )
+              .sort(
+                (left, right) =>
+                  right.score - left.score ||
+                  left.command.name.localeCompare(right.command.name),
+              );
+            if (!ranked.length) return baseSuggestions;
 
-        return {
-          prefix: `/${prefix}`,
-          items: ranked.map(({ command }): TaggedAutocompleteItem => {
-            const syntax = command.syntaxHint ? `${command.syntaxHint} — ` : "";
             return {
-              value: `/${command.name} `,
-              label: `/${command.name}`,
-              description:
-                `[${command.category}] ${syntax}${command.description ?? ""}`.trim(),
-              killerosCommand: command.name,
+              prefix: `/${prefix}`,
+              items: ranked.map(({ command }): TaggedAutocompleteItem => {
+                const syntax = command.syntaxHint
+                  ? `${command.syntaxHint} — `
+                  : "";
+                return {
+                  value: `/${command.name} `,
+                  label: `/${command.name}`,
+                  description:
+                    `[${command.category}] ${syntax}${command.description ?? ""}`.trim(),
+                  killerosCommand: command.name,
+                };
+              }),
             };
-          }),
-        };
+          }).pipe(
+            Effect.catchTag("SlashSuggestionsError", (error) =>
+              Effect.die(error.cause),
+            ),
+          ),
+        );
       },
       applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
         const commandName =

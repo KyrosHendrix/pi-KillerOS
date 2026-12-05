@@ -1,12 +1,10 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Effect, Predicate } from "effect";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export function hasErrorCode(error: unknown, code: string): boolean {
   return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === code
+    Predicate.isObjectOrArray(error) && "code" in error && error.code === code
   );
 }
 
@@ -23,3 +21,15 @@ export function reportError(
 ): void {
   ctx.ui.notify(`${area}: ${errorMessage(error)}`, "error");
 }
+
+export const reportErrorEffect = Effect.fn("errors.reportErrorEffect")(
+  function* (
+    ctx: ExtensionContext,
+    area: string,
+    error: unknown,
+  ): Effect.fn.Return<void> {
+    yield* Effect.sync(() => {
+      reportError(ctx, area, error);
+    });
+  },
+);

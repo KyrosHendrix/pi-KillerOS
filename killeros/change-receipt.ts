@@ -1,14 +1,17 @@
 import { createReadStream, watch } from "node:fs";
+import { Effect, Schema } from "effect";
 import { hasErrorCode } from "./errors.ts";
 import {
   decode,
-  inspectWorktreeWithoutFilters,
+  inspectWorktreeWithoutFiltersEffect,
   PassiveGitFailure,
+  PassiveGitScanError,
+  type PassiveGitEffectError,
   passiveWorktreeMode,
-  passiveWorktreeSettings,
-  readWorktreeFile,
-  resolvePassiveHead,
-  runPassiveGit,
+  passiveWorktreeSettingsEffect,
+  readWorktreeFileEffect,
+  resolvePassiveHeadEffect,
+  runPassiveGitEffect,
   WORKTREE_CONTENT_LIMIT,
   type PassiveWorktreeFile as DirtyFile,
   type PassiveWorktreeSnapshot,
@@ -32,7 +35,10 @@ export const CHANGE_UNAVAILABLE_REASONS = [
 )[];
 type ChangeUnavailableReason = (typeof CHANGE_UNAVAILABLE_REASONS)[number];
 
-class HeadChanged extends Error {}
+class HeadChangedError extends Schema.TaggedError<HeadChangedError>()(
+  "HeadChanged",
+  {},
+) {}
 
 export type ChangedFile =
   | {
@@ -75,32 +81,58 @@ type Repository = {
   blobCache: Map<string, Buffer>;
   blobCacheBytes: number;
 };
-async function repository(cwd: string): Promise<Repository> {
-  const result = decode(
-    await runPassiveGit(cwd, [
-      "rev-parse",
-      "--path-format=absolute",
-      "--show-toplevel",
-      "--git-dir",
-      "--git-common-dir",
-      "--git-path",
-      "objects",
-    ]),
-  )
+
+function scanError(message: string, cause?: unknown): PassiveGitScanError {
+  return new PassiveGitScanError({
+    message,
+    cause: cause ?? new Error(message),
+  });
+}
+
+function asPassiveError(cause: unknown): PassiveGitEffectError {
+  if (cause instanceof PassiveGitFailure) return cause;
+  if (cause instanceof PassiveGitScanError) return cause;
+  return scanError(
+    cause instanceof Error ? cause.message : String(cause),
+    cause,
+  );
+}
+
+function hasPassiveCode(error: PassiveGitEffectError, code: string): boolean {
+  return (
+    hasErrorCode(error, code) ||
+    (error instanceof PassiveGitScanError && hasErrorCode(error.cause, code))
+  );
+}
+
+const repositoryEffect = Effect.fnUntraced(function* (cwd: string) {
+  const buffer = yield* runPassiveGitEffect(cwd, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--show-toplevel",
+    "--git-dir",
+    "--git-common-dir",
+    "--git-path",
+    "objects",
+  ]);
+  const result = (yield* Effect.try({
+    try: () => decode(buffer),
+    catch: asPassiveError,
+  }))
     .trimEnd()
     .split(/\r?\n/u);
   const [root, gitDirectory, commonDirectory, objectDirectory] = result;
   if (!root || !gitDirectory || !commonDirectory || !objectDirectory)
-    throw new PassiveGitFailure("error");
+    return yield* Effect.fail(new PassiveGitFailure("error"));
   return {
     root,
     gitDirectory,
     commonDirectory,
     objectDirectory,
-    blobCache: new Map(),
+    blobCache: new Map<string, Buffer>(),
     blobCacheBytes: 0,
   };
-}
+});
 
 type Snapshot = PassiveWorktreeSnapshot;
 type RepositoryMonitor = {
@@ -129,50 +161,59 @@ function sameRepository(left: Repository, right: Repository): boolean {
   );
 }
 
-function snapshot(repo: Repository): Promise<Snapshot> {
-  return inspectWorktreeWithoutFilters(repo.root, (args) =>
-    runPassiveGit(repo.root, args),
+const snapshotEffect = Effect.fnUntraced(function* (repo: Repository) {
+  return yield* inspectWorktreeWithoutFiltersEffect(repo.root, (args) =>
+    runPassiveGitEffect(repo.root, args),
   );
-}
+});
 
-async function snapshotKnownPaths(
+const snapshotKnownPathsEffect = Effect.fnUntraced(function* (
   repo: Repository,
   baseline: Snapshot,
   paths: readonly string[],
-): Promise<Snapshot | undefined> {
+) {
   const files = new Map<string, DirtyFile>();
   let totalBytes = 0;
   for (const filePath of paths) {
     const previous = baseline.files.get(filePath);
     if (!previous) return undefined;
-    try {
-      const file = await readWorktreeFile(
-        repo.root,
-        filePath,
-        WORKTREE_CONTENT_LIMIT - totalBytes,
-      );
-      totalBytes += file.content.length;
-      if (totalBytes > WORKTREE_CONTENT_LIMIT)
-        throw new PassiveGitFailure("too-large");
+    const file = yield* readWorktreeFileEffect(
+      repo.root,
+      filePath,
+      WORKTREE_CONTENT_LIMIT - totalBytes,
+    ).pipe(
+      Effect.catchTag("PassiveGitScanError", (error) =>
+        hasPassiveCode(error, "ENOENT")
+          ? Effect.succeed("enoent" as const)
+          : Effect.fail(error),
+      ),
+    );
+    if (file === "enoent") {
       files.set(filePath, {
         ...previous,
-        mode: passiveWorktreeMode(file.mode, previous.indexMode, baseline),
-        content: file.content,
-        contentObjectId: undefined,
+        mode: undefined,
+        content: undefined,
       });
-    } catch (error) {
-      if (!hasErrorCode(error, "ENOENT")) throw error;
-      files.set(filePath, { ...previous, mode: undefined, content: undefined });
+      continue;
     }
+    totalBytes += file.content.length;
+    if (totalBytes > WORKTREE_CONTENT_LIMIT)
+      return yield* Effect.fail(new PassiveGitFailure("too-large"));
+    files.set(filePath, {
+      ...previous,
+      mode: passiveWorktreeMode(file.mode, previous.indexMode, baseline),
+      content: file.content,
+      contentObjectId: undefined,
+    });
   }
   return { ...baseline, files };
-}
+});
 
-function currentHead(repo: Repository): Promise<string> {
-  return resolvePassiveHead((args) =>
-    runPassiveGit(repo.root, args, { stdoutLimit: 4_096 }),
+const currentHeadEffect = Effect.fnUntraced(function* (repo: Repository) {
+  return yield* resolvePassiveHeadEffect((args) =>
+    runPassiveGitEffect(repo.root, args, { stdoutLimit: 4_096 }),
   );
-}
+});
 
 function observes(filePath: string, observedPaths: readonly string[]): boolean {
   return (
@@ -186,23 +227,27 @@ function observes(filePath: string, observedPaths: readonly string[]): boolean {
   );
 }
 
-async function refreshSnapshot(
+const refreshSnapshotEffect = Effect.fnUntraced(function* (
   monitor: RepositoryMonitor,
   observedPaths: readonly string[],
-  current = monitor.snapshot,
-): Promise<Snapshot> {
+  current: Snapshot = monitor.snapshot,
+) {
   if (monitor.watchFailed || observedPaths.length > 200)
-    return snapshot(monitor.repo);
+    return yield* snapshotEffect(monitor.repo);
   if (observedPaths.length === 0) return current;
-  const scoped = await snapshotKnownPaths(monitor.repo, current, observedPaths);
-  if (!scoped) return snapshot(monitor.repo);
+  const scoped = yield* snapshotKnownPathsEffect(
+    monitor.repo,
+    current,
+    observedPaths,
+  );
+  if (!scoped) return yield* snapshotEffect(monitor.repo);
   const files = new Map(current.files);
   for (const filePath of files.keys()) {
     if (observes(filePath, observedPaths)) files.delete(filePath);
   }
   for (const [filePath, file] of scoped.files) files.set(filePath, file);
   return { ...scoped, files };
-}
+});
 
 function createMonitor(
   repo: Repository,
@@ -251,74 +296,104 @@ function createMonitor(
   return monitor;
 }
 
-function boundedBlobSize(value: string, limit: number): number {
-  const size = Number(value);
-  if (!Number.isSafeInteger(size) || size > limit)
-    throw new PassiveGitFailure("too-large");
-  return size;
-}
-
-async function looseBlob(
+const looseBlobEffect = Effect.fnUntraced(function* (
   objectDirectory: string,
   id: string,
   limit: number,
-): Promise<Buffer | undefined> {
-  const source = createReadStream(
-    path.join(objectDirectory, id.slice(0, 2), id.slice(2)),
-  );
-  const inflater = createInflate();
-  source.once("error", (error) => inflater.destroy(error));
-  source.pipe(inflater);
-  let header = Buffer.alloc(0);
-  let expectedSize: number | undefined;
-  let body: Buffer | undefined;
-  let bodyBytes = 0;
-  try {
-    for await (const chunk of inflater) {
-      let data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (expectedSize === undefined) {
-        const separator = data.indexOf(0);
-        if (separator < 0) {
-          if (header.length + data.length > GIT_OBJECT_HEADER_LIMIT)
-            throw new Error("invalid blob header");
-          header =
+) {
+  return yield* Effect.callback<Buffer | undefined, PassiveGitEffectError>(
+    (resume) => {
+      const source = createReadStream(
+        path.join(objectDirectory, id.slice(0, 2), id.slice(2)),
+      );
+      const inflater = createInflate();
+      let header = Buffer.alloc(0);
+      let expectedSize: number | undefined;
+      let body: Buffer | undefined;
+      let bodyBytes = 0;
+      let settled = false;
+      const succeed = (value: Buffer | undefined): void => {
+        if (settled) return;
+        settled = true;
+        source.destroy();
+        inflater.destroy();
+        resume(Effect.succeed(value));
+      };
+      const fail = (error: PassiveGitEffectError): void => {
+        if (settled) return;
+        settled = true;
+        source.destroy();
+        inflater.destroy();
+        resume(Effect.fail(error));
+      };
+      const processChunk = (raw: Buffer): PassiveGitEffectError | undefined => {
+        let data = raw;
+        if (expectedSize === undefined) {
+          const separator = data.indexOf(0);
+          if (separator < 0) {
+            if (header.length + data.length > GIT_OBJECT_HEADER_LIMIT)
+              return scanError("invalid blob header");
+            header =
+              header.length === 0
+                ? Buffer.from(data)
+                : Buffer.concat([header, data]);
+            return undefined;
+          }
+          if (header.length + separator > GIT_OBJECT_HEADER_LIMIT)
+            return scanError("invalid blob header");
+          const headerBytes =
             header.length === 0
-              ? Buffer.from(data)
-              : Buffer.concat([header, data]);
-          continue;
+              ? data.subarray(0, separator)
+              : Buffer.concat([header, data.subarray(0, separator)]);
+          const match = /^blob ([0-9]+)$/u.exec(headerBytes.toString("ascii"));
+          if (!match?.[1]) return scanError("invalid blob");
+          const size = Number(match[1]);
+          if (!Number.isSafeInteger(size) || size > limit)
+            return new PassiveGitFailure("too-large");
+          expectedSize = size;
+          body = Buffer.alloc(expectedSize);
+          data = data.subarray(separator + 1);
         }
-        if (header.length + separator > GIT_OBJECT_HEADER_LIMIT)
-          throw new Error("invalid blob header");
-        const headerBytes =
-          header.length === 0
-            ? data.subarray(0, separator)
-            : Buffer.concat([header, data.subarray(0, separator)]);
-        const match = /^blob ([0-9]+)$/u.exec(headerBytes.toString("ascii"));
-        if (!match) throw new Error("invalid blob");
-        expectedSize = boundedBlobSize(match[1], limit);
-        body = Buffer.alloc(expectedSize);
-        data = data.subarray(separator + 1);
-      }
-      if (
-        !body ||
-        expectedSize === undefined ||
-        data.length > expectedSize - bodyBytes
-      )
-        throw new Error("invalid blob");
-      data.copy(body, bodyBytes);
-      bodyBytes += data.length;
-    }
-    if (expectedSize === undefined || !body || bodyBytes !== expectedSize)
-      throw new Error("invalid blob");
-    return body;
-  } catch (error) {
-    if (hasErrorCode(error, "ENOENT")) return undefined;
-    throw error;
-  } finally {
-    source.destroy();
-    inflater.destroy();
-  }
-}
+        if (
+          !body ||
+          expectedSize === undefined ||
+          data.length > expectedSize - bodyBytes
+        )
+          return scanError("invalid blob");
+        data.copy(body, bodyBytes);
+        bodyBytes += data.length;
+        return undefined;
+      };
+      source.once("error", (error) => inflater.destroy(error));
+      inflater.once("error", (error) => {
+        if (hasErrorCode(error, "ENOENT")) succeed(undefined);
+        else fail(asPassiveError(error));
+      });
+      inflater.on("data", (chunk: Buffer) => {
+        const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const error = processChunk(data);
+        if (error) fail(error);
+      });
+      inflater.once("end", () => {
+        const result = body;
+        if (
+          expectedSize === undefined ||
+          !result ||
+          bodyBytes !== expectedSize
+        ) {
+          fail(scanError("invalid blob"));
+          return;
+        }
+        succeed(result);
+      });
+      source.pipe(inflater);
+      return Effect.sync(() => {
+        source.destroy();
+        inflater.destroy();
+      });
+    },
+  );
+});
 
 function cacheBlob(repo: Repository, id: string, content: Buffer): void {
   if (content.length > WORKTREE_CONTENT_LIMIT) return;
@@ -330,10 +405,10 @@ function cacheBlob(repo: Repository, id: string, content: Buffer): void {
   repo.blobCacheBytes += content.length;
 }
 
-async function loadHeadBlobs(
+const loadHeadBlobsEffect = Effect.fnUntraced(function* (
   repo: Repository,
   ids: readonly string[],
-): Promise<Map<string, Buffer>> {
+) {
   const blobs = new Map<string, Buffer>();
   const missing: string[] = [];
   let blobBytes = 0;
@@ -341,12 +416,12 @@ async function loadHeadBlobs(
     const cached = repo.blobCache.get(id);
     if (cached !== undefined) {
       if (cached.length > WORKTREE_CONTENT_LIMIT - blobBytes)
-        throw new PassiveGitFailure("too-large");
+        return yield* Effect.fail(new PassiveGitFailure("too-large"));
       blobBytes += cached.length;
       blobs.set(id, cached);
       continue;
     }
-    const content = await looseBlob(
+    const content = yield* looseBlobEffect(
       repo.objectDirectory,
       id,
       WORKTREE_CONTENT_LIMIT - blobBytes,
@@ -361,36 +436,43 @@ async function loadHeadBlobs(
     const batchOutputLimit =
       WORKTREE_CONTENT_LIMIT +
       missing.reduce((total, id) => total + id.length + 32, 0);
-    const output = await runPassiveGit(repo.root, ["cat-file", "--batch"], {
-      input: Buffer.from(`${missing.join("\n")}\n`),
-      stdoutLimit: batchOutputLimit,
-    });
+    const output = yield* runPassiveGitEffect(
+      repo.root,
+      ["cat-file", "--batch"],
+      {
+        input: Buffer.from(`${missing.join("\n")}\n`),
+        stdoutLimit: batchOutputLimit,
+      },
+    );
     let offset = 0;
     for (const id of missing) {
       const headerEnd = output.indexOf(10, offset);
       if (headerEnd < 0 || headerEnd - offset > GIT_OBJECT_HEADER_LIMIT)
-        throw new Error("invalid batch blob");
+        return yield* scanError("invalid batch blob");
       const match = /^([0-9a-f]+) blob ([0-9]+)$/u.exec(
         output.subarray(offset, headerEnd).toString("ascii"),
       );
-      if (!match || match[1] !== id) throw new Error("invalid batch blob");
-      const size = boundedBlobSize(
-        match[2],
-        WORKTREE_CONTENT_LIMIT - blobBytes,
-      );
+      if (!match?.[1] || match[1] !== id || !match[2])
+        return yield* scanError("invalid batch blob");
+      const size = Number(match[2]);
+      if (
+        !Number.isSafeInteger(size) ||
+        size > WORKTREE_CONTENT_LIMIT - blobBytes
+      )
+        return yield* Effect.fail(new PassiveGitFailure("too-large"));
       const start = headerEnd + 1;
       const end = start + size;
-      if (output[end] !== 10) throw new Error("invalid batch body");
+      if (output[end] !== 10) return yield* scanError("invalid batch body");
       const content = Buffer.from(output.subarray(start, end));
       blobBytes += size;
       blobs.set(id, content);
       cacheBlob(repo, id, content);
       offset = end + 1;
     }
-    if (offset !== output.length) throw new Error("invalid batch blob");
+    if (offset !== output.length) return yield* scanError("invalid batch blob");
   }
   return blobs;
-}
+});
 
 type FileState = { mode: string; content: Buffer };
 
@@ -429,7 +511,7 @@ function sameFileState(
 function lineDelta(
   before: Buffer,
   after: Buffer,
-): { additions: number; deletions: number } {
+): { additions: number; deletions: number } | PassiveGitEffectError {
   const left = lines(before);
   const right = lines(after);
   const maximum = left.length + right.length;
@@ -440,7 +522,7 @@ function lineDelta(
     for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
       operations += 1;
       if (operations > MAX_DIFF_OPERATIONS)
-        throw new PassiveGitFailure("too-large");
+        return new PassiveGitFailure("too-large");
       let x =
         diagonal === -distance ||
         (diagonal !== distance &&
@@ -463,7 +545,7 @@ function lineDelta(
     }
     frontier = next;
   }
-  throw new Error("line diff failed");
+  return scanError("line diff failed");
 }
 
 function isBinary(content: Buffer): boolean {
@@ -480,12 +562,12 @@ function binarySimilarity(left: Buffer, right: Buffer): number {
   return equalBytes / maximum;
 }
 
-async function compare(
+const compareEffect = Effect.fnUntraced(function* (
   repo: Repository,
   baseline: Snapshot,
   settlement: Snapshot,
-): Promise<ChangeSummary> {
-  if (baseline.head !== settlement.head) throw new HeadChanged();
+) {
+  if (baseline.head !== settlement.head) return yield* new HeadChangedError({});
   const paths = new Set(
     [...baseline.files.keys(), ...settlement.files.keys()].filter(
       (filePath) =>
@@ -508,35 +590,35 @@ async function compare(
       ].filter((id): id is string => Boolean(id)),
     );
   });
-  const headBlobs = await loadHeadBlobs(repo, ids);
+  const headBlobs = yield* loadHeadBlobsEffect(repo, ids);
   const cleanHeadState = (
     fallback: DirtyFile | undefined,
-  ): FileState | undefined => {
+  ): FileState | undefined | PassiveGitScanError => {
     if (!fallback?.headMode || !fallback.headObjectId) return undefined;
     const content = headBlobs.get(fallback.headObjectId);
-    if (!content) throw new Error("missing HEAD blob");
+    if (!content) return scanError("missing HEAD blob");
     return { mode: fallback.headMode, content };
   };
   const current = (
     file: DirtyFile | undefined,
     fallback: DirtyFile | undefined,
-  ): FileState | undefined => {
+  ): FileState | undefined | PassiveGitScanError => {
     if (!file) return cleanHeadState(fallback);
     if (!file.mode) return undefined;
     const content =
       file.content ??
       (file.contentObjectId ? headBlobs.get(file.contentObjectId) : undefined);
-    if (!content) throw new Error("missing selected blob");
+    if (!content) return scanError("missing selected blob");
     return { mode: file.mode, content };
   };
   const indexed = (
     file: DirtyFile | undefined,
     fallback: DirtyFile | undefined,
-  ): FileState | undefined => {
+  ): FileState | undefined | PassiveGitScanError => {
     if (!file) return cleanHeadState(fallback);
     if (!file.indexMode || !file.indexObjectId) return undefined;
     const content = headBlobs.get(file.indexObjectId);
-    if (!content) throw new Error("missing index blob");
+    if (!content) return scanError("missing index blob");
     return { mode: file.indexMode, content };
   };
   const removed: Array<{ path: string; file: FileState }> = [];
@@ -547,9 +629,15 @@ async function compare(
     const beforeEntry = baseline.files.get(filePath);
     const afterEntry = settlement.files.get(filePath);
     const worktreeBefore = current(beforeEntry, afterEntry);
+    if (worktreeBefore instanceof PassiveGitScanError)
+      return yield* worktreeBefore;
     const worktreeAfter = current(afterEntry, beforeEntry);
+    if (worktreeAfter instanceof PassiveGitScanError)
+      return yield* worktreeAfter;
     const indexBefore = indexed(beforeEntry, afterEntry);
+    if (indexBefore instanceof PassiveGitScanError) return yield* indexBefore;
     const indexAfter = indexed(afterEntry, beforeEntry);
+    if (indexAfter instanceof PassiveGitScanError) return yield* indexAfter;
     const [before, after] = sameFileState(worktreeBefore, worktreeAfter)
       ? [indexBefore, indexAfter]
       : [worktreeBefore, worktreeAfter];
@@ -596,6 +684,7 @@ async function compare(
         const delta = oldIsBinary
           ? { additions: 0, deletions: 0 }
           : lineDelta(oldFile.file.content, candidate.file.content);
+        if (!("additions" in delta)) return yield* Effect.fail(delta);
         const score = oldIsBinary
           ? binarySimilarity(oldFile.file.content, candidate.file.content)
           : (lines(oldFile.file.content).length +
@@ -666,6 +755,7 @@ async function compare(
       binary || file.before.content.equals(file.after.content)
         ? { additions: 0, deletions: 0 }
         : lineDelta(file.before.content, file.after.content);
+    if (!("additions" in delta)) return yield* Effect.fail(delta);
     changes.push({
       kind: "modified",
       path: file.path,
@@ -683,7 +773,7 @@ async function compare(
   );
   const additions = changes.reduce((total, file) => total + file.additions, 0);
   const deletions = changes.reduce((total, file) => total + file.deletions, 0);
-  return {
+  const summary: ChangeSummary = {
     state: "available",
     totalFiles: changes.length,
     additions,
@@ -691,99 +781,156 @@ async function compare(
     files: changes.slice(0, MAX_RECEIPT_FILES),
     omittedFiles: Math.max(0, changes.length - MAX_RECEIPT_FILES),
   };
+  return summary;
+});
+
+function unavailableCollection(
+  reason: ChangeUnavailableReason,
+): ChangeReceiptCollection {
+  const summary: ChangeSummary = { state: "unavailable", reason };
+  return {
+    finish: () => Promise.resolve(summary),
+    dispose: () => Promise.resolve(),
+  };
 }
 
-export async function beginChangeReceipt(
-  cwd: string,
-): Promise<ChangeReceiptCollection> {
-  try {
-    let repo = await repository(cwd);
-    let monitor = repositoryMonitors.get(repo.root);
-    if (monitor && !sameRepository(monitor.repo, repo)) {
-      discardMonitor(monitor);
-      monitor = undefined;
-    }
-    if (!monitor) {
-      monitor = createMonitor(repo, await snapshot(repo));
-      repositoryMonitors.set(repo.root, monitor);
-    } else {
-      repo = monitor.repo;
-    }
-    if (monitor.inUse) throw new Error("change collection already active");
-    const idleChanges = [...monitor.changedPaths];
-    monitor.changedPaths.clear();
-    try {
-      const [head, settings] = await Promise.all([
-        currentHead(repo),
-        passiveWorktreeSettings((args) => runPassiveGit(repo.root, args)),
-      ]);
-      monitor.snapshot =
-        head !== monitor.snapshot.head ||
-        settings.fileMode !== monitor.snapshot.fileMode ||
-        settings.symlinks !== monitor.snapshot.symlinks
-          ? await snapshot(repo)
-          : await refreshSnapshot(monitor, idleChanges);
-    } catch (error) {
-      discardMonitor(monitor);
-      throw error;
-    }
-    const baseline = monitor.snapshot;
-    monitor.inUse = true;
-    let disposed = false;
-    return {
-      finish: async () => {
-        if (disposed) return { state: "unavailable", reason: "error" };
+function unavailableForError(error: unknown): ChangeReceiptCollection {
+  const reason: ChangeUnavailableReason =
+    error instanceof PassiveGitFailure &&
+    decode(error.stderr).includes("not a git repository")
+      ? "not-git"
+      : error instanceof PassiveGitFailure
+        ? error.reason
+        : "error";
+  return unavailableCollection(reason);
+}
+
+export const beginChangeReceiptEffect = Effect.fn("changeReceipt.begin")(
+  function* (cwd: string) {
+    const attempt = Effect.gen(function* () {
+      let repo = yield* repositoryEffect(cwd);
+      const existing = repositoryMonitors.get(repo.root);
+      if (existing && !sameRepository(existing.repo, repo)) {
+        discardMonitor(existing);
+      }
+      let monitor: RepositoryMonitor;
+      if (existing && sameRepository(existing.repo, repo)) {
+        monitor = existing;
+        repo = existing.repo;
+      } else {
+        monitor = createMonitor(repo, yield* snapshotEffect(repo));
+        repositoryMonitors.set(repo.root, monitor);
+      }
+      if (monitor.inUse)
+        return yield* scanError("change collection already active");
+      const idleChanges = [...monitor.changedPaths];
+      monitor.changedPaths.clear();
+      yield* Effect.gen(function* () {
+        const [head, settings] = yield* Effect.all(
+          [
+            currentHeadEffect(repo),
+            passiveWorktreeSettingsEffect((args) =>
+              runPassiveGitEffect(repo.root, args),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        monitor.snapshot =
+          head !== monitor.snapshot.head ||
+          settings.fileMode !== monitor.snapshot.fileMode ||
+          settings.symlinks !== monitor.snapshot.symlinks
+            ? yield* snapshotEffect(repo)
+            : yield* refreshSnapshotEffect(monitor, idleChanges);
+      }).pipe(
+        Effect.onError(() =>
+          Effect.sync(() => {
+            discardMonitor(monitor);
+          }),
+        ),
+      );
+      const baseline = monitor.snapshot;
+      monitor.inUse = true;
+      let disposed = false;
+      const finishEffect = Effect.gen(function* () {
+        if (disposed) {
+          const summary: ChangeSummary = {
+            state: "unavailable",
+            reason: "error",
+          };
+          return summary;
+        }
         disposed = true;
-        try {
+        const finishInner = Effect.gen(function* () {
           monitor.changedPaths.clear();
-          let settlement = await snapshot(repo);
+          let settlement = yield* snapshotEffect(repo);
           while (monitor.changedPaths.size > 0) {
             const observedPaths = [...monitor.changedPaths];
             monitor.changedPaths.clear();
-            settlement = await refreshSnapshot(
+            settlement = yield* refreshSnapshotEffect(
               monitor,
               observedPaths,
               settlement,
             );
           }
-          if ((await currentHead(repo)) !== baseline.head)
-            throw new HeadChanged();
-          const summary = await compare(repo, baseline, settlement);
+          if ((yield* currentHeadEffect(repo)) !== baseline.head)
+            return yield* new HeadChangedError({});
+          const summary = yield* compareEffect(repo, baseline, settlement);
           monitor.snapshot = settlement;
           return summary;
-        } catch (error) {
-          discardMonitor(monitor);
-          return {
-            state: "unavailable",
-            reason:
-              error instanceof HeadChanged
-                ? "head-changed"
-                : error instanceof PassiveGitFailure
-                  ? error.reason
-                  : "error",
-          };
-        } finally {
-          monitor.inUse = false;
-        }
-      },
-      dispose: async () => {
+        });
+        return yield* finishInner.pipe(
+          Effect.catchTag("HeadChanged", () =>
+            Effect.sync((): ChangeSummary => {
+              discardMonitor(monitor);
+              return { state: "unavailable", reason: "head-changed" };
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.sync((): ChangeSummary => {
+              discardMonitor(monitor);
+              return {
+                state: "unavailable",
+                reason:
+                  error instanceof PassiveGitFailure ? error.reason : "error",
+              };
+            }),
+          ),
+          Effect.catchDefect(() =>
+            Effect.sync((): ChangeSummary => {
+              discardMonitor(monitor);
+              return { state: "unavailable", reason: "error" };
+            }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              monitor.inUse = false;
+            }),
+          ),
+        );
+      });
+      const disposeEffect = Effect.sync(() => {
         disposed = true;
         monitor.inUse = false;
-      },
-    };
-  } catch (error) {
-    const reason =
-      error instanceof PassiveGitFailure &&
-      decode(error.stderr).includes("not a git repository")
-        ? ("not-git" as const)
-        : error instanceof PassiveGitFailure
-          ? error.reason
-          : "error";
-    return {
-      finish: async () => ({ state: "unavailable", reason }),
-      dispose: async () => undefined,
-    };
-  }
+      });
+      const collection: ChangeReceiptCollection = {
+        finish: () => Effect.runPromise(finishEffect),
+        dispose: () => Effect.runPromise(disposeEffect),
+      };
+      return collection;
+    });
+    return yield* attempt.pipe(
+      Effect.catch((error) => Effect.sync(() => unavailableForError(error))),
+      Effect.catchDefect((defect) =>
+        Effect.sync(() => unavailableForError(defect)),
+      ),
+    );
+  },
+);
+
+export function beginChangeReceipt(
+  cwd: string,
+): Promise<ChangeReceiptCollection> {
+  return Effect.runPromise(beginChangeReceiptEffect(cwd));
 }
 
 export function disposeChangeReceipts(): void {

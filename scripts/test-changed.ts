@@ -81,7 +81,6 @@ export const moduleTests = {
     "test/GoalHandoff.e2e.test.ts",
     "test/runtime-restoration.e2e.test.ts",
   ],
-  "guards.ts": [],
   "handoff.ts": [
     "test/Handoff.e2e.test.ts",
     "test/HandoffTerminal.e2e.test.ts",

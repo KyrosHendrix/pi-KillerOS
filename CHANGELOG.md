@@ -4,9 +4,12 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+## [4.1.2] - 2026-12-05
+
 ### Changed
 
 - Raised the minimum supported Pi version to 1.8.0.
+- Installing KillerOS now also installs its new runtime dependency, `effect` 4.2.0.
 
 ### Fixed
 

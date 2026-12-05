@@ -161,7 +161,7 @@ test("KillerOS changes reach direct test importers and tests that use support fi
   const files = selectTests(["killeros/passive-git-status.ts"]);
   assert.ok(files.includes("test/PiExtensionContract.test.ts"));
   assert.ok(
-    selectTests(["killeros/guards.ts"]).includes(
+    selectTests(["test/support/PackedPackage.ts"]).includes(
       "test/runtime-package.e2e.test.ts",
     ),
   );

@@ -1,7 +1,9 @@
 import {
   type ExtensionAPI,
+  type ExtensionContext,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { Effect, Schema } from "effect";
 import { Type, type Static } from "typebox";
 import { BoundedText } from "./bounded-text.ts";
 import {
@@ -10,8 +12,9 @@ import {
   FILTER_QUERY_MAX_CHARACTERS,
   MultipleResultText,
   oneLine,
-  openQuestionUi,
+  openQuestionUiEffect,
   type DisplayOption,
+  type QuestionUiError,
 } from "./question-ui.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
@@ -77,6 +80,14 @@ type NormalizedQuestionSelection =
   | { mode: "single"; minSelections: 1; maxSelections: 1 }
   | { mode: "multiple"; minSelections: number; maxSelections: number };
 
+class QuestionValidationError extends Schema.TaggedError<QuestionValidationError>()(
+  "QuestionValidationError",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
 function normalizeQuestionSelection(
   params: QuestionParamsValue,
 ): NormalizedQuestionSelection {
@@ -111,6 +122,19 @@ function normalizeQuestionSelection(
   return { mode, minSelections, maxSelections };
 }
 
+const normalizeSelectionEffect = Effect.fnUntraced(function* (
+  params: QuestionParamsValue,
+): Effect.fn.Return<NormalizedQuestionSelection, QuestionValidationError> {
+  return yield* Effect.try({
+    try: () => normalizeQuestionSelection(params),
+    catch: (cause) =>
+      new QuestionValidationError({
+        message: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      }),
+  });
+});
+
 interface SingleQuestionDetails {
   question: string;
   options: string[];
@@ -132,6 +156,11 @@ interface MultipleQuestionDetails {
 
 type QuestionDetails = SingleQuestionDetails | MultipleQuestionDetails;
 
+interface QuestionToolResult {
+  content: Array<{ type: "text"; text: string }>;
+  details: QuestionDetails;
+}
+
 export function registerQuestionTool(pi: ExtensionAPI): void {
   const history = createCustomInputHistory();
   const pendingQuestions = new Set<AbortController>();
@@ -142,6 +171,144 @@ export function registerQuestionTool(pi: ExtensionAPI): void {
   pi.on("session_start", clearCustomInputHistory);
   pi.on("session_tree", clearCustomInputHistory);
   pi.on("session_shutdown", clearCustomInputHistory);
+
+  const executeQuestion = Effect.fn("question.execute")(function* (
+    params: QuestionParamsValue,
+    signal: AbortSignal | undefined,
+    ctx: ExtensionContext,
+  ): Effect.fn.Return<
+    QuestionToolResult,
+    QuestionValidationError | QuestionUiError
+  > {
+    const { mode, minSelections, maxSelections } =
+      yield* normalizeSelectionEffect(params);
+    if (ctx.mode !== "tui")
+      return yield* new QuestionValidationError({
+        message: "The question tool requires interactive TUI mode",
+        cause: new Error("The question tool requires interactive TUI mode"),
+      });
+    if (signal?.aborted)
+      return yield* new QuestionValidationError({
+        message: "Question cancelled before it opened",
+        cause: new Error("Question cancelled before it opened"),
+      });
+
+    const question = safeTerminalText(params.question);
+    const options: DisplayOption[] = params.options.map((option, index) => ({
+      label: safeTerminalText(option.label),
+      answer: option.label,
+      description:
+        option.description === undefined
+          ? undefined
+          : safeTerminalText(option.description),
+      preview:
+        option.preview === undefined
+          ? undefined
+          : safeTerminalText(option.preview),
+      originalIndex: index + 1,
+    }));
+
+    const pending = new AbortController();
+    pendingQuestions.add(pending);
+    const result = yield* openQuestionUiEffect({
+      ctx,
+      signal: signal
+        ? AbortSignal.any([signal, pending.signal])
+        : pending.signal,
+      question,
+      options,
+      mode,
+      minSelections,
+      maxSelections,
+      customInputHistory: history.entries,
+      rememberCustomInput: history.remember,
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          pendingQuestions.delete(pending);
+        }),
+      ),
+    );
+
+    const simpleOptions = params.options.map((option) => option.label);
+    if (
+      result.kind === "aborted" ||
+      pending.signal.aborted ||
+      signal?.aborted
+    ) {
+      return yield* new QuestionValidationError({
+        message: "Question cancelled because the agent operation was aborted",
+        cause: new Error(
+          "Question cancelled because the agent operation was aborted",
+        ),
+      });
+    }
+    if (result.kind === "cancelled" && mode === "multiple") {
+      return {
+        content: [{ type: "text", text: "User cancelled the question" }],
+        details: {
+          question: params.question,
+          options: simpleOptions,
+          mode: "multiple",
+          answers: [],
+          selectedIndices: [],
+          cancelled: true,
+        },
+      };
+    }
+    if (result.kind === "multiple") {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `User selected multiple answers:\n${result.answers.map((answer) => `- ${answer}`).join("\n")}`,
+          },
+        ],
+        details: {
+          question: params.question,
+          options: simpleOptions,
+          mode: "multiple",
+          answers: result.answers,
+          selectedIndices: result.selectedIndices,
+          ...(result.customAnswer === undefined
+            ? {}
+            : { customAnswer: result.customAnswer }),
+        },
+      };
+    }
+    if (result.kind === "cancelled") {
+      return {
+        content: [{ type: "text", text: "User cancelled the question" }],
+        details: {
+          question: params.question,
+          options: simpleOptions,
+          answer: null,
+          cancelled: true,
+        },
+      };
+    }
+    if (result.kind === "custom") {
+      return {
+        content: [{ type: "text", text: `User wrote: ${result.answer}` }],
+        details: {
+          question: params.question,
+          options: simpleOptions,
+          answer: result.answer,
+          wasCustom: true,
+        },
+      };
+    }
+    return {
+      content: [{ type: "text", text: `User selected: ${result.answer}` }],
+      details: {
+        question: params.question,
+        options: simpleOptions,
+        answer: result.answer,
+        selectedIndex: result.originalIndex,
+        wasCustom: false,
+      },
+    };
+  });
 
   const questionTool: ToolDefinition<typeof QuestionParams, QuestionDetails> = {
     name: "question",
@@ -157,125 +324,17 @@ export function registerQuestionTool(pi: ExtensionAPI): void {
     exposure: "model-only",
     executionMode: "sequential",
 
-    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-      const { mode, minSelections, maxSelections } =
-        normalizeQuestionSelection(params);
-      if (ctx.mode !== "tui")
-        throw new Error("The question tool requires interactive TUI mode");
-      if (signal?.aborted)
-        throw new Error("Question cancelled before it opened");
-
-      const question = safeTerminalText(params.question);
-      const options: DisplayOption[] = params.options.map((option, index) => ({
-        label: safeTerminalText(option.label),
-        answer: option.label,
-        description:
-          option.description === undefined
-            ? undefined
-            : safeTerminalText(option.description),
-        preview:
-          option.preview === undefined
-            ? undefined
-            : safeTerminalText(option.preview),
-        originalIndex: index + 1,
-      }));
-
-      const pending = new AbortController();
-      pendingQuestions.add(pending);
-      let result;
-      try {
-        result = await openQuestionUi({
-          ctx,
-          signal: signal
-            ? AbortSignal.any([signal, pending.signal])
-            : pending.signal,
-          question,
-          options,
-          mode,
-          minSelections,
-          maxSelections,
-          customInputHistory: history.entries,
-          rememberCustomInput: history.remember,
-        });
-      } finally {
-        pendingQuestions.delete(pending);
-      }
-
-      const simpleOptions = params.options.map((option) => option.label);
-      if (
-        result.kind === "aborted" ||
-        pending.signal.aborted ||
-        signal?.aborted
-      ) {
-        throw new Error(
-          "Question cancelled because the agent operation was aborted",
-        );
-      }
-      if (result.kind === "cancelled" && mode === "multiple") {
-        return {
-          content: [{ type: "text", text: "User cancelled the question" }],
-          details: {
-            question: params.question,
-            options: simpleOptions,
-            mode: "multiple",
-            answers: [],
-            selectedIndices: [],
-            cancelled: true,
-          },
-        };
-      }
-      if (result.kind === "multiple") {
-        return {
-          content: [
-            {
-              type: "text",
-              text: `User selected multiple answers:\n${result.answers.map((answer) => `- ${answer}`).join("\n")}`,
-            },
-          ],
-          details: {
-            question: params.question,
-            options: simpleOptions,
-            mode: "multiple",
-            answers: result.answers,
-            selectedIndices: result.selectedIndices,
-            ...(result.customAnswer === undefined
-              ? {}
-              : { customAnswer: result.customAnswer }),
-          },
-        };
-      }
-      if (result.kind === "cancelled") {
-        return {
-          content: [{ type: "text", text: "User cancelled the question" }],
-          details: {
-            question: params.question,
-            options: simpleOptions,
-            answer: null,
-            cancelled: true,
-          },
-        };
-      }
-      if (result.kind === "custom") {
-        return {
-          content: [{ type: "text", text: `User wrote: ${result.answer}` }],
-          details: {
-            question: params.question,
-            options: simpleOptions,
-            answer: result.answer,
-            wasCustom: true,
-          },
-        };
-      }
-      return {
-        content: [{ type: "text", text: `User selected: ${result.answer}` }],
-        details: {
-          question: params.question,
-          options: simpleOptions,
-          answer: result.answer,
-          selectedIndex: result.originalIndex,
-          wasCustom: false,
-        },
-      };
+    execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      return Effect.runPromise(
+        executeQuestion(params, signal, ctx).pipe(
+          Effect.catchTag("QuestionValidationError", (error) =>
+            Effect.die(error.cause),
+          ),
+          Effect.catchTag("QuestionUiError", (error) =>
+            Effect.die(error.cause),
+          ),
+        ),
+      );
     },
 
     renderCall(args, theme, context) {

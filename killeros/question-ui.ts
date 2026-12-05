@@ -7,6 +7,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { Effect, Schema } from "effect";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export interface DisplayOption {
@@ -147,7 +148,18 @@ type MainAction =
   | { kind: "actions" };
 type MoreAction =
   "filter" | "clear" | "history" | "remove" | "review" | "question";
-class QuestionAborted extends Error {}
+
+export class QuestionUiError extends Schema.TaggedError<QuestionUiError>()(
+  "QuestionUiError",
+  {
+    cause: Schema.Defect(),
+  },
+) {}
+
+class QuestionAbortedError extends Schema.TaggedError<QuestionAbortedError>()(
+  "QuestionAbortedError",
+  {},
+) {}
 
 function dialogSize(): DialogSize {
   return {
@@ -156,7 +168,7 @@ function dialogSize(): DialogSize {
   };
 }
 
-export async function openQuestionUi(config: {
+export interface QuestionUiConfig {
   ctx: ExtensionContext;
   signal: AbortSignal;
   question: string;
@@ -166,187 +178,232 @@ export async function openQuestionUi(config: {
   maxSelections: number;
   customInputHistory: readonly string[];
   rememberCustomInput: (value: string) => boolean;
-}): Promise<QuestionSelection> {
-  const {
-    ctx,
-    signal,
-    question,
-    options,
-    mode,
-    minSelections,
-    maxSelections,
-    customInputHistory,
-    rememberCustomInput,
-  } = config;
-  const selected = new Set<number>();
-  let customAnswer: string | undefined;
-  let filter = "";
-  const checkAbort = (): void => {
-    if (signal.aborted) throw new QuestionAborted();
-  };
-  const count = (): number =>
-    selected.size + (customAnswer === undefined ? 0 : 1);
-  const notifyMaximum = (): void =>
-    ctx.ui.notify(
-      `Select at most ${maxSelections} answer${maxSelections === 1 ? "" : "s"}`,
-      "error",
-    );
+}
 
-  async function selectUntilResize(
-    request: (stepSignal: AbortSignal) => Promise<string | undefined>,
-  ) {
-    checkAbort();
-    const resize = new AbortController();
-    const onResize = (): void => resize.abort();
-    process.stdout.on("resize", onResize);
-    try {
-      const value = await request(AbortSignal.any([signal, resize.signal]));
-      checkAbort();
-      return resize.signal.aborted
-        ? { kind: "resize" as const }
-        : { kind: "result" as const, value };
-    } finally {
-      process.stdout.off("resize", onResize);
-    }
-  }
+export const openQuestionUiEffect = Effect.fn("question-ui.openQuestionUi")(
+  function* (
+    config: QuestionUiConfig,
+  ): Effect.fn.Return<
+    QuestionSelection,
+    QuestionUiError | QuestionAbortedError
+  > {
+    const {
+      ctx,
+      signal,
+      question,
+      options,
+      mode,
+      minSelections,
+      maxSelections,
+      customInputHistory,
+      rememberCustomInput,
+    } = config;
+    const selected = new Set<number>();
+    let customAnswer: string | undefined;
+    let filter = "";
+    const checkAbort = Effect.fnUntraced(function* (): Effect.fn.Return<
+      void,
+      QuestionAbortedError
+    > {
+      if (signal.aborted) return yield* new QuestionAbortedError();
+    });
+    const count = (): number =>
+      selected.size + (customAnswer === undefined ? 0 : 1);
+    const notifyMaximum = (): void =>
+      ctx.ui.notify(
+        `Select at most ${maxSelections} answer${maxSelections === 1 ? "" : "s"}`,
+        "error",
+      );
 
-  async function choose<T>(
-    title: string | ((size: DialogSize) => string),
-    entries: Choice<T>[],
-  ): Promise<T | undefined> {
-    let start = 0;
-    while (true) {
-      const size = dialogSize();
-      const text =
-        typeof title === "string"
-          ? title
-              .split("\n")
-              .slice(0, 2)
-              .map((line) => truncateToWidth(oneLine(line), size.width, "…"))
-              .join("\n")
-          : title(size);
-      const capacity = Math.max(
-        1,
-        size.rows - SELECTOR_CHROME_AND_PAGING_ROWS - text.split("\n").length,
+    const selectUntilResize = Effect.fnUntraced(function* (
+      request: (
+        stepSignal: AbortSignal,
+      ) => Effect.Effect<string | undefined, QuestionUiError>,
+    ): Effect.fn.Return<
+      { kind: "resize" } | { kind: "result"; value: string | undefined },
+      QuestionUiError | QuestionAbortedError
+    > {
+      yield* checkAbort();
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const resize = yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              const controller = new AbortController();
+              const onResize = (): void => {
+                controller.abort();
+              };
+              process.stdout.on("resize", onResize);
+              return { controller, onResize };
+            }),
+            (resource) =>
+              Effect.sync(() => {
+                process.stdout.off("resize", resource.onResize);
+              }),
+          );
+          const value = yield* request(
+            AbortSignal.any([signal, resize.controller.signal]),
+          );
+          yield* checkAbort();
+          return resize.controller.signal.aborted
+            ? { kind: "resize" as const }
+            : { kind: "result" as const, value };
+        }),
       );
-      start = Math.min(start, Math.max(0, entries.length - 1));
-      const page = entries.slice(start, start + capacity);
-      const labels = page.map((entry, index) =>
-        truncateToWidth(
-          `${start + index + 1}. ${oneLine(entry.label)}`,
-          size.width,
-          "…",
-        ),
-      );
-      const next = "Next choices";
-      const previous = "Previous choices";
-      const offered = [
-        ...labels,
-        ...(start + capacity < entries.length ? [next] : []),
-        ...(start > 0 ? [previous] : []),
-      ];
-      const response = await selectUntilResize((stepSignal) =>
-        ctx.ui.select(text, offered, { signal: stepSignal }),
-      );
-      checkAbort();
-      if (response.kind === "resize") continue;
-      if (response.value === undefined) return undefined;
-      if (response.value === next && offered.includes(next)) {
-        start += capacity;
-        continue;
-      }
-      if (response.value === previous && offered.includes(previous)) {
-        start = Math.max(0, start - capacity);
-        continue;
-      }
-      const index = labels.indexOf(response.value);
-      const entry = page[index];
-      if (!entry)
-        throw new Error(
-          "Native question selection does not match an offered choice",
+    });
+
+    const choose = Effect.fnUntraced(function* <T>(
+      title: string | ((size: DialogSize) => string),
+      entries: Choice<T>[],
+    ): Effect.fn.Return<T | undefined, QuestionUiError | QuestionAbortedError> {
+      let start = 0;
+      while (true) {
+        const size = dialogSize();
+        const text =
+          typeof title === "string"
+            ? title
+                .split("\n")
+                .slice(0, 2)
+                .map((line) => truncateToWidth(oneLine(line), size.width, "…"))
+                .join("\n")
+            : title(size);
+        const capacity = Math.max(
+          1,
+          size.rows - SELECTOR_CHROME_AND_PAGING_ROWS - text.split("\n").length,
         );
-      return entry.value;
-    }
-  }
+        start = Math.min(start, Math.max(0, entries.length - 1));
+        const page = entries.slice(start, start + capacity);
+        const labels = page.map((entry, index) =>
+          truncateToWidth(
+            `${start + index + 1}. ${oneLine(entry.label)}`,
+            size.width,
+            "…",
+          ),
+        );
+        const next = "Next choices";
+        const previous = "Previous choices";
+        const offered = [
+          ...labels,
+          ...(start + capacity < entries.length ? [next] : []),
+          ...(start > 0 ? [previous] : []),
+        ];
+        const response = yield* selectUntilResize((stepSignal) =>
+          Effect.tryPromise({
+            try: () => ctx.ui.select(text, offered, { signal: stepSignal }),
+            catch: (cause) => new QuestionUiError({ cause }),
+          }),
+        );
+        yield* checkAbort();
+        if (response.kind === "resize") continue;
+        if (response.value === undefined) return undefined;
+        if (response.value === next && offered.includes(next)) {
+          start += capacity;
+          continue;
+        }
+        if (response.value === previous && offered.includes(previous)) {
+          start = Math.max(0, start - capacity);
+          continue;
+        }
+        const index = labels.indexOf(response.value);
+        const entry = page[index];
+        if (!entry)
+          return yield* new QuestionUiError({
+            cause: new Error(
+              "Native question selection does not match an offered choice",
+            ),
+          });
+        return entry.value;
+      }
+    });
 
-  async function input(
-    title: string,
-    placeholder = "",
-  ): Promise<string | undefined> {
-    checkAbort();
-    const size = dialogSize();
-    const value = await ctx.ui.input(
-      truncateToWidth(title, size.width, "…"),
-      truncateToWidth(oneLine(placeholder), size.width, "…"),
-      { signal },
-    );
-    checkAbort();
-    return value;
-  }
+    const input = Effect.fnUntraced(function* (
+      title: string,
+      placeholder: string = "",
+    ): Effect.fn.Return<
+      string | undefined,
+      QuestionUiError | QuestionAbortedError
+    > {
+      yield* checkAbort();
+      const size = dialogSize();
+      const value = yield* Effect.tryPromise({
+        try: () =>
+          ctx.ui.input(
+            truncateToWidth(title, size.width, "…"),
+            truncateToWidth(oneLine(placeholder), size.width, "…"),
+            { signal },
+          ),
+        catch: (cause) => new QuestionUiError({ cause }),
+      });
+      yield* checkAbort();
+      return value;
+    });
 
-  async function review(content: string): Promise<void> {
-    let page = 0;
-    let pages = 1;
+    const review = Effect.fnUntraced(function* (
+      content: string,
+    ): Effect.fn.Return<void, QuestionUiError | QuestionAbortedError> {
+      let page = 0;
+      let pages = 1;
+      while (true) {
+        const action = yield* choose<"next" | "previous" | "back">(
+          (size) => {
+            const lines = wrapTextWithAnsi(content, size.width);
+            const capacity = Math.max(1, size.rows - 18);
+            pages = Math.max(1, Math.ceil(lines.length / capacity));
+            page = Math.min(page, pages - 1);
+            return [
+              `Review ${page + 1}/${pages}`,
+              ...lines.slice(page * capacity, (page + 1) * capacity),
+            ].join("\n");
+          },
+          [
+            { label: "Next page", value: "next" satisfies "next" },
+            { label: "Previous page", value: "previous" satisfies "previous" },
+            { label: "Back", value: "back" satisfies "back" },
+          ],
+        );
+        if (action === undefined || action === "back") return;
+        if (action === "next") page = Math.min(page + 1, pages - 1);
+        else page = Math.max(0, page - 1);
+      }
+    });
+
+    const acceptCustom = Effect.fnUntraced(function* (
+      raw: string,
+    ): Effect.fn.Return<QuestionSelection | undefined, QuestionAbortedError> {
+      yield* checkAbort();
+      const answer = safeTerminalText(raw).trim();
+      if (!answer) {
+        ctx.ui.notify("Enter a nonempty custom answer", "error");
+        return undefined;
+      }
+      if (inputCharacterCount(raw.trim()) > CUSTOM_INPUT_MAX_CHARACTERS) {
+        ctx.ui.notify(
+          `Custom answers are limited to ${CUSTOM_INPUT_MAX_CHARACTERS.toLocaleString()} characters`,
+          "error",
+        );
+        return undefined;
+      }
+      if (
+        mode === "multiple" &&
+        customAnswer === undefined &&
+        count() >= maxSelections
+      ) {
+        notifyMaximum();
+        return undefined;
+      }
+      if (!rememberCustomInput(answer)) {
+        ctx.ui.notify(
+          `Custom answer history is limited to ${CUSTOM_INPUT_HISTORY_BYTES} bytes`,
+          "error",
+        );
+        return undefined;
+      }
+      if (mode === "single") return { kind: "custom", answer };
+      customAnswer = answer;
+      return undefined;
+    });
+
     while (true) {
-      const action = await choose<"next" | "previous" | "back">(
-        (size) => {
-          const lines = wrapTextWithAnsi(content, size.width);
-          const capacity = Math.max(1, size.rows - 18);
-          pages = Math.max(1, Math.ceil(lines.length / capacity));
-          page = Math.min(page, pages - 1);
-          return [
-            `Review ${page + 1}/${pages}`,
-            ...lines.slice(page * capacity, (page + 1) * capacity),
-          ].join("\n");
-        },
-        [
-          { label: "Next page", value: "next" },
-          { label: "Previous page", value: "previous" },
-          { label: "Back", value: "back" },
-        ],
-      );
-      if (action === undefined || action === "back") return;
-      if (action === "next") page = Math.min(page + 1, pages - 1);
-      else page = Math.max(0, page - 1);
-    }
-  }
-
-  function acceptCustom(raw: string): QuestionSelection | undefined {
-    checkAbort();
-    const answer = safeTerminalText(raw).trim();
-    if (!answer) {
-      ctx.ui.notify("Enter a nonempty custom answer", "error");
-      return;
-    }
-    if (inputCharacterCount(raw.trim()) > CUSTOM_INPUT_MAX_CHARACTERS) {
-      ctx.ui.notify(
-        `Custom answers are limited to ${CUSTOM_INPUT_MAX_CHARACTERS.toLocaleString()} characters`,
-        "error",
-      );
-      return;
-    }
-    if (
-      mode === "multiple" &&
-      customAnswer === undefined &&
-      count() >= maxSelections
-    ) {
-      notifyMaximum();
-      return;
-    }
-    if (!rememberCustomInput(answer)) {
-      ctx.ui.notify(
-        `Custom answer history is limited to ${CUSTOM_INPUT_HISTORY_BYTES} bytes`,
-        "error",
-      );
-      return;
-    }
-    if (mode === "single") return { kind: "custom", answer };
-    customAnswer = answer;
-  }
-
-  try {
-    while (true) {
-      checkAbort();
+      yield* checkAbort();
       const query = filter.trim().toLowerCase();
       const visible = options.filter(
         (option) =>
@@ -372,11 +429,11 @@ export async function openQuestionUi(config: {
         mode === "multiple"
           ? `Selected ${count()} · choose ${minSelections}–${maxSelections}`
           : "Choose one answer";
-      const action = await choose(
+      const action = yield* choose(
         `${summary}${filter ? " · filtered" : ""}\n${question}`,
         entries,
       );
-      checkAbort();
+      yield* checkAbort();
       if (action === undefined) return { kind: "cancelled" };
       switch (action.kind) {
         case "option":
@@ -413,26 +470,32 @@ export async function openQuestionUi(config: {
           };
         }
         case "custom": {
-          const raw = await input("Custom answer", customAnswer);
+          const raw = yield* input("Custom answer", customAnswer);
           if (raw !== undefined) {
-            const result = acceptCustom(raw);
+            const result = yield* acceptCustom(raw);
             if (result) return result;
           }
           break;
         }
         case "actions": {
           const more: Choice<MoreAction>[] = [
-            { label: "Filter options", value: "filter" },
-            { label: "Review question", value: "question" },
-            { label: "Review option details", value: "review" },
+            { label: "Filter options", value: "filter" satisfies MoreAction },
+            {
+              label: "Review question",
+              value: "question" satisfies MoreAction,
+            },
+            {
+              label: "Review option details",
+              value: "review" satisfies MoreAction,
+            },
           ];
           if (filter) more.push({ label: "Clear filter", value: "clear" });
           if (customInputHistory.length > 0)
             more.push({ label: "Recent answers", value: "history" });
           if (customAnswer !== undefined)
             more.push({ label: "Remove custom answer", value: "remove" });
-          const extra = await choose("More actions", more);
-          checkAbort();
+          const extra = yield* choose("More actions", more);
+          yield* checkAbort();
           switch (extra) {
             case undefined:
               break;
@@ -443,10 +506,10 @@ export async function openQuestionUi(config: {
               customAnswer = undefined;
               break;
             case "question":
-              await review(question);
+              yield* review(question);
               break;
             case "review": {
-              const option = await choose(
+              const option = yield* choose(
                 "Review option details",
                 options.map((option) => ({
                   label: option.label,
@@ -454,7 +517,7 @@ export async function openQuestionUi(config: {
                 })),
               );
               if (option)
-                await review(
+                yield* review(
                   [option.label, option.description, option.preview]
                     .filter((value) => value !== undefined)
                     .join("\n\n"),
@@ -462,8 +525,8 @@ export async function openQuestionUi(config: {
               break;
             }
             case "filter": {
-              const raw = await input("Filter options", filter);
-              checkAbort();
+              const raw = yield* input("Filter options", filter);
+              yield* checkAbort();
               if (raw !== undefined) {
                 if (
                   inputCharacterCount(raw) > FILTER_QUERY_MAX_CHARACTERS ||
@@ -478,14 +541,14 @@ export async function openQuestionUi(config: {
               break;
             }
             case "history": {
-              const answer = await choose(
+              const answer = yield* choose(
                 "Recent answers",
                 [...customInputHistory]
                   .reverse()
                   .map((answer) => ({ label: answer, value: answer })),
               );
               if (answer !== undefined) {
-                const result = acceptCustom(answer);
+                const result = yield* acceptCustom(answer);
                 if (result) return result;
               }
               break;
@@ -503,8 +566,18 @@ export async function openQuestionUi(config: {
         }
       }
     }
-  } catch (error) {
-    if (error instanceof QuestionAborted) return { kind: "aborted" };
-    throw error;
-  }
+  },
+  Effect.catchTag("QuestionAbortedError", () =>
+    Effect.succeed<QuestionSelection>({ kind: "aborted" }),
+  ),
+);
+
+export function openQuestionUi(
+  config: QuestionUiConfig,
+): Promise<QuestionSelection> {
+  return Effect.runPromise(
+    openQuestionUiEffect(config).pipe(
+      Effect.catchTag("QuestionUiError", (error) => Effect.die(error.cause)),
+    ),
+  );
 }

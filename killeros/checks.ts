@@ -1,4 +1,5 @@
 import path from "node:path";
+import { Predicate } from "effect";
 
 export type CheckAttempt = { label: CheckLabel; outcome: "passed" | "failed" };
 
@@ -110,7 +111,7 @@ export function recognizedCheck(
   command: unknown,
   failed: boolean,
 ): CheckAttempt | undefined {
-  if (typeof command !== "string") return undefined;
+  if (!Predicate.isString(command)) return undefined;
   const normalized = command.replace(/^[\t ]+|[\t ]+$/gu, "");
   const outcome = failed ? "failed" : "passed";
   const label = CHECK_LABELS.find((candidate) => normalized === candidate);

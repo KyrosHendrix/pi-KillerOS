@@ -16,7 +16,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isRecord } from "../../killeros/guards.ts";
+import { Predicate } from "effect";
 import { nodeDirectory, nodeExecutable } from "./NodeRuntime.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -85,7 +85,7 @@ function buildTemplate(directory: string) {
     assert.equal(packed.length, 1, "npm pack must report exactly one archive");
     entry = packed[0];
   } else {
-    assert.ok(isRecord(packed), "Invalid npm pack output");
+    assert.ok(Predicate.isObject(packed), "Invalid npm pack output");
     assert.deepEqual(
       Object.keys(packed),
       ["killeros"],
@@ -93,7 +93,7 @@ function buildTemplate(directory: string) {
     );
     entry = packed.killeros;
   }
-  assert.ok(isRecord(entry), "Invalid npm pack archive metadata");
+  assert.ok(Predicate.isObject(entry), "Invalid npm pack archive metadata");
   assert.ok(
     typeof entry.filename === "string" &&
       typeof entry.integrity === "string" &&
@@ -119,6 +119,18 @@ function buildTemplate(directory: string) {
     "Archive bytes must match npm pack integrity",
   );
 
+  const rootManifest: unknown = JSON.parse(
+    readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
+  );
+  const manifestDependencies =
+    Predicate.isObject(rootManifest) &&
+    Predicate.isObject(rootManifest.dependencies)
+      ? rootManifest.dependencies
+      : {};
+  const dependencyFolders = Object.keys(manifestDependencies).map((name) =>
+    path.join(repositoryRoot, "node_modules", name),
+  );
+
   npm(
     [
       "install",
@@ -128,6 +140,7 @@ function buildTemplate(directory: string) {
       "--no-package-lock",
       "--no-save",
       "--legacy-peer-deps",
+      ...dependencyFolders,
       archive,
     ],
     consumer,

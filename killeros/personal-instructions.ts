@@ -6,14 +6,15 @@ import {
   getAgentDir,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { readUnlinkedFile } from "./file-identity.ts";
+import { Effect } from "effect";
+import { readUnlinkedFileEffect } from "./file-identity.ts";
 
 const PERSONAL_INSTRUCTIONS_FILE = "AGENTS.local.md";
 const PERSONAL_INSTRUCTIONS_LIMIT = 32 * 1024;
 
-function readBoundedText(filePath: string): string | undefined {
-  try {
-    const { content, truncated } = readUnlinkedFile(
+const readBoundedTextEffect = Effect.fnUntraced(
+  function* (filePath: string) {
+    const { content, truncated } = yield* readUnlinkedFileEffect(
       filePath,
       PERSONAL_INSTRUCTIONS_LIMIT,
     );
@@ -22,10 +23,9 @@ function readBoundedText(filePath: string): string | undefined {
     return truncated
       ? `${text}\n\n[Personal instructions truncated by KillerOS]`
       : text;
-  } catch {
-    return undefined;
-  }
-}
+  },
+  Effect.catchCause(() => Effect.succeed(undefined)),
+);
 
 function pathInside(root: string, candidate: string): boolean {
   const normalizedRoot = root.toLowerCase();
@@ -39,14 +39,20 @@ function pathInside(root: string, candidate: string): boolean {
   );
 }
 
-function readImportedText(filePath: string): string | undefined {
-  try {
+const readImportedTextEffect = Effect.fnUntraced(
+  function* (filePath: string) {
     const allowedPath = path.resolve(getAgentDir());
     const requestedPath = path.resolve(filePath);
     if (!pathInside(allowedPath, requestedPath)) return undefined;
 
-    const allowedRealPath = realpathSync(allowedPath);
-    const requestedRealPath = realpathSync(requestedPath);
+    const allowedRealPath = yield* Effect.try({
+      try: () => realpathSync(allowedPath),
+      catch: (cause) => cause,
+    });
+    const requestedRealPath = yield* Effect.try({
+      try: () => realpathSync(requestedPath),
+      catch: (cause) => cause,
+    });
     if (!pathInside(allowedRealPath, requestedRealPath)) return undefined;
 
     let current = allowedPath;
@@ -54,23 +60,30 @@ function readImportedText(filePath: string): string | undefined {
       .relative(allowedPath, requestedPath)
       .split(path.sep)) {
       current = path.join(current, segment);
-      if (lstatSync(current).isSymbolicLink()) return undefined;
+      const symbolicLink = yield* Effect.try({
+        try: () => lstatSync(current).isSymbolicLink(),
+        catch: (cause) => cause,
+      });
+      if (symbolicLink) return undefined;
     }
 
-    const { content, truncated } = readUnlinkedFile(
+    const { content, truncated } = yield* readUnlinkedFileEffect(
       requestedPath,
       PERSONAL_INSTRUCTIONS_LIMIT,
     );
     if (truncated) return undefined;
     const text = new StringDecoder("utf8").write(content);
     return text.trim() ? text : undefined;
-  } catch {
-    return undefined;
-  }
-}
+  },
+  Effect.catchCause(() => Effect.succeed(undefined)),
+);
 
-function resolvePersonalInstructions(cwd: string): string | undefined {
-  const local = readBoundedText(path.join(cwd, PERSONAL_INSTRUCTIONS_FILE));
+const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
+  cwd: string,
+) {
+  const local = yield* readBoundedTextEffect(
+    path.join(cwd, PERSONAL_INSTRUCTIONS_FILE),
+  );
   if (!local) return undefined;
 
   const importMatch = local.trim().match(/^@(.+)$/u);
@@ -81,17 +94,17 @@ function resolvePersonalInstructions(cwd: string): string | undefined {
       requestedPath.startsWith("~/") || requestedPath.startsWith("~\\")
         ? path.join(os.homedir(), requestedPath.slice(2))
         : path.resolve(cwd, requestedPath);
-    const imported = readImportedText(importedPath);
+    const imported = yield* readImportedTextEffect(importedPath);
     if (!imported) return undefined;
     content = imported;
   }
   return `<personal_instructions>\n${content}\n</personal_instructions>`;
-}
+});
 
 export function registerPersonalInstructions(pi: ExtensionAPI): void {
   pi.on("before_agent_start", (event, ctx) => {
     if (!ctx.isProjectTrusted()) return;
-    const personal = resolvePersonalInstructions(ctx.cwd);
+    const personal = Effect.runSync(resolvePersonalInstructionsEffect(ctx.cwd));
     if (!personal) return;
     return {
       systemPrompt: [event.systemPrompt, "", personal].join("\n"),
