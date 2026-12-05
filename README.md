@@ -1,136 +1,115 @@
-# KillerOS: Pi coding agent workflow toolkit
+# KillerOS
 
-[![npm version](https://img.shields.io/npm/v/killeros)](https://www.npmjs.com/package/killeros)
 [![CI](https://github.com/KyrosHendrix/pi-KillerOS/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KyrosHendrix/pi-KillerOS/actions/workflows/ci.yml?query=branch%3Amain)
+[![npm version](https://img.shields.io/npm/v/killeros)](https://www.npmjs.com/package/killeros)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Windows only](https://img.shields.io/badge/platform-Windows%20only-blue)](#install)
-[![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/KyrosHendrix/badge.svg)](https://hub.xerj.org/contributors/KyrosHendrix)
 
-**Start a fresh session without starting the explanation over.**
+KillerOS is a Windows terminal UI for the [Pi coding agent](https://github.com/earendil-works/pi). It adds goals that keep working across turns, handoffs into a fresh session, automatic compaction at a threshold you set, and a receipt for every request. It is for people who already run Pi on Windows and want long tasks to keep moving without re-explaining them.
 
-A Windows terminal UI for the [Pi coding agent](https://github.com/earendil-works/pi), with session handoff, context management, OpenAI fast mode, and persistent goals.
+![KillerOS in Pi: a /goal command, its receipt with duration, tokens, changed files, and a passed check, and the footer with model, context, Git changes, and goal turns](.github/assets/killeros-preview.png)
 
-![KillerOS terminal UI](.github/assets/killeros-preview.png)
+_A goal turn settles with its receipt. The footer shows the model, remaining context, Git changes, and goal progress._
 
-## Your workflow, in the terminal
+## Features
 
-- **Session handoff.** `/handoff [focus]` creates a linked session with a handoff summary. You decide when to continue.
-- **Context control.** `/auto-compact 20` triggers automatic compaction at 20% tokens remaining. The default is 15%.
-- **OpenAI fast mode.** `/codex-fast` toggles priority-service requests for eligible OpenAI models without changing sampling settings.
-- **Persistent goals.** `/goal <objective>` continues work across turns, compaction, and reloads. Pause, edit, or resume it.
-- **Session visibility.** The footer shows model, remaining context, and goal status. Settled receipts show duration and token usage.
-- **Interactive questions.** The question tool offers single-select and multi-select answers inside the terminal.
+- **Goals that keep going.** `/goal <objective>` starts work that continues turn after turn, through compaction and reloads, until the agent completes it, reports it blocked, or you pause it. Each goal gets 20 turns at a time.
+- **Handoff to a fresh session.** `/handoff [focus]` saves a handoff summary of the current session into a new linked session. Nothing runs there until you send a prompt.
+- **Automatic compaction at your threshold.** `/auto-compact 20` compacts when 20% of the context window remains, then resumes the interrupted work.
+- **Receipts.** Every settled request shows its duration, token usage, output speed, and model, plus the files it changed and any tests, lints, or builds it ran.
+- **Session status in the footer.** Model, thinking level, remaining context, session time and cost, Git branch and changes, and goal status.
+- **Questions in the terminal.** The agent can ask a question with single-select and multi-select answers. You can filter the options or type your own answer.
+- **OpenAI fast mode.** `/codex-fast` asks OpenAI for priority service on eligible models and changes nothing else in the request.
+- **Project hooks and personal instructions.** In a trusted project, run shell commands on tool calls and settled requests, and add private instructions from `AGENTS.local.md`.
+- **Completion sound.** `/notification` turns on a terminal bell when a request settles. It is off by default.
 
 ## Install
 
 KillerOS supports Windows only. Requires native Windows Node.js 26.13.0 or later within Node 26 and Pi 1.8.0 or later below 2.0.0. Users on older Node or Pi versions must upgrade. For a managed Pi installation, run `pi update` and check the version with `pi --version`.
 
-```bash
+```powershell
 pi install npm:killeros
 pi
 ```
 
-Run `/login` if needed, then start a conversation.
+Run `/login` if Pi asks for a provider.
 
-<details>
-<summary>GitHub install and version pinning</summary>
-
-- GitHub: `pi install git:github.com/KyrosHendrix/pi-KillerOS`.
+- Install from GitHub: `pi install git:github.com/KyrosHendrix/pi-KillerOS`.
 - Pin a version: `npm:killeros@4.1.1` or `git:github.com/KyrosHendrix/pi-KillerOS@v4.1.1`.
-- Add `-l` for a project-only install.
+- Add `-l` to install for the current project only.
 
-</details>
+## Quick start
 
-## Try it
-
-Start a linked session from an idle saved conversation with no active goal:
-
-```text
-/handoff Focus next on implementing the agreed plan
-```
-
-Or give the agent a checkable goal:
+Give the agent a goal it can check:
 
 ```text
 /goal Create `./summary.md` describing this repository's entry points, verified against the source files
 ```
 
-<details>
-<summary>All commands</summary>
+You see `Goal started` with the objective, and the footer shows `/goal active` with a turn count such as `1/20`. Each turn ends with a receipt. When the file exists and the agent reports the goal complete, the goal stops.
+
+To move to a fresh session from an idle one, with no active goal:
 
 ```text
-/handoff [focus]          Carry context into a linked session
-/codex-fast [status]      Toggle or report priority service
-/auto-compact [status|on|off|<percent>]
-/goal                    View the current goal
-/goal <objective>        Set an objective
-/goal edit <objective>   Update an active or paused goal
-/goal pause              Stop automatic continuation
-/goal resume             Resume automatic continuation
-/goal clear              Remove the current goal
-/notification            Configure the completion sound
-/new                     Start a new session using Pi's native command
-/exit                    Quit Pi
+/handoff Focus next on implementing the agreed plan
 ```
 
-</details>
+### Commands
+
+```text
+/goal                     View the current goal
+/goal <objective>         Set an objective
+/goal edit <objective>    Update an active or paused goal
+/goal pause               Stop automatic continuation
+/goal resume              Resume automatic continuation
+/goal clear               Remove the current goal
+/handoff [focus]          Carry context into a linked session
+/auto-compact [status|on|off|<percent>]
+/codex-fast [status]      Toggle or report fast mode
+/notification             Turn the completion sound on or off
+/new                      Start a new session using Pi's native command
+/exit                     Quit Pi
+```
+
+### What each Pi mode supports
+
+| Mode       | Questions | Goals | Automatic compaction |
+| ---------- | --------- | ----- | -------------------- |
+| TUI        | Yes       | Yes   | Yes                  |
+| RPC        | No        | Yes   | Yes                  |
+| Print/JSON | No        | No    | No                   |
 
 ## Before you run
 
-- Model requests cost money. Goals can make repeated requests; OpenAI priority service can cost more and is not guaranteed.
-- Review results and handoff summaries. Secret detection is incomplete; source context reaches your configured provider.
-- Extensions run with your permissions. Review project hooks before granting trust.
-- Questions require TUI mode. RPC supports goals and automatic compaction. Print and JSON modes support neither.
+- Model requests cost money. Goals make repeated requests. OpenAI priority service can cost more and is not guaranteed.
+- Your source context reaches your configured provider. Handoff rejects recognized credentials, but secret detection is incomplete.
+- Extensions and hooks run with your permissions. Review a project's hooks before you trust it.
+- Not on Windows? KillerOS refuses to load on macOS and Linux. Use Pi without it.
+
+## Tips
+
+**Why did my goal stop?**
+It pauses when it uses its 20-turn allowance or when a turn ends without a goal update. It blocks when the agent reports the same blocker three times. Run `/goal resume` to continue. Resuming a goal that used its allowance grants another 20 turns, up to 10,000 in its lifetime.
+
+**How does KillerOS know a goal is done?**
+When the objective names one file to create, as in the quick start, KillerOS requires that file to exist, or to have changed if it already existed. Objectives with several file targets get no file proof, and the agent's own report decides. Neither proves every requirement in the objective.
+
+**Why does `/handoff` refuse to run?**
+It needs an idle saved session with no active goal. It rejects a handoff summary that contains a recognized credential and names the kind of match without showing it. If it reports that the session lacks context space, run `/compact` or lower `handoffMaxTokens`.
+
+**Compaction happened with `/auto-compact off`. Why?**
+That was Pi compaction. Turning automatic compaction off doesn't disable Pi's own compaction. Compaction triggers by default at 15% tokens remaining.
+
+**Does the fast label mean OpenAI used priority service?**
+No. Fast mode's footer label doesn't confirm OpenAI accepted the priority tier or guarantee faster responses. It applies to the `openai-codex` provider and to `openai` models on the Responses API at `api.openai.com`, not to Azure. Fast mode resets when Pi exits.
+
+**My hooks or `AGENTS.local.md` don't apply.**
+Both work only in a trusted project. Run `/trust` to save the trust decision. KillerOS warns when it ignores hooks.
+
+**The tab title shows a box instead of an icon.**
+The tab-title indicator requires a Nerd Font.
 
 <details>
-<summary>Goal limits, handoff behavior, and compaction</summary>
-
-- Each goal has a 20-turn allowance. Resume a goal that used its allowance to grant another 20. Work stops on completion, a blocker, or a pause.
-- For supported single-file objectives such as the quoted `Create` example above, KillerOS requires the file to exist, or its content to change if it already existed. Multiple distinct file targets do not receive file proof. This does not prove every natural-language requirement. Saved goals without file proof keep that contract until you edit or replace the objective.
-- `/handoff` requires an idle saved session with no active goal. It saves a structured continuation summary, not the full transcript. The current saved objective and status become context in the linked session; no goal or agent turn starts automatically.
-- Missing or changed goal details, committed navigation, reload, or session replacement invalidate a pending handoff. Cancelled and no-op navigation preserve valid work.
-- Handoff rejects recognized credentials in generated output, including password assignments in Markdown blockquotes and tables, and names the kind of match without showing it. It cannot detect every secret or redact source context before it reaches your provider.
-- Compaction triggers by default at 15% tokens remaining. Turning automatic compaction off doesn't disable Pi's own compaction.
-- Fast mode's footer label doesn't confirm OpenAI accepted the priority tier or guarantee faster responses.
-
-</details>
-
-### Goals in Pi RPC hosts
-
-Use a saved Pi session with KillerOS enabled. In T3 Code, load KillerOS in the Pi provider and enter `/goal` commands in the composer. T3 Code can show the live goal in the Pi extension status above the composer.
-
-#### Discover and control a goal
-
-1. Send `{"type":"get_commands"}`. Check `data.commands` for `name: "goal"` and `source: "extension"`.
-2. Send a command with `prompt`, for example `{"type":"prompt","message":"/goal Review the release notes"}`. Send `/goal` to inspect, `/goal edit <objective>` to edit an active or paused goal, and `/goal pause`, `/goal resume`, or `/goal clear` to control it.
-3. If Pi sends an `extension_ui_request` with `method: "confirm"`, show it to the user. Send an `extension_ui_response` with the same `id` and the user's `confirmed` boolean, or `cancelled: true` if they dismiss it.
-
-A `prompt` response with `data.disposition: "handled"` means Pi ran the command handler. Read the goal entry stream and `notify` events for the outcome. For example, `/goal resume` in an empty session returns `handled`, sends `No goal is set`, and starts zero turns.
-
-#### Track and recover the saved goal
-
-Pi sends new goal entries as `entry_appended` events. Read the event's `entry` when `type` is `custom` and `customType` is `killeros-goal`. Hosts use the following version 1 `entry.data` fields.
-
-| Field     | Meaning                                                                                                                                                                                |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version` | The record format version, currently `1`.                                                                                                                                              |
-| `event`   | A string that names the reason Pi appended the record, such as `set`, `edit`, `pause`, `resume`, `blocked`, `complete`, or `clear`.                                                    |
-| `state`   | The saved state after the event. Read `objective` as text, `status` as `active`, `paused`, `blocked`, or `complete`, and `turns` as a non-negative integer. A clear has `state: null`. |
-
-On reconnect and after committed navigation, use `get_state` to identify the session by `data.sessionId`, then request `get_entries` for that session. Index `data.entries` by `id`. Start at `data.leafId` and follow `parentId` until you find the first `killeros-goal` entry or reach the root. That first entry gives the saved goal, even if a different branch has a newer entry. A clear or the absence of a goal entry means the branch has no saved goal. If the first goal entry uses an unsupported version, treat its state as unavailable and stop the search.
-
-Scope cached entries to the session ID. If you use `get_entries` with a `since` cursor, merge the returned entries with your cache and use the returned `leafId`. Request the full entry list if an ancestor is missing. For a supported version, use `state` even if the event name is unfamiliar.
-
-#### Display the live goal
-
-Listen for `extension_ui_request` events with `method: "setStatus"` and `statusKey: "killeros-goal"`. Keep one label with that key for the current session. Replace it with `statusText`, for example `Goal paused · Review the release notes`. If Pi omits `statusText`, remove the label. These events require no reply.
-
-The label follows the live goal when Pi opens or reloads a session, changes branches, or updates the goal. The live goal can differ from the saved goal when a write fails. Display the label as text and use the versioned entries for saved state.
-
-<details>
-<summary>Project hooks and personal instructions</summary>
-
-Both features work only in a project you trust. KillerOS ignores them elsewhere and warns about ignored hooks.
+<summary><b>Project hooks and personal instructions</b></summary>
 
 Project hooks run shell commands on Pi events. Put them in `.pi/killeros-hooks.json` inside the project, in a file of at most 64 KiB:
 
@@ -156,19 +135,16 @@ Project hooks run shell commands on Pi events. Put them in `.pi/killeros-hooks.j
 - `matcher` is an optional regular expression tested against the tool name. Omit it or use `"*"` to match every tool. It is valid only for `tool_call` and `tool_result`.
 - A `tool_call` hook that exits with a nonzero code, or times out, blocks that tool call and shows its output. A failing `tool_result` or `agent_settled` hook is reported and blocks nothing.
 - Each hook receives `KILLEROS_EVENT`, `KILLEROS_TOOL`, and `KILLEROS_PAYLOAD`. The payload is JSON: the tool input for `tool_call`, and `{ "input", "isError" }` for `tool_result`. A payload over 8000 characters arrives as a truncated preview.
-- `agent_settled` hooks run after KillerOS saves the change receipt and plays the completion sound, so files a hook edits are not counted as the agent's changes. The next goal turn waits for these hooks to finish.
+- `agent_settled` hooks run after KillerOS saves the receipt and plays the completion sound, so files a hook edits don't count as the agent's changes. The next goal turn waits for these hooks to finish.
 
-Personal instructions are private additions to the system prompt. KillerOS appends `AGENTS.local.md` from the project folder, up to 32 KiB. If the file holds a single `@path` line, KillerOS appends that file in its place. The path must point inside Pi's agent directory and may start with `~/`. Keep `AGENTS.local.md` out of version control.
+Personal instructions are private additions to the system prompt. KillerOS appends `AGENTS.local.md` from the project folder, up to 32 KiB. If the file holds a single `@path` line, KillerOS appends that file instead. The path must point inside Pi's agent directory and may start with `~/`. Keep `AGENTS.local.md` out of version control.
 
 </details>
 
 <details>
-<summary>Pi compatibility and settings</summary>
+<summary><b>Pi settings KillerOS respects</b></summary>
 
 - KillerOS leaves Pi's `tuiMode` and `quietStartup` preferences unchanged. Pi defaults to fullscreen. Use `--tui-mode regular` or `"tuiMode": "regular"` for terminal-owned scrollback. Your keybindings still apply.
-- Settings live in `%USERPROFILE%\.pi\agent\killeros.json`. The compaction defaults are `"autoCompaction": { "enabled": true, "percentRemaining": 15 }`. Fast mode isn't persisted.
-- `"handoffMaxTokens"` in `killeros.json` sets the output budget for a `/handoff` summary. It must be a positive integer and defaults to 8192. Lower it when `/handoff` reports that the session lacks context space.
-- Completion sounds are off by default. The tab-title indicator requires a Nerd Font.
 - Pi's native `--tools` and `--exclude-tools` support `*` patterns. Quote patterns such as `"killeros_*"` so the shell does not expand them. An explicit allowlist must include `question` for questions and permit `killeros_goal_update` for goals. Excluding the goal tool pauses goals. Use `--exclude-tools` rather than `-name` modifiers. See [tool selection](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md#tools).
 - In Pi codemode, `tools.read()` returns an image block for images that you can pass to `image()`. See [codemode](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md#call-tools).
 - Use `/thinking` and `samplingParamsByThinkingLevel` for [native sampling](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md#configure-sampling-by-thinking-level). Use `.pi/mcp.json` for [trusted project MCP overrides](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md#configure-servers).
@@ -177,17 +153,97 @@ Personal instructions are private additions to the system prompt. KillerOS appen
 </details>
 
 <details>
-<summary>Contributing and releases</summary>
+<summary><b>Goals in Pi RPC hosts</b></summary>
 
-## Contributing
+Use a saved Pi session with KillerOS enabled. In T3 Code, load KillerOS in the Pi provider and enter `/goal` commands in the composer. T3 Code can show the live goal in the Pi extension status above the composer.
 
-Use Node.js 26.13.0, pinned in `.node-version`, and Bun canary for development. Install dependencies with `bun install --frozen-lockfile --ignore-scripts`. Run the checkout with `npx pi -e .` after disabling any installed copy. Use the terms defined in [GLOSSARY.md](GLOSSARY.md).
+**Discover and control a goal**
 
-Run `npm run check` or run its steps individually with `bun check --no-script`, `bun lint --no-script --type-aware --max-warnings=0 .`, and `bun fmt --no-script --check`. Run `npm run test:changed` for tests reachable from your local changes. The suite runner uses `bun test` for supported tests and Node for tests that need its runtime. There is no build step.
+1. Send `{"type":"get_commands"}`. Check `data.commands` for `name: "goal"` and `source: "extension"`.
+2. Send a command with `prompt`, for example `{"type":"prompt","message":"/goal Review the release notes"}`. Send `/goal` to inspect, `/goal edit <objective>` to edit an active or paused goal, and `/goal pause`, `/goal resume`, or `/goal clear` to control it.
+3. If Pi sends an `extension_ui_request` with `method: "confirm"`, show it to the user. Send an `extension_ui_response` with the same `id` and the user's `confirmed` boolean, or `cancelled: true` if they dismiss it.
 
-Open a pull request or dispatch CI manually to check a development branch. CI plans Windows test shards using recorded test times and runs checks in parallel. PRs normally run tests reachable from the diff against the merge commit's first parent. Changes to shared test inputs trigger the full suite. Main pushes, scheduled runs, and manual runs default to the full suite. When the latest compatible Pi packages differ from the lockfile, CI also checks and tests that set.
+A `prompt` response with `data.disposition: "handled"` means Pi ran the command handler. Read the goal entry stream and `notify` events for the outcome. For example, `/goal resume` in an empty session returns `handled`, sends `No goal is set`, and starts zero turns.
 
-A successful same-repository PR into `main` can publish a `tested-full-tree-v2` artifact after the full suite passes. A push to `main` can reuse that run if CI verifies the merged tree and the exact Pi package versions. If the lookup fails or any field differs, CI runs the checks. CodeQL runs in a separate workflow with the same triggers.
+**Track and recover the saved goal**
+
+Pi sends new goal entries as `entry_appended` events. Read the event's `entry` when `type` is `custom` and `customType` is `killeros-goal`. Hosts use these version 1 `entry.data` fields:
+
+| Field     | Meaning                                                                                                                                                                                |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version` | The record format version, currently `1`.                                                                                                                                              |
+| `event`   | A string that names the reason Pi appended the record, such as `set`, `edit`, `pause`, `resume`, `blocked`, `complete`, or `clear`.                                                    |
+| `state`   | The saved state after the event. Read `objective` as text, `status` as `active`, `paused`, `blocked`, or `complete`, and `turns` as a non-negative integer. A clear has `state: null`. |
+
+On reconnect and after committed navigation, use `get_state` to identify the session by `data.sessionId`, then request `get_entries` for that session. Index `data.entries` by `id`. Start at `data.leafId` and follow `parentId` until you find the first `killeros-goal` entry or reach the root. That first entry gives the saved goal, even if a different branch has a newer entry. A clear or the absence of a goal entry means the branch has no saved goal. If the first goal entry uses an unsupported version, treat its state as unavailable and stop the search.
+
+Scope cached entries to the session ID. If you use `get_entries` with a `since` cursor, merge the returned entries with your cache and use the returned `leafId`. Request the full entry list if an ancestor is missing. For a supported version, use `state` even if the event name is unfamiliar.
+
+**Display the live goal**
+
+Listen for `extension_ui_request` events with `method: "setStatus"` and `statusKey: "killeros-goal"`. Keep one label with that key for the current session. Replace it with `statusText`, for example `Goal paused · Review the release notes`. If Pi omits `statusText`, remove the label. These events require no reply.
+
+The label follows the live goal when Pi opens or reloads a session, changes branches, or updates the goal. The live goal can differ from the saved goal when a write fails. Display the label as text and use the versioned entries for saved state.
+
+</details>
+
+## Your data
+
+KillerOS keeps its settings in Pi's agent directory, `%USERPROFILE%\.pi\agent\` by default. `PI_CODING_AGENT_DIR` or `--agent-dir` moves it.
+
+| File                      | What it holds                                                                                                                                 |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `killeros.json`           | `autoCompaction`, `completionSound`, and `handoffMaxTokens`. KillerOS preserves fields it doesn't know and never overwrites a malformed file. |
+| Pi session files          | Goal history as `killeros-goal` entries and receipts as `killeros-worked-for` entries, saved on the session branch they belong to.            |
+| `.pi/killeros-hooks.json` | Project hooks, read from the project folder in a trusted project.                                                                             |
+| `AGENTS.local.md`         | Personal instructions, read from the project folder in a trusted project.                                                                     |
+
+The defaults are `"autoCompaction": { "enabled": true, "percentRemaining": 15 }`, `"completionSound": false`, and `"handoffMaxTokens": 8192`. `handoffMaxTokens` must be a positive integer; KillerOS uses the default for any other value. Fast mode isn't saved.
+
+## Build from source
+
+KillerOS is TypeScript that Pi loads directly. There is no build step and no bundler. Development uses Node.js and Bun canary; publication uses npm.
+
+1. Install [Node.js](https://nodejs.org/) 26.13.0, pinned in `.node-version`, and [Bun](https://bun.sh/) canary.
+2. Install dependencies:
+
+   ```powershell
+   bun install --frozen-lockfile --ignore-scripts
+   ```
+
+3. Disable any installed copy of KillerOS, then run Pi with the checkout:
+
+   ```powershell
+   npx pi -e .
+   ```
+
+<details>
+<summary><b>For developers</b></summary>
+
+Read [AGENTS.md](AGENTS.md) for the contracts each feature must keep, and use the terms in [GLOSSARY.md](GLOSSARY.md).
+
+```powershell
+npm run check         # bun check, bun lint (type-aware, zero warnings), bun fmt --check
+npm run test:changed  # tests that cover your changes since origin/main
+node --test --test-force-exit --experimental-strip-types test/RepositoryContracts.test.ts
+```
+
+`npm test` runs the full suite through `scripts/test-suite.ts`, with `bun test` where supported and Node where a test needs it. Application scenarios drive the real Pi CLI through `test/support/`.
+
+| Path                          | Owns                                                         |
+| ----------------------------- | ------------------------------------------------------------ |
+| `Killeros.ts`                 | Registers every feature in order.                            |
+| `killeros/goal-*.ts`          | Goal commands, state, turns, and settlement.                 |
+| `killeros/auto-compaction.ts` | Automatic compaction and the `/auto-compact` command.        |
+| `killeros/handoff.ts`         | `/handoff`, with `secret-detector.ts` for credential checks. |
+| `killeros/worked-for.ts`      | Receipts, with `change-receipt.ts` and `checks.ts`.          |
+| `killeros/footer.ts`          | The footer, with `passive-git-status.ts` for Git scans.      |
+| `killeros/shell-ui.ts`        | Header, editor, theme, and working indicator.                |
+| `killeros/hooks.ts`           | Project hooks, trust checks, and process cleanup.            |
+| `killeros/settings.ts`        | Locked reads and writes of `killeros.json`.                  |
+| `themes/killeros.json`        | The KillerOS theme.                                          |
+
+CI plans Windows test shards from recorded test times. Pull requests run the tests that cover the diff; changes to shared test inputs, pushes to `main`, and scheduled and manual runs run the full suite. When the latest compatible Pi packages differ from the lockfile, CI also checks and tests that set. A successful same-repository PR into `main` publishes a `tested-full-tree-v2` artifact, which a push to `main` reuses only when the merged tree and Pi package versions match. CodeQL runs in a separate workflow.
 
 ### Release process
 
@@ -195,4 +251,6 @@ Prepare releases on `dev`, update package versions and changelog, and open a PR 
 
 </details>
 
-[Report a bug](https://github.com/KyrosHendrix/pi-KillerOS/issues) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+---
+
+[Changelog](CHANGELOG.md) · [Report a bug](https://github.com/KyrosHendrix/pi-KillerOS/issues) · MIT license, see [LICENSE](LICENSE).
