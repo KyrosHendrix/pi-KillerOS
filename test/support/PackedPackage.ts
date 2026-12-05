@@ -24,12 +24,10 @@ let template: ReturnType<typeof buildTemplate> | undefined;
 
 function buildTemplate(directory: string) {
   const pack = path.join(directory, "pack");
-  const dependencies = path.join(directory, "dependencies");
   const consumer = path.join(directory, "consumer");
   const userConfig = path.join(directory, "user.npmrc");
   const globalConfig = path.join(directory, "global.npmrc");
   mkdirSync(pack);
-  mkdirSync(dependencies);
   mkdirSync(consumer);
   writeFileSync(userConfig, "");
   writeFileSync(globalConfig, "");
@@ -129,21 +127,9 @@ function buildTemplate(directory: string) {
     Predicate.isObject(rootManifest.dependencies)
       ? rootManifest.dependencies
       : {};
-  const dependencyArchives = Object.keys(manifestDependencies).map((name) => {
-    const dependencyPack: unknown = JSON.parse(
-      npm(
-        ["pack", "--json", "--pack-destination", dependencies],
-        path.join(repositoryRoot, "node_modules", name),
-      ),
-    );
-    assert.ok(
-      Array.isArray(dependencyPack) &&
-        Predicate.isObject(dependencyPack[0]) &&
-        typeof dependencyPack[0].filename === "string",
-      `npm pack must report the ${name} archive`,
-    );
-    return path.join(dependencies, dependencyPack[0].filename);
-  });
+  const dependencyFolders = Object.keys(manifestDependencies).map((name) =>
+    path.join(repositoryRoot, "node_modules", name),
+  );
 
   npm(
     [
@@ -154,7 +140,7 @@ function buildTemplate(directory: string) {
       "--no-package-lock",
       "--no-save",
       "--legacy-peer-deps",
-      ...dependencyArchives,
+      ...dependencyFolders,
       archive,
     ],
     consumer,
