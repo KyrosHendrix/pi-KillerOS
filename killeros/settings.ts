@@ -46,7 +46,9 @@ export class SettingsLockTimeoutError extends Schema.TaggedError<SettingsLockTim
 ) {}
 
 export type SettingsFailure =
-  SettingsOperationError | SettingsShapeError | SettingsLockTimeoutError;
+  | SettingsOperationError
+  | SettingsShapeError
+  | SettingsLockTimeoutError;
 
 interface KillerosSettingsStore {
   load(): KillerosSettings;

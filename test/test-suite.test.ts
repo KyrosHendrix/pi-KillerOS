@@ -13,13 +13,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { isBunRuntime, nodeExecutable } from "./support/NodeRuntime.ts";
 import {
   assignShards,
   exactNames,
   lifecycles,
   lifecycleUnits,
-  nodeOnlyFiles,
+  nodeTestFlags,
   parseConcurrency,
   parseShard,
   parseTopLevel,
@@ -31,7 +30,6 @@ import {
   testUnits,
   unitArguments,
   unitFailed,
-  unitRunner,
   unitSeconds,
   unitTarget,
   unmeasuredSeconds,
@@ -42,8 +40,6 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 
 function runsTest(unit: Unit, name: string): boolean {
   const args = unitArguments(unit);
-  if (args.includes("-t"))
-    return new RegExp(args[args.indexOf("-t") + 1], "u").test(name);
   const pattern = args.find((argument) =>
     /^--test-(name|skip)-pattern=/u.test(argument),
   );
@@ -54,29 +50,38 @@ function runsTest(unit: Unit, name: string): boolean {
   return pattern.startsWith("--test-name-pattern=") ? matches : !matches;
 }
 
-const reporter = isBunRuntime() ? [] : ["--experimental-strip-types"];
-
-test("the runner uses Node for native PTY scenarios and Node-specific contracts", () => {
+test("every unit runs under Node's test runner with the shared flags", () => {
   const files = testFiles();
-  const terminalTests = files.filter((file) =>
-    /PiTerminalProcess\.ts["']|\brunTurns\(/u.test(
-      readFileSync(path.join(root, file), "utf8"),
-    ),
-  );
-  assert.deepEqual(
-    [...nodeOnlyFiles].sort(),
-    [
-      ...terminalTests,
-      "test/RepositoryContracts.test.ts",
-      "test/ScenarioFailure.test.ts",
-    ].sort(),
-  );
-  for (const unit of testUnits(files, unitSeconds.max)) {
-    assert.equal(
-      unitRunner(unit),
-      nodeOnlyFiles.has(unit.file) ? "node" : "bun",
-      unit.file,
+  for (const unit of testUnits(files, unitSeconds.min)) {
+    const args = unitArguments(unit);
+    assert.deepEqual(
+      args.slice(0, 2 + nodeTestFlags.length),
+      ["--test", ...nodeTestFlags, "--test-reporter=spec"],
+      unit.name,
     );
+    assert.ok(!args.includes("-t"), unit.name);
+    assert.ok(!args.includes("--preload"), unit.name);
+    assert.equal(args.at(-1), unit.file, unit.name);
+    const patterns = args.filter((argument) =>
+      /^--test-(name|skip)-pattern=/u.test(argument),
+    );
+    if (!unit.select) {
+      assert.deepEqual(patterns, [], unit.name);
+    } else {
+      assert.deepEqual(
+        patterns,
+        [
+          `--test-${unit.select.mode === "only" ? "name" : "skip"}-pattern=${exactNames(unit.select.tests)}`,
+        ],
+        unit.name,
+      );
+    }
+  }
+  for (const unit of lifecycleUnits(1)) {
+    const args = unitArguments(unit);
+    assert.equal(args[0], "--test", unit.name);
+    assert.ok(!args.includes("--preload"), unit.name);
+    assert.ok(!args.includes("-t"), unit.name);
   }
 });
 
@@ -118,7 +123,6 @@ test("lifecycle repeats keep CI's plain Node flags and select existing tests", (
   );
   assert.deepEqual(lifecycleUnits(0), [], "Runs add no repeats unless asked");
   for (const unit of units) {
-    assert.equal(unitRunner(unit), "node");
     const args = unitArguments(unit);
     assert.deepEqual(
       args.slice(0, 2),
@@ -434,23 +438,24 @@ test("recorded timings read local and CI suite output by file and top-level test
     "[Footer.e2e#rest] ✖ footer second (20ms)",
     "[Footer.e2e#rest] ✔ test\\Footer.e2e.test.ts (5ms)",
     "[Unknown] ✔ unknown file (1ms)",
-    "[Theme] (pass) fast theme [25.00ms]",
-    "[test-suite] [Theme] (pass) fast theme [45.00s]",
+    "[Theme] ✔ fast theme (25ms)",
+    "[test-suite] [Theme] ✔ fast theme (45000ms)",
   ].join("\n");
   const ci =
-    "Quality tests (2/7)\tTest shard\t2026-11-03T15:06:16.0000000Z [Theme] (fail) theme contrast [1.25s]\r\n";
+    "Quality tests (2/7)\tTest shard\t2026-11-03T15:06:16.0000000Z [Theme] ✖ theme contrast (1250ms)\r\n";
   assert.deepEqual(recordTimings([local, ci], files), {
     "test/Footer.e2e.test.ts": { "footer first": 1.2, "footer second": 0 },
     "test/Theme.test.ts": { "fast theme": 0, "theme contrast": 1.3 },
   });
-  assert.deepEqual(parseTopLevel("\x1b[32m(pass)\x1b[0m instant"), {
+  assert.deepEqual(parseTopLevel("\x1b[32m✔\x1b[0m instant (0ms)"), {
     name: "instant",
     milliseconds: 0,
   });
-  assert.deepEqual(parseTopLevel("(pass) theme [1.23ms]"), {
+  assert.deepEqual(parseTopLevel("✔ theme (1.23ms)"), {
     name: "theme",
     milliseconds: 1.23,
   });
+  assert.equal(parseTopLevel("(pass) theme [1.23ms]"), undefined);
   assert.equal(parseTopLevel("  ✔ nested (1.2ms)"), undefined);
   assert.equal(parseTopLevel("﹣ skipped (1.2ms) # SKIP"), undefined);
 });
@@ -458,7 +463,7 @@ test("recorded timings read local and CI suite output by file and top-level test
 test("dry run prints every shard without running tests", () => {
   const output = execFileSync(
     process.execPath,
-    [...reporter, "scripts/test-suite.ts", "--shard", "2/3", "--dry-run"],
+    ["scripts/test-suite.ts", "--shard", "2/3", "--dry-run"],
     { cwd: root, encoding: "utf8" },
   );
   assert.match(output, /^shard 1\/3: ~\d+s$/mu);
@@ -472,18 +477,18 @@ test("dry run prints every shard without running tests", () => {
   );
 });
 
-test("the suite limits its file list, prefixes Bun output and rejects an empty shard", (t) => {
+test("the suite limits its file list, prefixes Node output and rejects an empty shard", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-test-suite-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const list = path.join(directory, "files.txt");
   writeFileSync(list, "test/Theme.test.ts\r\ntest/Theme.test.ts\r\n");
-  const args = [...reporter, "scripts/test-suite.ts"];
+  const args = ["scripts/test-suite.ts"];
   const child = spawnSync(process.execPath, [...args, "--files-from", list], {
     cwd: root,
     encoding: "utf8",
   });
   assert.equal(child.status, 0, child.stderr);
-  assert.match(child.stderr, /^\[Theme\] \(pass\) /mu);
+  assert.match(child.stdout, /^\[Theme\] ✔ /mu);
   assert.match(
     child.stdout,
     /^1 units, 3 top-level tests, 0 failed units, \d+s$/mu,
@@ -518,12 +523,11 @@ test("an empty suite succeeds only when explicitly allowed", async () => {
   assert.equal(await runSuite([], 1, true), 0);
 });
 
-test("record mode writes timings from Bun and Node logs", (t) => {
+test("record mode writes timings from Node logs", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-test-suite-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const file of [
     "scripts/test-suite.ts",
-    "test/support/NodeRuntime.ts",
     "test/Theme.test.ts",
     "test/RepositoryContracts.test.ts",
   ]) {
@@ -534,16 +538,16 @@ test("record mode writes timings from Bun and Node logs", (t) => {
   const timings = path.join(directory, "test/test-timings.json");
   writeFileSync(timings, "{}");
   writeFileSync(
-    path.join(directory, "bun.log"),
-    "[Theme] (pass) sample [1.20s]\n",
+    path.join(directory, "theme.log"),
+    "[Theme] ✔ sample (1200ms)\n",
   );
   writeFileSync(
-    path.join(directory, "node.log"),
+    path.join(directory, "contracts.log"),
     "[RepositoryContracts] ✔ contract (200ms)\n",
   );
   const output = execFileSync(
     process.execPath,
-    [...reporter, "scripts/test-suite.ts", "--record", "bun.log", "node.log"],
+    ["scripts/test-suite.ts", "--record", "theme.log", "contracts.log"],
     { cwd: directory, encoding: "utf8" },
   );
   assert.match(output, /Recorded 2 tests in 2 files/u);
@@ -553,7 +557,7 @@ test("record mode writes timings from Bun and Node logs", (t) => {
   });
 });
 
-test("Bun ignores stale timings, runs unrecorded tests once, and fails incomplete units", async () => {
+test("Node units ignore stale timings, run unrecorded tests once, and fail incomplete units", async () => {
   const file = "test/Theme.test.ts";
   const first = "uses one neutral background for every tool state";
   const second = "uses achromatic neutrals";
@@ -565,14 +569,20 @@ test("Bun ignores stale timings, runs unrecorded tests once, and fails incomplet
   assert.deepEqual(testUnits([file], 5, { [file]: { outdated: 20 } }), [
     { kind: "tests", name: "Theme", file, seconds: unmeasuredSeconds },
   ]);
-  assert.deepEqual(unitArguments(rest).slice(0, 5), [
-    "test",
-    "--preload",
-    "./test/support/TestTemp.ts",
-    "-t",
-    `^(?!(?:${first})$).*$`,
+  assert.deepEqual(unitArguments(rest), [
+    "--test",
+    ...nodeTestFlags,
+    "--test-reporter=spec",
+    `--test-skip-pattern=${exactNames([first])}`,
+    file,
   ]);
-  assert.equal(unitArguments(part)[4], exactNames([first]));
+  assert.deepEqual(unitArguments(part), [
+    "--test",
+    ...nodeTestFlags,
+    "--test-reporter=spec",
+    `--test-name-pattern=${exactNames([first])}`,
+    file,
+  ]);
   const partial = {
     ...part,
     select: { mode: "only", tests: [first, "missing"] },
@@ -584,7 +594,8 @@ test("Bun ignores stale timings, runs unrecorded tests once, and fails incomplet
   const results = await runUnits([part, rest, partial, empty], 1);
   assert.deepEqual(
     results.map(({ topLevel }) => topLevel.map(({ name }) => name)),
-    [[first], [first], [], [second, unrecorded]],
+    [[first], [first], [file.replaceAll("/", path.sep)], [second, unrecorded]],
+    "Node reports the file itself when a unit selects no tests",
   );
   assert.deepEqual(results.map(unitFailed), [false, true, true, false]);
   assert.equal(results[1].code, 0);
@@ -602,7 +613,7 @@ test("Node lifecycle units omit nested tests and exit naturally", async (t) => {
     [{ kind: "lifecycle", name: "sample", files: [file], seconds: 1 }],
     1,
   );
-  assert.equal(result.code, 0, nodeExecutable());
+  assert.equal(result.code, 0, process.execPath);
   assert.deepEqual(
     result.topLevel.map(({ name }) => name),
     ["first (a)", "second"],

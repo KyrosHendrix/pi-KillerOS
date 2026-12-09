@@ -1,0 +1,219 @@
+name: Setup runtime
+description: Downloads checksum-verified Node.js and pnpm.
+
+inputs:
+  pnpm:
+    description: Install pnpm and configure the pnpm store.
+    required: false
+    default: "true"
+  publishing-npm:
+    description: Provision release-pinned npm@11.5.1 into $RUNNER_TEMP/killeros-publishing-npm/node_modules/npm.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install Node.js and pnpm
+      shell: bash
+      env:
+        INSTALL_PNPM: ${{ inputs.pnpm }}
+        INSTALL_PUBLISHING_NPM: ${{ inputs.publishing-npm }}
+      run: |
+        set -euo pipefail
+
+        NODE_VERSION='26.13.0'
+        PNPM_VERSION='12.26.0'
+        NODE_WIN_URL='https://github.com/actions/node-versions/releases/download/26.13.0-41378513395/node-26.13.0-win32-x64.7z'
+        NODE_WIN_SHA256='08c0d98ea2fe066a0eec76c61583dfffa4539ad7be56da05c47438c9947f4955'
+        NODE_LINUX_URL='https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.gz'
+        NODE_LINUX_SHA256='5848553868b402d3fabb5b09270649977780a390f832155721025a08b5104455'
+        PNPM_WIN_URL='https://registry.npmjs.org/@pnpm/exe.win32-x64/-/exe.win32-x64-12.26.0.tgz'
+        PNPM_WIN_SHA256='236fb7491950115a2207c3b58e52a3fc48e7120bbb1169180ada37a85ddd3194'
+        PNPM_LINUX_URL='https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.26.0.tgz'
+        PNPM_LINUX_SHA256='672f6842cc67f2141b1d452f456d8dcb262d091e4671afaa3c612667806e54ce'
+        PUBLISHING_NPM_VERSION='11.5.1'
+        PUBLISHING_NPM_URL='https://registry.npmjs.org/npm/-/npm-11.5.1.tgz'
+        PUBLISHING_NPM_SHA256='f4c82fbff74154f73bd5ce5a2b749700d55eaddebda97b16076bf7033040de34'
+
+        requested_node_version=$(tr -d '[:space:]' < .node-version)
+        if [[ "$requested_node_version" != "$NODE_VERSION" ]]; then
+          echo "::error::.node-version pins Node $requested_node_version, but this action installs Node $NODE_VERSION."
+          exit 1
+        fi
+        if [[ "$INSTALL_PNPM" == true ]] &&
+          ! grep -q "\"packageManager\"[[:space:]]*:[[:space:]]*\"pnpm@$PNPM_VERSION\"" package.json; then
+          echo "::error::package.json packageManager does not pin pnpm@$PNPM_VERSION."
+          exit 1
+        fi
+
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          runner_temp=$(cygpath -u "$RUNNER_TEMP")
+        else
+          runner_temp="$RUNNER_TEMP"
+        fi
+        download_dir="$runner_temp/killeros-dl"
+        node_dir="$runner_temp/killeros-node"
+        pnpm_dir="$runner_temp/killeros-pnpm"
+        pnpm_store_dir="$runner_temp/killeros-pnpm-store"
+        publishing_npm_dir="$runner_temp/killeros-publishing-npm"
+        pub_npm_target="$publishing_npm_dir/node_modules/npm"
+        pub_npm_cli="$pub_npm_target/bin/npm-cli.js"
+        publishing_npm_archive='npm-11.5.1.tgz'
+        mkdir -p "$download_dir" "$node_dir"
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          mkdir -p "$pnpm_dir/bin" "$pnpm_store_dir"
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          mkdir -p "$pub_npm_target"
+        fi
+
+        case "$RUNNER_OS" in
+          Windows)
+            node_url="$NODE_WIN_URL"
+            node_sha256="$NODE_WIN_SHA256"
+            node_archive='node-26.13.0-win32-x64.7z'
+            pnpm_url="$PNPM_WIN_URL"
+            pnpm_sha256="$PNPM_WIN_SHA256"
+            pnpm_archive='exe.win32-x64-12.26.0.tgz'
+            node_bin_dir="$node_dir"
+            node_exe="$node_dir/node.exe"
+            pnpm_exe="$pnpm_dir/bin/pnpm.exe"
+            ;;
+          Linux)
+            node_url="$NODE_LINUX_URL"
+            node_sha256="$NODE_LINUX_SHA256"
+            node_archive='node-v26.13.0-linux-x64.tar.gz'
+            pnpm_url="$PNPM_LINUX_URL"
+            pnpm_sha256="$PNPM_LINUX_SHA256"
+            pnpm_archive='exe.linux-x64-12.26.0.tgz'
+            node_bin_dir="$node_dir/bin"
+            node_exe="$node_dir/bin/node"
+            pnpm_exe="$pnpm_dir/bin/pnpm"
+            ;;
+          *)
+            echo "::error::Unsupported runner OS: $RUNNER_OS"
+            exit 1
+            ;;
+        esac
+
+        curl -fsSL --retry 3 -o "$download_dir/$node_archive" "$node_url" &
+        node_download_pid=$!
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          curl -fsSL --retry 3 -o "$download_dir/$pnpm_archive" "$pnpm_url" &
+          pnpm_download_pid=$!
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          curl -fsSL --retry 3 -o "$download_dir/$publishing_npm_archive" "$PUBLISHING_NPM_URL" &
+          publishing_npm_download_pid=$!
+        fi
+        wait "$node_download_pid"
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          wait "$pnpm_download_pid"
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          wait "$publishing_npm_download_pid"
+        fi
+
+        (cd "$download_dir" && printf '%s  %s\n' "$node_sha256" "$node_archive" | sha256sum -c -)
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          (cd "$download_dir" && printf '%s  %s\n' "$pnpm_sha256" "$pnpm_archive" | sha256sum -c -)
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          (cd "$download_dir" && printf '%s  %s\n' "$PUBLISHING_NPM_SHA256" "$publishing_npm_archive" | sha256sum -c -)
+        fi
+
+        extract_node() {
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            local node_dir_win node_archive_win
+            node_dir_win=$(cygpath -w "$node_dir")
+            node_archive_win=$(cygpath -w "$download_dir/$node_archive")
+            if command -v 7z >/dev/null 2>&1; then
+              7z x -y -bd -o"$node_dir_win" "$node_archive_win" >/dev/null
+            else
+              /c/Windows/System32/tar.exe -xf "$node_archive_win" -C "$node_dir_win"
+            fi
+          else
+            tar -xzf "$download_dir/$node_archive" --strip-components=1 -C "$node_dir"
+          fi
+        }
+        extract_pnpm() {
+          local stage_dir="$pnpm_dir/staging"
+          mkdir -p "$stage_dir"
+          tar -xzf "$download_dir/$pnpm_archive" -C "$stage_dir"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp "$stage_dir/package/pnpm.exe" "$pnpm_exe"
+          else
+            cp "$stage_dir/package/pnpm" "$pnpm_exe"
+          fi
+          chmod +x "$pnpm_exe"
+          rm -rf "$stage_dir"
+        }
+        extract_publishing_npm() {
+          mkdir -p "$pub_npm_target"
+          tar -xzf "$download_dir/$publishing_npm_archive" --strip-components=1 -C "$pub_npm_target"
+        }
+        extract_node &
+        node_extract_pid=$!
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          extract_pnpm &
+          pnpm_extract_pid=$!
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          extract_publishing_npm &
+          publishing_npm_extract_pid=$!
+        fi
+        wait "$node_extract_pid"
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          wait "$pnpm_extract_pid"
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          wait "$publishing_npm_extract_pid"
+        fi
+
+        rm -f "$download_dir/$node_archive"
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          rm -f "$download_dir/$pnpm_archive"
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          rm -f "$download_dir/$publishing_npm_archive"
+        fi
+
+        node_bin_path="$node_bin_dir"
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          node_bin_path=$(cygpath -w "$node_bin_dir")
+        fi
+        printf '%s\n' "$node_bin_path" >> "$GITHUB_PATH"
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          pnpm_bin_path="$pnpm_dir/bin"
+          pnpm_home_path="$pnpm_dir/bin"
+          store_path="$pnpm_store_dir"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pnpm_bin_path=$(cygpath -w "$pnpm_dir/bin")
+            pnpm_home_path=$(cygpath -w "$pnpm_dir/bin")
+            store_path=$(cygpath -w "$pnpm_store_dir")
+          fi
+          printf '%s\n' "$pnpm_bin_path" >> "$GITHUB_PATH"
+          printf 'PNPM_HOME=%s\n' "$pnpm_home_path" >> "$GITHUB_ENV"
+          printf 'pnpm_config_store_dir=%s\n' "$store_path" >> "$GITHUB_ENV"
+        fi
+
+        actual_node_version=$("$node_exe" --version)
+        if [[ "$actual_node_version" != "v$NODE_VERSION" ]]; then
+          echo "::error::Expected Node v$NODE_VERSION but got $actual_node_version."
+          exit 1
+        fi
+        if [[ "$INSTALL_PNPM" == true ]]; then
+          actual_pnpm_version=$("$pnpm_exe" --version)
+          if [[ "$actual_pnpm_version" != "$PNPM_VERSION" ]]; then
+            echo "::error::Expected pnpm $PNPM_VERSION but got $actual_pnpm_version."
+            exit 1
+          fi
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          actual_publishing_npm_version=$("$node_exe" "$pub_npm_cli" --version)
+          if [[ "$actual_publishing_npm_version" != "$PUBLISHING_NPM_VERSION" ]]; then
+            echo "::error::Expected publishing npm $PUBLISHING_NPM_VERSION but got $actual_publishing_npm_version."
+            exit 1
+          fi
+        fi

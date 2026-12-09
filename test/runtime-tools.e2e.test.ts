@@ -34,7 +34,8 @@ type SessionMode = "tui" | "rpc";
 type CodemodeMode = "disabled" | "on" | "only";
 type ProviderCall = { name: string; arguments: JsonRecord };
 type ProviderStep =
-  { kind: "text"; content: string } | { kind: "calls"; calls: ProviderCall[] };
+  | { kind: "text"; content: string }
+  | { kind: "calls"; calls: ProviderCall[] };
 type FixtureEvent = JsonRecord;
 
 type TestCounts = {
@@ -2566,54 +2567,48 @@ async function checkVisibleErrorControl(signal: AbortSignal): Promise<void> {
     throw new AggregateError(errors, "Native TUI visible-error control failed");
 }
 
+const expectedMatrixRequests = {
+  tui: { disabled: 24, on: 25, only: 23 },
+  rpc: { disabled: 24, on: 24, only: 23 },
+} as const satisfies Record<SessionMode, Record<CodemodeMode, number>>;
+
 for (const mode of ["tui", "rpc"] as const) {
-  test(
-    `real Pi ${mode} keeps model-only decisions sequential across codemode settings`,
-    { timeout: 60_000 },
-    async (t) => {
-      const results: JsonRecord[] = [];
-      const before = { ...testCounts };
-      for (const codemode of ["disabled", "on", "only"] as const) {
-        results.push(
-          await runMatrixFamily(
-            mode,
-            codemode,
-            t.signal,
-            mode === "tui" && codemode === "on",
-          ),
+  for (const codemode of ["disabled", "on", "only"] as const) {
+    test(
+      `real Pi ${mode} keeps model-only decisions sequential across codemode settings (${codemode})`,
+      { timeout: 60_000 },
+      async (t) => {
+        const before = { ...testCounts };
+        const result = await runMatrixFamily(
+          mode,
+          codemode,
+          t.signal,
+          mode === "tui" && codemode === "on",
         );
-      }
-      assert.deepEqual(
-        results.map((result) => [result.mode, result.codemode]),
-        [
-          [mode, "disabled"],
-          [mode, "on"],
-          [mode, "only"],
-        ],
-      );
-      assert.deepEqual(
-        results.map((result) => result.requests),
-        mode === "tui" ? [24, 25, 23] : [24, 24, 23],
-      );
-      const processCounts = {
-        pi: testCounts.pi - before.pi,
-        providerRequests: testCounts.providerRequests - before.providerRequests,
-        otherChildren: testCounts.otherChildren - before.otherChildren,
-      };
-      assert.deepEqual(processCounts, {
-        pi: 3,
-        providerRequests: mode === "tui" ? 72 : 71,
-        otherChildren: 0,
-      });
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: `runtime.tool-codemode-${mode}`,
-          results,
-          processCounts,
-        }),
-      );
-    },
-  );
+        assert.deepEqual([result.mode, result.codemode], [mode, codemode]);
+        const expectedRequests = expectedMatrixRequests[mode][codemode];
+        assert.equal(result.requests, expectedRequests);
+        const processCounts = {
+          pi: testCounts.pi - before.pi,
+          providerRequests:
+            testCounts.providerRequests - before.providerRequests,
+          otherChildren: testCounts.otherChildren - before.otherChildren,
+        };
+        assert.deepEqual(processCounts, {
+          pi: 1,
+          providerRequests: expectedRequests,
+          otherChildren: 0,
+        });
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: `runtime.tool-codemode-${mode}-${codemode}`,
+            results: [result],
+            processCounts,
+          }),
+        );
+      },
+    );
+  }
 }
 
 const exclusions = [
@@ -2642,18 +2637,33 @@ async function runToolContracts(
 }
 
 test(
-  "real Pi enforces tool exclusions in TUI",
+  "real Pi TUI visible-error control",
   { timeout: 60_000 },
   async (t: TestContext) => {
     await runToolContracts(
       t,
-      "runtime.tool-exclusions-tui",
-      { pi: 5, providerRequests: 17 },
-      async (results) => {
+      "runtime.tool-exclusions-tui-visible-error-control",
+      { pi: 1, providerRequests: 1 },
+      async () => {
         await checkVisibleErrorControl(t.signal);
-        for (const excluded of exclusions)
-          results.push(await runExclusionFamily("tui", excluded, t.signal));
       },
     );
   },
 );
+
+for (const excluded of exclusions) {
+  test(
+    `real Pi enforces tool exclusions in TUI (${excluded})`,
+    { timeout: 60_000 },
+    async (t: TestContext) => {
+      await runToolContracts(
+        t,
+        `runtime.tool-exclusions-tui-${excluded}`,
+        { pi: 1, providerRequests: 4 },
+        async (results) => {
+          results.push(await runExclusionFamily("tui", excluded, t.signal));
+        },
+      );
+    },
+  );
+}

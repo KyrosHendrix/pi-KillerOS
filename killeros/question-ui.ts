@@ -147,7 +147,12 @@ type MainAction =
   | { kind: "submit" }
   | { kind: "actions" };
 type MoreAction =
-  "filter" | "clear" | "history" | "remove" | "review" | "question";
+  | "filter"
+  | "clear"
+  | "history"
+  | "remove"
+  | "review"
+  | "question";
 
 export class QuestionUiError extends Schema.TaggedError<QuestionUiError>()(
   "QuestionUiError",

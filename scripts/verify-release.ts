@@ -17,6 +17,99 @@ function versionOf(value: unknown, path: string): string {
   return value.version;
 }
 
+function stringRecordOf(value: unknown): Map<string, string> {
+  const entries = new Map<string, string>();
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return entries;
+  }
+  for (const [name, range] of Object.entries(value)) {
+    if (typeof range === "string") entries.set(name, range);
+  }
+  return entries;
+}
+
+function manifestDependencies(manifest: unknown): Map<string, string> {
+  const dependencies = stringRecordOf(
+    typeof manifest === "object" &&
+      manifest !== null &&
+      "dependencies" in manifest
+      ? manifest.dependencies
+      : undefined,
+  );
+  const devDependencies = stringRecordOf(
+    typeof manifest === "object" &&
+      manifest !== null &&
+      "devDependencies" in manifest
+      ? manifest.devDependencies
+      : undefined,
+  );
+  return new Map([...dependencies, ...devDependencies]);
+}
+
+function unquote(value: string): string {
+  return value.length >= 2 &&
+    ((value.startsWith("'") && value.endsWith("'")) ||
+      (value.startsWith('"') && value.endsWith('"')))
+    ? value.slice(1, -1)
+    : value;
+}
+
+function lockfileSpecifiers(lockText: string): Map<string, string> {
+  const specifiers = new Map<string, string>();
+  let inImporters = false;
+  let importer = "";
+  let section = "";
+  let pendingName: string | null = null;
+  for (const rawLine of lockText.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (!inImporters) {
+      if (line === "importers:") inImporters = true;
+      continue;
+    }
+    if (line === "---") {
+      inImporters = false;
+      importer = "";
+      section = "";
+      pendingName = null;
+      continue;
+    }
+    if (/^(packages|snapshots):/u.test(line)) {
+      inImporters = false;
+      continue;
+    }
+    const importerMatch = /^ {2}(\S[^:]*):$/u.exec(line);
+    if (importerMatch) {
+      importer = unquote(importerMatch[1] ?? "");
+      section = "";
+      pendingName = null;
+      continue;
+    }
+    const sectionMatch = /^ {4}([\w-]+):/u.exec(line);
+    if (sectionMatch) {
+      section = sectionMatch[1] ?? "";
+      pendingName = null;
+      continue;
+    }
+    if (
+      importer !== "." ||
+      !["dependencies", "devDependencies"].includes(section)
+    ) {
+      continue;
+    }
+    const nameMatch = /^ {6}(\S[^:]*):$/u.exec(line);
+    if (nameMatch) {
+      pendingName = unquote(nameMatch[1] ?? "");
+      continue;
+    }
+    const specifierMatch = /^ {8}specifier:\s*(.+?)\s*$/u.exec(line);
+    if (specifierMatch && pendingName !== null) {
+      specifiers.set(pendingName, unquote(specifierMatch[1] ?? ""));
+      pendingName = null;
+    }
+  }
+  return specifiers;
+}
+
 try {
   if (
     process.env.GITHUB_ACTIONS !== "true" ||
@@ -27,20 +120,19 @@ try {
     );
   }
 
-  const version = versionOf(readJson("package.json"), "package.json");
-  const packageLock = readJson("package-lock.json");
-  const lockVersion = versionOf(packageLock, "package-lock.json");
-  const rootVersion =
-    typeof packageLock === "object" &&
-    packageLock !== null &&
-    "packages" in packageLock &&
-    typeof packageLock.packages === "object" &&
-    packageLock.packages !== null &&
-    "" in packageLock.packages
-      ? versionOf(packageLock.packages[""], "package-lock.json root package")
-      : undefined;
-  if (version !== lockVersion || version !== rootVersion) {
-    throw new Error("package.json and package-lock.json versions do not match");
+  const manifest = readJson("package.json");
+  const version = versionOf(manifest, "package.json");
+  const lockSpecifiers = lockfileSpecifiers(
+    readFileSync("pnpm-lock.yaml", "utf8"),
+  );
+  const dependencies = manifestDependencies(manifest);
+  const lockMatches =
+    lockSpecifiers.size === dependencies.size &&
+    [...dependencies].every(
+      ([name, range]) => lockSpecifiers.get(name) === range,
+    );
+  if (!lockMatches) {
+    throw new Error("package.json and pnpm-lock.yaml do not match");
   }
 
   if (

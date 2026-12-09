@@ -10,7 +10,7 @@ Read `README.md` before changing commands, configuration, requirements, or mode 
 
 Use the terms in `GLOSSARY.md` in code, tests, docs, and messages. Its `_Avoid_` lists name rejected synonyms; for example, a handoff produces a handoff summary, not a continuation summary, because continuation means work KillerOS starts without a prompt. Add or change a term there when a change introduces or redefines a concept. Read `docs/adr/` before changing a recorded decision, and record a new ADR there only for a decision that is hard to reverse, surprising, and the result of a real trade-off. For Pi integration changes, consult the installed docs and API types in `node_modules/@earendil-works/pi-coding-agent/`.
 
-Use Node.js and Bun canary for development. Use npm for publication and keep `package-lock.json` as the dependency lockfile. KillerOS supports Windows only.
+Use Node.js and pnpm for development. Use npm for publication and keep `pnpm-lock.yaml` as the dependency lockfile. KillerOS supports Windows only.
 
 Before finishing, check each applicable mode and entry point:
 
@@ -22,7 +22,7 @@ Before finishing, check each applicable mode and entry point:
 
 `AGENTS.md` and `GLOSSARY.md` are tracked repository guidance. The root `.gitignore` ignores `docs/` and `.pi/`, so ADRs in `docs/adr/` stay local and Git cannot restore a deleted one. Do not force-add those directories or change their ignore rules unless asked.
 
-Open known files in ignored paths directly with `read`. Indexed `find` and `grep` may omit them. Keep private verification helpers in ignored locations. The lint configuration in `bunfig.toml` excludes private `.pi/` and `docs/` artifacts.
+Open known files in ignored paths directly with `read`. Indexed `find` and `grep` may omit them. Keep private verification helpers in ignored locations. The lint configuration in `.oxlintrc.json` excludes private `.pi/` and `docs/` artifacts.
 
 ## Preserve the affected contracts
 
@@ -75,7 +75,7 @@ Check `test/Hooks.e2e.test.ts`, `test/Hooks.system.test.ts`, and `test/Handoff.e
 Run commands from the repository root. On a fresh checkout or after lockfile changes:
 
 ```bash
-bun install --frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile --ignore-scripts
 ```
 
 Run an affected test file while working:
@@ -91,13 +91,13 @@ For host integration, use `test/PiExtensionContract.test.ts` for packed-package 
 Before finishing a code change:
 
 ```bash
-npm run check
-npm run test:changed
+pnpm run check
+pnpm run test:changed
 ```
 
-`test:changed` runs the test files that cover the branch's changes since `origin/main`, including uncommitted and untracked files. Pass `-- --dry-run` to see the selection. When you add a module or a test file, map it in `scripts/test-changed.ts`; `test/test-changed.test.ts` fails until you do.
+`test:changed` runs the test files that cover the branch's changes since `origin/main`, including uncommitted and untracked files. Run `pnpm run test:changed --dry-run` to see the selection. When you add a module or a test file, map it in `scripts/test-changed.ts`; `test/test-changed.test.ts` fails until you do.
 
-CI runs the full suite when required. Run `npm test` locally only when asked. Push only when authorized. To run CI on a pushed branch without a pull request:
+CI runs the full suite when required. Run `pnpm test` locally only when asked. Push only when authorized. To run CI on a pushed branch without a pull request:
 
 ```bash
 run=$(gh workflow run ci.yml --ref <branch> | grep -oE 'runs/[0-9]+' | cut -d/ -f2)
@@ -106,7 +106,7 @@ gh run watch "$run" --exit-status
 
 A test that fails in CI and passes on its own is a bug, not bad luck. Do not rerun CI until it turns green. Read the failure report, rerun the failing file locally, and fix the cause in the test, its driver, or KillerOS. If you can't fix it in the current change, open an issue with the failure report and say so in the pull request. Do not add retries, longer timeouts, or skips to make a flaky test pass.
 
-`npm run check` runs `bun check --no-script`, `bun lint --no-script --type-aware --max-warnings=0 .`, and `bun fmt --no-script --check`. Tests execute `.ts` files directly. There is no build step.
+`pnpm run check` runs `tsc --noEmit -p tsconfig.json`, `oxlint --type-aware --max-warnings=0 .` plus `scripts/check-disable-directives.ts` (oxlint has no equivalent of the previous `inlineConfig = false`, so the guard script bans disable directives that would suppress the `no-comments` plugin), and `oxfmt --check` at `printWidth` 80. Tests execute `.ts` files directly. There is no build step.
 
 For README or changelog-only changes, run the focused `RepositoryContracts.test.ts` command and verify affected paths and examples. For release-metadata changes, also run:
 
@@ -116,9 +116,9 @@ node --test --test-force-exit --experimental-strip-types test/verify-release.tes
 
 For guidance-only changes in `AGENTS.md` or `docs/`, verify referenced paths, headings, and commands directly. Prose alone does not require the runtime suite.
 
-CI pins Node.js 26.13.0 in `.node-version`. The plan job selects PR tests from the diff against the checked-out merge commit's first parent. Shared test inputs and runs without a usable PR diff trigger the full suite. CI uses `test/test-timings.json` to size Windows shards and starts the Ubuntu checks and Windows tests in parallel. When the latest compatible Pi quartet differs from the lockfile, CI also runs a full compatibility matrix. Compatibility installs must leave `package.json` and `package-lock.json` intact.
+CI pins Node.js 26.13.0 in `.node-version`. The plan job selects PR tests from the diff against the checked-out merge commit's first parent. Shared test inputs and runs without a usable PR diff trigger the full suite. CI uses `test/test-timings.json` to size Windows shards and starts the Ubuntu checks and Windows tests in parallel. When the latest compatible Pi quartet differs from the lockfile, CI also runs a full compatibility matrix. Compatibility installs add the matched quartet with `pnpm add` and must restore `package.json` and `pnpm-lock.yaml` to the checked-out state before the job ends.
 
-Split long tests that loop over independent scenarios into one top-level test per scenario. When a shard regularly finishes well after the others, save the shard logs from a green run with `gh run view <run> --log` and refresh timings with `bun scripts/test-suite.ts --record <log>`.
+Split long tests that loop over independent scenarios into one top-level test per scenario. When a shard regularly finishes well after the others, save the shard logs from a green run with `gh run view <run> --log` and refresh timings with `node scripts/test-suite.ts --record <log>`.
 
 The `Quality` job records a `tested-full-tree-v2` artifact only after successful full-suite checks on a same-repository PR into `main`. On a push to `main`, `.github/actions/tested-tree` checks that the successful PR run covered the exact tree and Pi quartet before reusing its results. On a failed lookup or a mismatch, run the full checks. CodeQL runs in its own workflow. Report which checks ran and what remains unverified.
 

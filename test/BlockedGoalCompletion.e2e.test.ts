@@ -53,7 +53,8 @@ const oversizedEvidence = "x".repeat(completionEvidenceLimit + 1);
 
 type RecordValue = Record<string, unknown>;
 type PromiseOutcome<T> =
-  { kind: "resolved"; value: T } | { kind: "rejected"; error: unknown };
+  | { kind: "resolved"; value: T }
+  | { kind: "rejected"; error: unknown };
 type ProviderCall = { name: string; args: RecordValue };
 type ProviderPlan =
   | { kind: "calls"; calls: ProviderCall[]; beforeResponse?: () => void }
@@ -1661,7 +1662,7 @@ const invalidStatuses = [
 const invalidEvidenceValues = ["", "  ", oversizedEvidence] as const;
 
 test(
-  `${completionCatalogId}: a later ordinary request can complete the same blocked goal once`,
+  `${completionCatalogId}.tui: a later ordinary request can complete the same blocked goal once`,
   { timeout: 130_000 },
   async (t) => {
     assert.equal(process.platform, "win32", "KillerOS supports Windows only");
@@ -1673,19 +1674,13 @@ test(
         "killeros-blocked-goal-completion-",
       );
       await runTuiBlockedCompletion(t.signal, artifactDirectory, observations);
-      await runFileProofHistory(t, artifactDirectory, observations);
-      const legacyProof = await runLegacyTurnHistories(
-        t.signal,
-        artifactDirectory,
-      );
-      observations.push(...legacyProof);
       assert.deepEqual(
         evidenceWriteProblems,
         [],
         "the evidence journal must stay writable",
       );
       t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(completionCatalogId, observations);
+      writeRunsJournal(`${completionCatalogId}.tui`, observations);
       assert.deepEqual(
         evidenceWriteProblems,
         [],
@@ -1697,7 +1692,7 @@ test(
         try {
           throwScenarioFailure({
             directory: artifactDirectory,
-            message: `${completionCatalogId}: blocked goal completion failed`,
+            message: `${completionCatalogId}.tui: blocked goal completion failed`,
             errors: [
               error,
               ...evidenceWriteProblems.map((message) => new Error(message)),
@@ -1714,7 +1709,129 @@ test(
         } catch (error) {
           throw new AggregateError(
             failure === undefined ? [error] : [failure, error],
-            `${completionCatalogId}: artifact cleanup failed`,
+            `${completionCatalogId}.tui: artifact cleanup failed`,
+          );
+        }
+    }
+    if (failure !== undefined)
+      throw failure instanceof Error
+        ? failure
+        : new Error(errorText(failure), { cause: failure });
+  },
+);
+
+test(
+  `${completionCatalogId}.file-proof: file proof histories validate blocked goal completion`,
+  { timeout: 130_000 },
+  async (t) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const observations: LaunchObservation[] = [];
+    let artifactDirectory = "";
+    let failure: unknown;
+    try {
+      artifactDirectory = createArtifactDirectory(
+        "killeros-blocked-goal-file-proof-",
+      );
+      await runFileProofHistory(t, artifactDirectory, observations);
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must stay writable",
+      );
+      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+      writeRunsJournal(`${completionCatalogId}.file-proof`, observations);
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must be saved",
+      );
+    } catch (error) {
+      failure = error;
+      if (artifactDirectory)
+        try {
+          throwScenarioFailure({
+            directory: artifactDirectory,
+            message: `${completionCatalogId}.file-proof: blocked goal completion failed`,
+            errors: [
+              error,
+              ...evidenceWriteProblems.map((message) => new Error(message)),
+            ],
+            diagnostics: "",
+          });
+        } catch (reportError) {
+          failure = reportError;
+        }
+    } finally {
+      if (artifactDirectory && existsSync(artifactDirectory))
+        try {
+          await removeArtifactDirectory(artifactDirectory);
+        } catch (error) {
+          throw new AggregateError(
+            failure === undefined ? [error] : [failure, error],
+            `${completionCatalogId}.file-proof: artifact cleanup failed`,
+          );
+        }
+    }
+    if (failure !== undefined)
+      throw failure instanceof Error
+        ? failure
+        : new Error(errorText(failure), { cause: failure });
+  },
+);
+
+test(
+  `${completionCatalogId}.legacy-turns: legacy turn histories complete the same blocked goal`,
+  { timeout: 130_000 },
+  async (t) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const observations: LaunchObservation[] = [];
+    let artifactDirectory = "";
+    let failure: unknown;
+    try {
+      artifactDirectory = createArtifactDirectory(
+        "killeros-blocked-goal-legacy-turns-",
+      );
+      const legacyProof = await runLegacyTurnHistories(
+        t.signal,
+        artifactDirectory,
+      );
+      observations.push(...legacyProof);
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must stay writable",
+      );
+      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+      writeRunsJournal(`${completionCatalogId}.legacy-turns`, observations);
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must be saved",
+      );
+    } catch (error) {
+      failure = error;
+      if (artifactDirectory)
+        try {
+          throwScenarioFailure({
+            directory: artifactDirectory,
+            message: `${completionCatalogId}.legacy-turns: blocked goal completion failed`,
+            errors: [
+              error,
+              ...evidenceWriteProblems.map((message) => new Error(message)),
+            ],
+            diagnostics: "",
+          });
+        } catch (reportError) {
+          failure = reportError;
+        }
+    } finally {
+      if (artifactDirectory && existsSync(artifactDirectory))
+        try {
+          await removeArtifactDirectory(artifactDirectory);
+        } catch (error) {
+          throw new AggregateError(
+            failure === undefined ? [error] : [failure, error],
+            `${completionCatalogId}.legacy-turns: artifact cleanup failed`,
           );
         }
     }
@@ -2167,7 +2284,7 @@ async function runTuiBlockedCompletion(
   } catch (error) {
     failure = error;
     try {
-      writeRunsJournal(completionCatalogId, observations, {
+      writeRunsJournal(`${completionCatalogId}.tui`, observations, {
         outcome: "failed",
         failedLaunch: label,
         providerRequests: provider?.requestCount,
@@ -3314,7 +3431,7 @@ function assertCompletedGoal(
 }
 
 test(
-  `${racesCatalogId}: blocked completion stays single-owner across mutations and retries`,
+  `${racesCatalogId}.races-replace: blocked completion stays single-owner across a confirmed replacement`,
   { timeout: 175_000 },
   async (t) => {
     assert.equal(process.platform, "win32", "KillerOS supports Windows only");
@@ -3426,6 +3543,90 @@ test(
           };
         },
       );
+      assert.equal(
+        observations.length,
+        1,
+        "the replacement history uses one Pi launch",
+      );
+      assert.equal(
+        divergences.length,
+        1,
+        "the documented limit is replacement timing",
+      );
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must stay writable",
+      );
+      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+      writeRunsJournal(`${racesCatalogId}.races-replace`, observations, {
+        divergences,
+      });
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must be saved",
+      );
+    } catch (error) {
+      failure = error;
+      writeRunsJournal(`${racesCatalogId}.races-replace`, observations, {
+        status: "failed",
+        divergences,
+      });
+      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+      if (artifactDirectory)
+        try {
+          throwScenarioFailure({
+            directory: artifactDirectory,
+            message: `${racesCatalogId}.races-replace: blocked goal races failed`,
+            errors: [
+              error,
+              ...evidenceWriteProblems.map((message) => new Error(message)),
+            ],
+            diagnostics: (error instanceof AggregateError
+              ? error.message
+              : errorText(error)
+            ).slice(0, 30_000),
+          });
+        } catch (reportError) {
+          failure = reportError;
+        }
+    } finally {
+      if (
+        artifactDirectory &&
+        existsSync(artifactDirectory) &&
+        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+      )
+        try {
+          await removeArtifactDirectory(artifactDirectory);
+        } catch (error) {
+          throw new AggregateError(
+            failure === undefined ? [error] : [failure, error],
+            `${racesCatalogId}.races-replace: artifact cleanup failed`,
+          );
+        }
+    }
+    if (failure !== undefined)
+      throw failure instanceof Error
+        ? failure
+        : new Error(errorText(failure), { cause: failure });
+  },
+);
+
+test(
+  `${racesCatalogId}.races-session_tree: blocked completion survives a refused mid-run tree navigation`,
+  { timeout: 175_000 },
+  async (t) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const observations: LaunchObservation[] = [];
+    const divergences: string[] = [];
+    let artifactDirectory = "";
+    let failure: unknown;
+    try {
+      artifactDirectory = createArtifactDirectory(
+        "killeros-blocked-goal-races-",
+      );
+
       await runMutationRaceVector(
         t.signal,
         artifactDirectory,
@@ -3493,6 +3694,89 @@ test(
           );
           return { divergence: "session_tree commit refused while streaming" };
         },
+      );
+      assert.equal(
+        observations.length,
+        1,
+        "the navigation history uses one Pi launch",
+      );
+      assert.equal(
+        divergences.length,
+        1,
+        "the documented limit is the mid-run tree refusal",
+      );
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must stay writable",
+      );
+      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+      writeRunsJournal(`${racesCatalogId}.races-session_tree`, observations, {
+        divergences,
+      });
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must be saved",
+      );
+    } catch (error) {
+      failure = error;
+      writeRunsJournal(`${racesCatalogId}.races-session_tree`, observations, {
+        status: "failed",
+        divergences,
+      });
+      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+      if (artifactDirectory)
+        try {
+          throwScenarioFailure({
+            directory: artifactDirectory,
+            message: `${racesCatalogId}.races-session_tree: blocked goal races failed`,
+            errors: [
+              error,
+              ...evidenceWriteProblems.map((message) => new Error(message)),
+            ],
+            diagnostics: (error instanceof AggregateError
+              ? error.message
+              : errorText(error)
+            ).slice(0, 30_000),
+          });
+        } catch (reportError) {
+          failure = reportError;
+        }
+    } finally {
+      if (
+        artifactDirectory &&
+        existsSync(artifactDirectory) &&
+        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+      )
+        try {
+          await removeArtifactDirectory(artifactDirectory);
+        } catch (error) {
+          throw new AggregateError(
+            failure === undefined ? [error] : [failure, error],
+            `${racesCatalogId}.races-session_tree: artifact cleanup failed`,
+          );
+        }
+    }
+    if (failure !== undefined)
+      throw failure instanceof Error
+        ? failure
+        : new Error(errorText(failure), { cause: failure });
+  },
+);
+
+test(
+  `${racesCatalogId}.races-cancelled-navigation: cancelled navigation leaves the blocked goal durably blocked`,
+  { timeout: 175_000 },
+  async (t) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const observations: LaunchObservation[] = [];
+    const divergences: string[] = [];
+    let artifactDirectory = "";
+    let failure: unknown;
+    try {
+      artifactDirectory = createArtifactDirectory(
+        "killeros-blocked-goal-races-",
       );
 
       await runMutationRaceVector(
@@ -3580,6 +3864,95 @@ test(
           return { outcome: "aborted" };
         },
       );
+      assert.equal(
+        observations.length,
+        1,
+        "the cancelled-navigation history uses one Pi launch",
+      );
+      assert.equal(
+        divergences.length,
+        0,
+        "the cancelled navigation records no divergence",
+      );
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must stay writable",
+      );
+      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+      writeRunsJournal(
+        `${racesCatalogId}.races-cancelled-navigation`,
+        observations,
+        { divergences },
+      );
+      assert.deepEqual(
+        evidenceWriteProblems,
+        [],
+        "the evidence journal must be saved",
+      );
+    } catch (error) {
+      failure = error;
+      writeRunsJournal(
+        `${racesCatalogId}.races-cancelled-navigation`,
+        observations,
+        {
+          status: "failed",
+          divergences,
+        },
+      );
+      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+      if (artifactDirectory)
+        try {
+          throwScenarioFailure({
+            directory: artifactDirectory,
+            message: `${racesCatalogId}.races-cancelled-navigation: blocked goal races failed`,
+            errors: [
+              error,
+              ...evidenceWriteProblems.map((message) => new Error(message)),
+            ],
+            diagnostics: (error instanceof AggregateError
+              ? error.message
+              : errorText(error)
+            ).slice(0, 30_000),
+          });
+        } catch (reportError) {
+          failure = reportError;
+        }
+    } finally {
+      if (
+        artifactDirectory &&
+        existsSync(artifactDirectory) &&
+        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+      )
+        try {
+          await removeArtifactDirectory(artifactDirectory);
+        } catch (error) {
+          throw new AggregateError(
+            failure === undefined ? [error] : [failure, error],
+            `${racesCatalogId}.races-cancelled-navigation: artifact cleanup failed`,
+          );
+        }
+    }
+    if (failure !== undefined)
+      throw failure instanceof Error
+        ? failure
+        : new Error(errorText(failure), { cause: failure });
+  },
+);
+
+test(
+  `${racesCatalogId}.races-shutdown-recovery: parked verification abandoned on quit completes after reopen`,
+  { timeout: 175_000 },
+  async (t) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const observations: LaunchObservation[] = [];
+    const divergences: string[] = [];
+    let artifactDirectory = "";
+    let failure: unknown;
+    try {
+      artifactDirectory = createArtifactDirectory(
+        "killeros-blocked-goal-races-",
+      );
 
       const shutdownTargets = await runParkedShutdownFixture(
         t.signal,
@@ -3634,13 +4007,13 @@ test(
 
       assert.equal(
         observations.length,
-        5,
-        "the replacement, navigation, and shutdown histories use five Pi launches",
+        2,
+        "the shutdown and reopen histories use two Pi launches",
       );
       assert.equal(
         divergences.length,
-        3,
-        "the documented limits are replacement timing, mid-run tree refusal, and quit teardown",
+        1,
+        "the documented limit is quit teardown",
       );
       assert.deepEqual(
         evidenceWriteProblems,
@@ -3648,7 +4021,13 @@ test(
         "the evidence journal must stay writable",
       );
       t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(racesCatalogId, observations, { divergences });
+      writeRunsJournal(
+        `${racesCatalogId}.races-shutdown-recovery`,
+        observations,
+        {
+          divergences,
+        },
+      );
       assert.deepEqual(
         evidenceWriteProblems,
         [],
@@ -3656,16 +4035,20 @@ test(
       );
     } catch (error) {
       failure = error;
-      writeRunsJournal(racesCatalogId, observations, {
-        status: "failed",
-        divergences,
-      });
+      writeRunsJournal(
+        `${racesCatalogId}.races-shutdown-recovery`,
+        observations,
+        {
+          status: "failed",
+          divergences,
+        },
+      );
       t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
       if (artifactDirectory)
         try {
           throwScenarioFailure({
             directory: artifactDirectory,
-            message: `${racesCatalogId}: blocked goal races failed`,
+            message: `${racesCatalogId}.races-shutdown-recovery: blocked goal races failed`,
             errors: [
               error,
               ...evidenceWriteProblems.map((message) => new Error(message)),
@@ -3689,7 +4072,7 @@ test(
         } catch (error) {
           throw new AggregateError(
             failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}: artifact cleanup failed`,
+            `${racesCatalogId}.races-shutdown-recovery: artifact cleanup failed`,
           );
         }
     }

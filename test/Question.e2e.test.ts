@@ -735,19 +735,16 @@ function assertSingleCall(screen: string, question: string): void {
 }
 
 test(
-  "Question schema, bounds, model-only exposure, and non-TUI rejection",
+  "Question schema and bounds in the TUI",
   { timeout: 300_000 },
   async (t: TestContext) => {
     const family = createFamily(repositoryRoot, "schema");
     const provider = new QuestionProvider();
     const providers = [provider];
     let terminal: PiTerminalProcess | undefined;
-    let rpc: PiRpcProcess | undefined;
     const screens: RecordValue = {};
     const observations: RecordValue[] = [];
     const failures: unknown[] = [];
-    let printProvider: QuestionProvider | undefined;
-    let jsonProvider: QuestionProvider | undefined;
     let sessionFile = "";
 
     try {
@@ -1340,9 +1337,68 @@ test(
         providerRequests: provider.requests.length,
         questionResults: 15,
       });
+      await provider.close();
+      t.diagnostic(
+        JSON.stringify({ scenarioId: "Q-01", piLaunches: 1, observations }),
+      );
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      if (terminal) {
+        try {
+          const result = await terminal.close();
+          if (result.code !== 0 || result.forced || result.failure)
+            failures.push(
+              new Error(`Q-01 TUI cleanup: ${JSON.stringify(result)}`),
+            );
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      for (const closing of providers) {
+        try {
+          await closing.close();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    }
+    if (failures.length > 0) {
+      throwScenarioFailure({
+        directory: family.directory,
+        message: "Q-01 question schema and mode-boundary scenario failed",
+        errors: failures,
+        diagnostics: JSON.stringify(
+          {
+            scenarioId: "Q-01",
+            platform: process.platform,
+            node: process.version,
+            providerRequests: provider.requests.length,
+            providerFaults: provider.faults,
+            observations,
+            screens,
+            terminal: terminal?.diagnostics(),
+          },
+          null,
+          2,
+        ),
+      });
+    }
+    await removeDirectoryEventually(family.directory);
+  },
+);
 
-      const rpcProvider = new QuestionProvider();
-      providers.push(rpcProvider);
+test(
+  "Question RPC model-only exposure and non-TUI rejection",
+  { timeout: 300_000 },
+  async (t: TestContext) => {
+    const family = createFamily(repositoryRoot, "schema-rpc");
+    const rpcProvider = new QuestionProvider();
+    const providers = [rpcProvider];
+    const observations: RecordValue[] = [];
+    const failures: unknown[] = [];
+    let rpc: PiRpcProcess | undefined;
+    try {
       await rpcProvider.listen();
       const rpcDirectory = path.join(family.directory, "rpc");
       const rpcAgent = path.join(rpcDirectory, "agent");
@@ -1535,135 +1591,13 @@ test(
         providerRequests: rpcProvider.requests.length,
         uiDialogRequests: uiDialogCount,
       });
-
-      const runOneShot = async (
-        mode: "print" | "json",
-      ): Promise<{ stdout: string; provider: QuestionProvider }> => {
-        const directory = path.join(family.directory, mode);
-        const agent = path.join(directory, "agent");
-        const project = path.join(directory, "project");
-        mkdirSync(agent, { recursive: true });
-        mkdirSync(project, { recursive: true });
-        const oneShotProvider = new QuestionProvider();
-        providers.push(oneShotProvider);
-        await oneShotProvider.listen();
-        const session = writeProviderConfig(agent, oneShotProvider, false);
-        oneShotProvider.plan(
-          oneShotProvider.questionCall(`Boundary question ${mode}`, [
-            { label: "Alpha" },
-          ]),
-          oneShotProvider.text(`Q1 ${mode.toUpperCase()} DONE`),
-        );
-        const invocation = promisify(execFile)(
-          nodeExecutable(),
-          [
-            cliPath,
-            "--print",
-            ...(mode === "json" ? ["--mode", "json"] : []),
-            ...terminalArgs(session, "question"),
-            `ask the ${mode} boundary question`,
-          ],
-          {
-            cwd: project,
-            env: { ...family.env, PI_CODING_AGENT_DIR: agent },
-            timeout: 60_000,
-            maxBuffer: 2_097_152,
-            signal: t.signal,
-          },
-        );
-        invocation.child.stdin?.end();
-        const runResult = await invocation;
-        assert.equal(
-          invocation.child.exitCode,
-          0,
-          `${mode}: Pi must exit naturally`,
-        );
-        assert.match(
-          runResult.stdout,
-          new RegExp(`Q1 ${mode.toUpperCase()} DONE`, "u"),
-          `${mode}: the scripted settlement reaches stdout`,
-        );
-        const followUp = oneShotProvider.requests[1];
-        assert.ok(
-          followUp,
-          `${mode}: the rejected call must reach the provider follow-up`,
-        );
-        assert.match(
-          messageText(followUp),
-          /The question tool requires interactive TUI mode/u,
-          `${mode}: a model-issued question call is rejected with the interactive-mode requirement`,
-        );
-        const results = readQuestionResults(session);
-        assert.equal(
-          results.length,
-          1,
-          `${mode}: exactly one question result persists`,
-        );
-        assert.deepEqual(
-          results[0],
-          {
-            content: "The question tool requires interactive TUI mode",
-            rawContent: [
-              {
-                type: "text",
-                text: "The question tool requires interactive TUI mode",
-              },
-            ],
-            details: {},
-            isError: true,
-          },
-          `${mode}: the complete durable error preserves the exact native rejection message`,
-        );
-        return { stdout: runResult.stdout, provider: oneShotProvider };
-      };
-      const printRun = await runOneShot("print");
-      printProvider = printRun.provider;
-      observations.push({
-        family: "print",
-        providerRequests: printProvider.requests.length,
-      });
-      const jsonRun = await runOneShot("json");
-      jsonProvider = jsonRun.provider;
-      const jsonEvents = jsonRun.stdout.trim().split(/\r?\n/u).filter(Boolean);
-      const settledEvent = jsonEvents
-        .map((line) => record(JSON.parse(line), "JSON mode event"))
-        .find((event) => event.type === "agent_settled");
-      assert.ok(
-        settledEvent !== undefined && settledEvent.aborted === false,
-        "json: the run settles without abort in JSON events",
-      );
-      assert.ok(
-        jsonEvents.some((line) =>
-          line.includes("The question tool requires interactive TUI mode"),
-        ),
-        "json: the tool error is observable in JSON event output",
-      );
-      observations.push({
-        family: "json",
-        providerRequests: jsonProvider.requests.length,
-      });
-
-      await provider.close();
       await rpcProvider.close();
-      await printProvider.close();
-      await jsonProvider.close();
       t.diagnostic(
-        JSON.stringify({ scenarioId: "Q-01", piLaunches: 4, observations }),
+        JSON.stringify({ scenarioId: "Q-01", piLaunches: 1, observations }),
       );
     } catch (error) {
       failures.push(error);
     } finally {
-      if (terminal) {
-        try {
-          const result = await terminal.close();
-          if (result.code !== 0 || result.forced || result.failure)
-            failures.push(
-              new Error(`Q-01 TUI cleanup: ${JSON.stringify(result)}`),
-            );
-        } catch (error) {
-          failures.push(error);
-        }
-      }
       if (rpc) {
         try {
           const result = await rpc.close();
@@ -1693,12 +1627,223 @@ test(
             scenarioId: "Q-01",
             platform: process.platform,
             node: process.version,
-            providerRequests: provider.requests.length,
-            providerFaults: provider.faults,
+            providerRequests: rpcProvider.requests.length,
+            providerFaults: rpcProvider.faults,
             observations,
-            screens,
-            terminal: terminal?.diagnostics(),
             rpc: rpc?.diagnostics(),
+          },
+          null,
+          2,
+        ),
+      });
+    }
+    await removeDirectoryEventually(family.directory);
+  },
+);
+
+async function runOneShotQuestionBoundary(
+  t: TestContext,
+  family: Family,
+  mode: "print" | "json",
+  providers: QuestionProvider[],
+): Promise<{ stdout: string; provider: QuestionProvider }> {
+  const directory = path.join(family.directory, mode);
+  const agent = path.join(directory, "agent");
+  const project = path.join(directory, "project");
+  mkdirSync(agent, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  const oneShotProvider = new QuestionProvider();
+  providers.push(oneShotProvider);
+  await oneShotProvider.listen();
+  const session = writeProviderConfig(agent, oneShotProvider, false);
+  oneShotProvider.plan(
+    oneShotProvider.questionCall(`Boundary question ${mode}`, [
+      { label: "Alpha" },
+    ]),
+    oneShotProvider.text(`Q1 ${mode.toUpperCase()} DONE`),
+  );
+  const invocation = promisify(execFile)(
+    nodeExecutable(),
+    [
+      cliPath,
+      "--print",
+      ...(mode === "json" ? ["--mode", "json"] : []),
+      ...terminalArgs(session, "question"),
+      `ask the ${mode} boundary question`,
+    ],
+    {
+      cwd: project,
+      env: { ...family.env, PI_CODING_AGENT_DIR: agent },
+      timeout: 60_000,
+      maxBuffer: 2_097_152,
+      signal: t.signal,
+    },
+  );
+  invocation.child.stdin?.end();
+  const runResult = await invocation;
+  assert.equal(invocation.child.exitCode, 0, `${mode}: Pi must exit naturally`);
+  assert.match(
+    runResult.stdout,
+    new RegExp(`Q1 ${mode.toUpperCase()} DONE`, "u"),
+    `${mode}: the scripted settlement reaches stdout`,
+  );
+  const followUp = oneShotProvider.requests[1];
+  assert.ok(
+    followUp,
+    `${mode}: the rejected call must reach the provider follow-up`,
+  );
+  assert.match(
+    messageText(followUp),
+    /The question tool requires interactive TUI mode/u,
+    `${mode}: a model-issued question call is rejected with the interactive-mode requirement`,
+  );
+  const results = readQuestionResults(session);
+  assert.equal(
+    results.length,
+    1,
+    `${mode}: exactly one question result persists`,
+  );
+  assert.deepEqual(
+    results[0],
+    {
+      content: "The question tool requires interactive TUI mode",
+      rawContent: [
+        {
+          type: "text",
+          text: "The question tool requires interactive TUI mode",
+        },
+      ],
+      details: {},
+      isError: true,
+    },
+    `${mode}: the complete durable error preserves the exact native rejection message`,
+  );
+  return { stdout: runResult.stdout, provider: oneShotProvider };
+}
+
+test(
+  "Question print mode rejects question calls without a TUI",
+  { timeout: 300_000 },
+  async (t: TestContext) => {
+    const family = createFamily(repositoryRoot, "schema-print");
+    const providers: QuestionProvider[] = [];
+    const observations: RecordValue[] = [];
+    const failures: unknown[] = [];
+    let printProvider: QuestionProvider | undefined;
+    try {
+      const printRun = await runOneShotQuestionBoundary(
+        t,
+        family,
+        "print",
+        providers,
+      );
+      printProvider = printRun.provider;
+      observations.push({
+        family: "print",
+        providerRequests: printProvider.requests.length,
+      });
+      await printRun.provider.close();
+      t.diagnostic(
+        JSON.stringify({ scenarioId: "Q-01", piLaunches: 1, observations }),
+      );
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      for (const closing of providers) {
+        try {
+          await closing.close();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    }
+    if (failures.length > 0) {
+      throwScenarioFailure({
+        directory: family.directory,
+        message: "Q-01 question schema and mode-boundary scenario failed",
+        errors: failures,
+        diagnostics: JSON.stringify(
+          {
+            scenarioId: "Q-01",
+            platform: process.platform,
+            node: process.version,
+            providerRequests: printProvider?.requests.length ?? 0,
+            providerFaults: printProvider?.faults ?? [],
+            observations,
+          },
+          null,
+          2,
+        ),
+      });
+    }
+    await removeDirectoryEventually(family.directory);
+  },
+);
+
+test(
+  "Question JSON mode rejects question calls without a TUI",
+  { timeout: 300_000 },
+  async (t: TestContext) => {
+    const family = createFamily(repositoryRoot, "schema-json");
+    const providers: QuestionProvider[] = [];
+    const observations: RecordValue[] = [];
+    const failures: unknown[] = [];
+    let jsonProvider: QuestionProvider | undefined;
+    try {
+      const jsonRun = await runOneShotQuestionBoundary(
+        t,
+        family,
+        "json",
+        providers,
+      );
+      jsonProvider = jsonRun.provider;
+      const jsonEvents = jsonRun.stdout.trim().split(/\r?\n/u).filter(Boolean);
+      const settledEvent = jsonEvents
+        .map((line) => record(JSON.parse(line), "JSON mode event"))
+        .find((event) => event.type === "agent_settled");
+      assert.ok(
+        settledEvent !== undefined && settledEvent.aborted === false,
+        "json: the run settles without abort in JSON events",
+      );
+      assert.ok(
+        jsonEvents.some((line) =>
+          line.includes("The question tool requires interactive TUI mode"),
+        ),
+        "json: the tool error is observable in JSON event output",
+      );
+      observations.push({
+        family: "json",
+        providerRequests: jsonProvider.requests.length,
+      });
+
+      await jsonRun.provider.close();
+      t.diagnostic(
+        JSON.stringify({ scenarioId: "Q-01", piLaunches: 1, observations }),
+      );
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      for (const closing of providers) {
+        try {
+          await closing.close();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    }
+    if (failures.length > 0) {
+      throwScenarioFailure({
+        directory: family.directory,
+        message: "Q-01 question schema and mode-boundary scenario failed",
+        errors: failures,
+        diagnostics: JSON.stringify(
+          {
+            scenarioId: "Q-01",
+            platform: process.platform,
+            node: process.version,
+            providerRequests: jsonProvider?.requests.length ?? 0,
+            providerFaults: jsonProvider?.faults ?? [],
+            observations,
           },
           null,
           2,
@@ -3990,12 +4135,26 @@ test(
       });
     }
     await removeDirectoryEventually(family.directory);
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "Q-03",
+        piLaunches: 1,
+        providerRequests: 10,
+      }),
+    );
+  },
+);
+
+test(
+  "Historical question transcript renderers strip controls and expand completely",
+  { timeout: 300_000 },
+  async (t: TestContext) => {
     const historical = await runHistoricalQuestionRendering(t);
     t.diagnostic(
       JSON.stringify({
         scenarioId: "Q-03",
-        piLaunches: 2,
-        providerRequests: 10,
+        piLaunches: 1,
+        providerRequests: 0,
         historical,
       }),
     );
@@ -4122,7 +4281,7 @@ export default function (pi: ExtensionAPI) {
 }
 
 test(
-  "Question cancellation and invalidation never publish a late answer",
+  "Question cancellation never publishes a late answer",
   { timeout: 420_000 },
   async (t: TestContext) => {
     const failures: unknown[] = [];
@@ -4448,7 +4607,33 @@ test(
         });
       }
       await removeDirectoryEventually(family.directory);
+    }
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "Q-05",
+        piLaunches,
+        observations,
+        obligationReviews: {
+          "abort:between-steps":
+            "Forwarding the native multiple-selector confirmation and aborting in the first queued microtask rejects before another dialog or partial answer can publish.",
+          "race:late-answer":
+            "The public terminal-input listener forwards Enter, then aborts after three nested microtasks, preserving the original late-resolution race without replacing the native selector.",
+          "invalidate:session-tree-during-pending":
+            "Committed navigation refuses while a question run is active (public navigateTree guard); the real refusal path is asserted and the same navigation commits once idle.",
+        },
+      }),
+    );
+  },
+);
 
+test(
+  "Question fresh answer publishes after a hard shutdown",
+  { timeout: 420_000 },
+  async (t: TestContext) => {
+    const failures: unknown[] = [];
+    const observations: RecordValue[] = [];
+    let piLaunches = 0;
+    {
       const recoveryFamily = createFamily(repositoryRoot, "recover");
       const recoveryProvider = new QuestionProvider();
       let recoveryTerminal: PiTerminalProcess | undefined;
@@ -4550,7 +4735,31 @@ test(
       }
       await removeDirectoryEventually(recoveryFamily.directory);
     }
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "Q-05",
+        piLaunches,
+        observations,
+        obligationReviews: {
+          "abort:between-steps":
+            "Forwarding the native multiple-selector confirmation and aborting in the first queued microtask rejects before another dialog or partial answer can publish.",
+          "race:late-answer":
+            "The public terminal-input listener forwards Enter, then aborts after three nested microtasks, preserving the original late-resolution race without replacing the native selector.",
+          "invalidate:session-tree-during-pending":
+            "Committed navigation refuses while a question run is active (public navigateTree guard); the real refusal path is asserted and the same navigation commits once idle.",
+        },
+      }),
+    );
+  },
+);
 
+test(
+  "Question session replacement invalidates a pending answer",
+  { timeout: 420_000 },
+  async (t: TestContext) => {
+    const failures: unknown[] = [];
+    const observations: RecordValue[] = [];
+    let piLaunches = 0;
     {
       const family = createFamily(repositoryRoot, "newsession");
       const control = path.join(family.directory, "control");
@@ -4725,7 +4934,31 @@ test(
       }
       await removeDirectoryEventually(family.directory);
     }
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "Q-05",
+        piLaunches,
+        observations,
+        obligationReviews: {
+          "abort:between-steps":
+            "Forwarding the native multiple-selector confirmation and aborting in the first queued microtask rejects before another dialog or partial answer can publish.",
+          "race:late-answer":
+            "The public terminal-input listener forwards Enter, then aborts after three nested microtasks, preserving the original late-resolution race without replacing the native selector.",
+          "invalidate:session-tree-during-pending":
+            "Committed navigation refuses while a question run is active (public navigateTree guard); the real refusal path is asserted and the same navigation commits once idle.",
+        },
+      }),
+    );
+  },
+);
 
+test(
+  "Question tree navigation and history invalidation",
+  { timeout: 420_000 },
+  async (t: TestContext) => {
+    const failures: unknown[] = [];
+    const observations: RecordValue[] = [];
+    let piLaunches = 0;
     {
       const family = createFamily(repositoryRoot, "tree");
       const control = path.join(family.directory, "control");
@@ -4962,7 +5195,31 @@ test(
       }
       await removeDirectoryEventually(family.directory);
     }
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "Q-05",
+        piLaunches,
+        observations,
+        obligationReviews: {
+          "abort:between-steps":
+            "Forwarding the native multiple-selector confirmation and aborting in the first queued microtask rejects before another dialog or partial answer can publish.",
+          "race:late-answer":
+            "The public terminal-input listener forwards Enter, then aborts after three nested microtasks, preserving the original late-resolution race without replacing the native selector.",
+          "invalidate:session-tree-during-pending":
+            "Committed navigation refuses while a question run is active (public navigateTree guard); the real refusal path is asserted and the same navigation commits once idle.",
+        },
+      }),
+    );
+  },
+);
 
+test(
+  "Question deferred shutdown waits for a pending answer",
+  { timeout: 420_000 },
+  async (t: TestContext) => {
+    const failures: unknown[] = [];
+    const observations: RecordValue[] = [];
+    let piLaunches = 0;
     {
       const family = createFamily(repositoryRoot, "shutdown");
       const control = path.join(family.directory, "control");

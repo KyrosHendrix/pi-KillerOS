@@ -371,7 +371,8 @@ const generateHandoffSummaryEffect = Effect.fnUntraced(function* (
 });
 
 type PreparedHandoff =
-  { kind: "ready"; document: string; focus: string } | { kind: "reported" };
+  | { kind: "ready"; document: string; focus: string }
+  | { kind: "reported" };
 
 const prepareHandoffEffect = Effect.fnUntraced(function* (
   ctx: ExtensionCommandContext,

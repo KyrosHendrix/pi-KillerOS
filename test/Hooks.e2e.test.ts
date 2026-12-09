@@ -532,19 +532,61 @@ export default function(pi) {
   t.diagnostic(JSON.stringify({ ...counts, cleanup: "removed" }));
 }
 
+type HookFixture = Parameters<Parameters<typeof withHooks>[2]>[0];
+
+function acceptedHook(fixture: HookFixture) {
+  const marker = path.join(fixture.project, "accepted");
+  const accepted = fixture.command(
+    "require('node:fs').writeFileSync('accepted','ran')",
+  );
+  const valid = { hooks: { tool_call: [{ command: accepted }] } };
+  return { marker, accepted, valid };
+}
+
+async function launchWithAcceptedHook(fixture: HookFixture) {
+  const { marker, accepted, valid } = acceptedHook(fixture);
+  writeFileSync(fixture.config, JSON.stringify(valid));
+  const pi = await fixture.launch(true);
+  return { marker, accepted, valid, pi };
+}
+
+async function invalidConfigVector(
+  fixture: HookFixture,
+  pi: PiRpcProcess,
+  value: unknown,
+  expected: RegExp,
+  count = 1,
+) {
+  writeFileSync(fixture.config, JSON.stringify(value));
+  const notices = notifications(await fixture.reload(pi));
+  assert.equal(
+    notices.length,
+    count,
+    `${expected.source}: exact invalid configuration notice count`,
+  );
+  assert.ok(
+    notices.every(
+      (notice) =>
+        typeof notice.message === "string" && expected.test(notice.message),
+    ),
+  );
+  const events = await fixture.write(pi, "config-1.txt");
+  assert.ok(
+    events.some((event) => event.type === "agent_settled"),
+    "Each rejected configuration is checked after the native settlement event",
+  );
+  return notices;
+}
+
 test(
-  "Project hook configuration enforces trust, file identity, size, and schema before execution",
+  "Project hook configuration accepts a valid trusted tool_call hook",
   {
-    timeout: 240_000,
+    timeout: 60_000,
   },
   async (t) =>
-    withHooks(t, "HK-01", async (fixture) => {
-      const { project, config, command, launch, reload, write } = fixture;
-      const marker = path.join(project, "accepted");
-      const accepted = command(
-        "require('node:fs').writeFileSync('accepted','ran')",
-      );
-      const valid = { hooks: { tool_call: [{ command: accepted }] } };
+    withHooks(t, "HK-01-valid", async (fixture) => {
+      const { config, launch, write } = fixture;
+      const { marker, valid } = acceptedHook(fixture);
       writeFileSync(
         config,
         JSON.stringify({
@@ -555,35 +597,44 @@ test(
       const pi = await launch(true);
       await write(pi, "goal-checks.txt");
       assert.equal(readFileSync(marker, "utf8"), "ran");
-      unlinkSync(marker);
-      let writes = 0;
-      async function vector(value: unknown, expected: RegExp, count = 1) {
-        writeFileSync(config, JSON.stringify(value));
-        const notices = notifications(await reload(pi));
-        assert.equal(
-          notices.length,
-          count,
-          `${expected.source}: exact invalid configuration notice count`,
-        );
-        assert.ok(
-          notices.every(
-            (notice) =>
-              typeof notice.message === "string" &&
-              expected.test(notice.message),
-          ),
-        );
-        const events = await write(pi, `config-${++writes}.txt`);
-        assert.ok(
-          events.some((event) => event.type === "agent_settled"),
-          "Each rejected configuration is checked after the native settlement event",
-        );
-        return notices;
-      }
-      for (const root of [null, [], "hooks", 1, true]) {
-        await vector(root, /Invalid \.pi\/killeros-hooks\.json/u);
-        assert.equal(existsSync(marker), false);
-      }
-      await vector(
+    }),
+);
+
+for (const root of [null, [], "hooks", 1, true]) {
+  test(
+    `Project hook configuration rejects invalid root ${JSON.stringify(root)}`,
+    {
+      timeout: 60_000,
+    },
+    async (t) =>
+      withHooks(
+        t,
+        `HK-01-invalid-root-${JSON.stringify(root)}`,
+        async (fixture) => {
+          const { marker, pi } = await launchWithAcceptedHook(fixture);
+          await invalidConfigVector(
+            fixture,
+            pi,
+            root,
+            /Invalid \.pi\/killeros-hooks\.json/u,
+          );
+          assert.equal(existsSync(marker), false);
+        },
+      ),
+  );
+}
+
+test(
+  "Project hook configuration ignores invalid tool_call entries and runs the valid entry",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-invalid-entries", async (fixture) => {
+      const { marker, accepted, pi } = await launchWithAcceptedHook(fixture);
+      await invalidConfigVector(
+        fixture,
+        pi,
         {
           unknownRootField: true,
           hooks: {
@@ -604,7 +655,18 @@ test(
         7,
       );
       assert.equal(readFileSync(marker, "utf8"), "ran");
-      unlinkSync(marker);
+    }),
+);
+
+test(
+  "Project hook configuration rejects a hard-linked configuration file",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-hardlink", async (fixture) => {
+      const { project, config, reload, write } = fixture;
+      const { marker, valid, pi } = await launchWithAcceptedHook(fixture);
       const shared = path.join(project, "shared-hooks.json");
       writeFileSync(shared, JSON.stringify(valid));
       unlinkSync(config);
@@ -615,6 +677,20 @@ test(
       );
       await write(pi, "hardlink.txt");
       assert.equal(existsSync(marker), false);
+    }),
+);
+
+test(
+  "Project hook configuration rejects a symlinked configuration file",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-file-symlink", async (fixture) => {
+      const { project, config, reload, write } = fixture;
+      const { marker, valid, pi } = await launchWithAcceptedHook(fixture);
+      const shared = path.join(project, "shared-hooks.json");
+      writeFileSync(shared, JSON.stringify(valid));
       unlinkSync(config);
       let fileSymlink = false;
       try {
@@ -629,7 +705,7 @@ test(
           throw error;
         t.diagnostic(
           JSON.stringify({
-            scenarioId: "HK-01",
+            scenarioId: "HK-01-file-symlink",
             unprovedCatalogVector: "file symlink",
             capabilityExclusion: error.code,
           }),
@@ -644,12 +720,25 @@ test(
         assert.equal(existsSync(marker), false);
         unlinkSync(config);
       }
+    }),
+);
+
+test(
+  "Project hook configuration rejects a symlinked project .pi directory",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-directory-symlink", async (fixture) => {
+      const { project, config, reload, write } = fixture;
+      const { marker, valid, pi } = await launchWithAcceptedHook(fixture);
       const sharedDirectory = path.join(project, "shared-pi");
       mkdirSync(sharedDirectory);
       writeFileSync(
         path.join(sharedDirectory, "killeros-hooks.json"),
         JSON.stringify(valid),
       );
+      unlinkSync(config);
       await removeDirectoryEventually(path.dirname(config));
       symlinkSync(sharedDirectory, path.dirname(config), "junction");
       assert.match(
@@ -658,14 +747,36 @@ test(
       );
       await write(pi, "junction.txt");
       assert.equal(existsSync(marker), false);
-      unlinkSync(path.dirname(config));
-      mkdirSync(path.dirname(config));
+    }),
+);
+
+test(
+  "Project hook configuration accepts a configuration at the 65536 byte limit",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-size-accepted", async (fixture) => {
+      const { config, reload, write } = fixture;
+      const { marker, valid, pi } = await launchWithAcceptedHook(fixture);
       const json = JSON.stringify(valid);
       writeFileSync(config, json.padEnd(65_536, " "));
       assert.deepEqual(notifications(await reload(pi)), []);
       await write(pi, "size-accepted.txt");
       assert.equal(readFileSync(marker, "utf8"), "ran");
-      unlinkSync(marker);
+    }),
+);
+
+test(
+  "Project hook configuration rejects a configuration past the 65536 byte limit",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-size-rejected", async (fixture) => {
+      const { config, reload, write } = fixture;
+      const { marker, valid, pi } = await launchWithAcceptedHook(fixture);
+      const json = JSON.stringify(valid);
       writeFileSync(config, json.padEnd(65_537, " "));
       assert.match(
         String(notifications(await reload(pi)).at(-1)?.message),
@@ -673,6 +784,19 @@ test(
       );
       await write(pi, "size-rejected.txt");
       assert.equal(existsSync(marker), false);
+    }),
+);
+
+test(
+  "Project hook configuration rejects a configuration whose source exceeds the byte limit",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-source-size-rejected", async (fixture) => {
+      const { config, reload, write } = fixture;
+      const { marker, valid, pi } = await launchWithAcceptedHook(fixture);
+      const json = JSON.stringify(valid);
       writeFileSync(config, `${json}${" ".repeat(65_536)}`);
       assert.match(
         String(notifications(await reload(pi)).at(-1)?.message),
@@ -680,7 +804,20 @@ test(
       );
       await write(pi, "source-size-rejected.txt");
       assert.equal(existsSync(marker), false);
-      const settled = await vector(
+    }),
+);
+
+test(
+  "Project hook configuration ignores a matcher on agent_settled hooks",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-settled-matcher", async (fixture) => {
+      const { marker, accepted, pi } = await launchWithAcceptedHook(fixture);
+      const settled = await invalidConfigVector(
+        fixture,
+        pi,
         {
           hooks: { agent_settled: [{ matcher: "^bash$", command: accepted }] },
         },
@@ -694,10 +831,24 @@ test(
         },
       ]);
       assert.equal(existsSync(marker), false);
-      const rejected = command(
+    }),
+);
+
+test(
+  "Project hook configuration enforces the timeoutMs upper bound",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-timeout-bound", async (fixture) => {
+      const { project } = fixture;
+      const { marker, accepted, pi } = await launchWithAcceptedHook(fixture);
+      const rejected = fixture.command(
         "require('node:fs').writeFileSync('rejected','ran')",
       );
-      await vector(
+      await invalidConfigVector(
+        fixture,
+        pi,
         {
           hooks: {
             tool_call: [
@@ -710,7 +861,18 @@ test(
       );
       assert.equal(readFileSync(marker, "utf8"), "ran");
       assert.equal(existsSync(path.join(project, "rejected")), false);
-      unlinkSync(marker);
+    }),
+);
+
+test(
+  "Project hook failure blocks tool execution without leaking hook output",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-blocked", async (fixture) => {
+      const { project, config, reload, write } = fixture;
+      const { pi } = await launchWithAcceptedHook(fixture);
       const secret = "KILLEROS_INLINE_SECRET_9374";
       const failing = `"${nodeExecutable()}" -e "const token='${secret}';process.stderr.write('\\u001b]2;owned\\u0007\\u001b[31mblocked\\u001b[0m\\u0000');process.exit(token?7:0)"`;
       writeFileSync(
@@ -742,7 +904,42 @@ test(
       );
       assert.equal(JSON.stringify(blocked).includes(secret), false);
       assert.equal(JSON.stringify(blocked).includes(failing), false);
+    }),
+);
+
+test(
+  "Project hook failure blocks tool execution in the terminal",
+  {
+    timeout: 120_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-terminal-blocked", async (fixture) => {
+      const { config } = fixture;
+      const secret = "KILLEROS_INLINE_SECRET_9374";
+      const failing = `"${nodeExecutable()}" -e "const token='${secret}';process.stderr.write('\\u001b]2;owned\\u0007\\u001b[31mblocked\\u001b[0m\\u0000');process.exit(token?7:0)"`;
+      writeFileSync(
+        config,
+        JSON.stringify({
+          hooks: {
+            tool_call: [
+              { matcher: "^write$", command: failing, timeoutMs: 5_000 },
+            ],
+          },
+        }),
+      );
       await fixture.terminalBlock("terminal-blocked.txt", secret);
+    }),
+);
+
+test(
+  "Project hook configuration ignores hooks from an untrusted project",
+  {
+    timeout: 60_000,
+  },
+  async (t) =>
+    withHooks(t, "HK-01-untrusted", async (fixture) => {
+      const { project, config, write } = fixture;
+      const { marker, accepted } = acceptedHook(fixture);
       writeFileSync(
         config,
         JSON.stringify({
@@ -754,7 +951,7 @@ test(
           },
         }),
       );
-      const untrusted = await launch(false);
+      const untrusted = await fixture.launch(false);
       assert.match(
         String(notifications(await recordsSince(untrusted, 0)).at(-1)?.message),
         /Ignored untrusted project hooks/u,
@@ -769,15 +966,15 @@ test(
 );
 
 test(
-  "Hook payloads and output remain valid JSON, bounded, and UTF-8 safe",
+  "Hook payloads are truncated to the bounded UTF-8 size",
   {
-    timeout: 120_000,
+    timeout: 60_000,
   },
   async (t) =>
     withHooks(
       t,
-      "HK-02",
-      async ({ project, config, command, launch, reload, write }) => {
+      "HK-02-payload",
+      async ({ project, config, command, launch, write }) => {
         const payloadCommand =
           command(`const assert=require('node:assert/strict');const fs=require('node:fs');
 const value=process.env.KILLEROS_PAYLOAD;const payload=JSON.parse(value);
@@ -809,31 +1006,63 @@ fs.writeFileSync('payload.json',JSON.stringify({value,payload}));`);
           typeof captured.value === "string" &&
             Buffer.byteLength(captured.value) <= 8_000,
         );
-        const serializationCommand =
-          command(`const assert=require('node:assert/strict');const fs=require('node:fs');
+      },
+    ),
+);
+
+for (const name of ["circular-input.txt", "bigint-input.txt"]) {
+  test(
+    `Hook payload serialization failures are reported for ${name}`,
+    {
+      timeout: 60_000,
+    },
+    async (t) =>
+      withHooks(
+        t,
+        `HK-02-serialization-${name}`,
+        async ({ project, config, command, launch, reload, write }) => {
+          const serializationCommand =
+            command(`const assert=require('node:assert/strict');const fs=require('node:fs');
 const payload=JSON.parse(process.env.KILLEROS_PAYLOAD);assert.deepEqual(payload,{serializationError:true});
 fs.appendFileSync('serialization-results.txt',JSON.stringify(payload)+'\\n');`);
-        writeFileSync(
-          config,
-          JSON.stringify({
-            hooks: {
-              tool_call: [
-                { matcher: "^write$", command: serializationCommand },
-              ],
-            },
-          }),
-        );
-        assert.deepEqual(notifications(await reload(pi)), []);
-        for (const name of ["circular-input.txt", "bigint-input.txt"]) {
+          writeFileSync(
+            config,
+            JSON.stringify({
+              hooks: {
+                tool_call: [
+                  { matcher: "^write$", command: serializationCommand },
+                ],
+              },
+            }),
+          );
+          const pi = await launch(true);
+          assert.deepEqual(notifications(await reload(pi)), []);
           assert.deepEqual(notifications(await write(pi, name)), []);
           assert.equal(readFileSync(path.join(project, name), "utf8"), "test");
-        }
-        assert.equal(
-          readFileSync(path.join(project, "serialization-results.txt"), "utf8"),
-          '{"serializationError":true}\n{"serializationError":true}\n',
-        );
-        for (const stream of ["stdout", "stderr"] as const) {
-          for (const incomplete of [false, true]) {
+          assert.equal(
+            readFileSync(
+              path.join(project, "serialization-results.txt"),
+              "utf8",
+            ),
+            '{"serializationError":true}\n',
+          );
+        },
+      ),
+  );
+}
+
+for (const stream of ["stdout", "stderr"] as const) {
+  for (const incomplete of [false, true]) {
+    test(
+      `Hook output on ${stream} handles incomplete UTF-8 (${incomplete})`,
+      {
+        timeout: 60_000,
+      },
+      async (t) =>
+        withHooks(
+          t,
+          `HK-02-${stream}-${incomplete}`,
+          async ({ project, config, command, launch, reload, write }) => {
             const output =
               command(`const stream=process.${stream};stream.write(Buffer.from([0xf0,0x90]),()=>{
 ${incomplete ? "process.exitCode=1;" : "setTimeout(()=>stream.write(Buffer.from([0x90,0x80]),()=>{process.exitCode=1;}),30);"}
@@ -841,9 +1070,12 @@ ${incomplete ? "process.exitCode=1;" : "setTimeout(()=>stream.write(Buffer.from(
             writeFileSync(
               config,
               JSON.stringify({
-                hooks: { tool_call: [{ matcher: "^write$", command: output }] },
+                hooks: {
+                  tool_call: [{ matcher: "^write$", command: output }],
+                },
               }),
             );
+            const pi = await launch(true);
             assert.deepEqual(notifications(await reload(pi)), []);
             const name = `${stream}-${incomplete}.txt`;
             const notices = notifications(await write(pi, name));
@@ -854,23 +1086,39 @@ ${incomplete ? "process.exitCode=1;" : "setTimeout(()=>stream.write(Buffer.from(
               },
             ]);
             assert.equal(existsSync(path.join(project, name)), false);
-          }
+          },
+        ),
+    );
+  }
+  test(
+    `Hook output on ${stream} is bounded at 16384 bytes`,
+    {
+      timeout: 60_000,
+    },
+    async (t) =>
+      withHooks(
+        t,
+        `HK-02-${stream}-bounded`,
+        async ({ project, config, command, launch, reload, write }) => {
           const bounded = command(
             `process.${stream}.write('a'.repeat(16384)+'OUTPUT_PAST_LIMIT');process.exitCode=1;`,
           );
           writeFileSync(
             config,
             JSON.stringify({
-              hooks: { tool_call: [{ matcher: "^write$", command: bounded }] },
+              hooks: {
+                tool_call: [{ matcher: "^write$", command: bounded }],
+              },
             }),
           );
+          const pi = await launch(true);
           assert.deepEqual(notifications(await reload(pi)), []);
           const name = `${stream}-bounded.txt`;
           assert.deepEqual(notifications(await write(pi, name)), [
             { message: `Hook failed\n${"a".repeat(16_384)}`, level: "error" },
           ]);
           assert.equal(existsSync(path.join(project, name)), false);
-        }
-      },
-    ),
-);
+        },
+      ),
+  );
+}

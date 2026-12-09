@@ -44,7 +44,8 @@ type ProviderReply =
   | { kind: "error"; status: number; message: string; errorType?: string };
 type Barrier = { released: Promise<void>; release(): void };
 type ProviderPlan =
-  ProviderReply | { kind: "held"; barrier: Barrier; fallback: ProviderReply };
+  | ProviderReply
+  | { kind: "held"; barrier: Barrier; fallback: ProviderReply };
 type RpcOutcome =
   | { kind: "response"; record: PiRpcRecord }
   | { kind: "failure"; error: unknown };

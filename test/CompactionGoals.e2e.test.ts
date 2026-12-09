@@ -1831,154 +1831,293 @@ test(
   },
 );
 
-test(
-  "Terminal goals preserve ownership across later ordinary compaction",
-  { timeout: 90_000 },
-  async (t) => {
-    const histories: HistoryResult[] = [];
-
-    for (const status of ["complete", "blocked"] as const) {
-      for (const mode of ["tui", "rpc"] as const) {
+for (const status of ["complete", "blocked"] as const) {
+  for (const mode of ["tui", "rpc"] as const) {
+    test(
+      `Terminal goals preserve ownership across later ordinary compaction (${status}/${mode})`,
+      { timeout: 90_000 },
+      async (t) => {
         const label = `${status}-${mode}-${mode === "tui" ? "unheld-native-order" : "held-after-settlement"}`;
-        histories.push(
-          await runHistory(
-            "compaction-goal-terminal-limit",
-            {
-              mode,
-              label,
-              percentRemaining: 15,
-              compactActions: ["custom", "custom", "custom"],
-              ...(mode === "tui" ? {} : { heldCompactions: [1] }),
-            },
-            t,
-            async (fixture) => {
-              const turns = status === "blocked" ? 3 : 1;
-              const stopErrors =
-                fixture.kind === "rpc" ? observeRpcErrors(fixture) : undefined;
-              for (let turn = 1; turn <= turns; turn += 1) {
-                fixture.provider.enqueue({
-                  kind: "goal",
-                  decision: goalDecision(status, turn),
-                  usageTokens: turn === turns ? 80_000 : 10_000,
-                });
-                fixture.provider.enqueue({
-                  kind: "text",
-                  content: `Terminal decision ${turn} was saved.`,
-                  usageTokens: turn === turns ? 90_000 : 10_000,
-                });
-              }
+        const result = await runHistory(
+          "compaction-goal-terminal-limit",
+          {
+            mode,
+            label,
+            percentRemaining: 15,
+            compactActions: ["custom", "custom", "custom"],
+            ...(mode === "tui" ? {} : { heldCompactions: [1] }),
+          },
+          t,
+          async (fixture) => {
+            const turns = status === "blocked" ? 3 : 1;
+            const stopErrors =
+              fixture.kind === "rpc" ? observeRpcErrors(fixture) : undefined;
+            for (let turn = 1; turn <= turns; turn += 1) {
+              fixture.provider.enqueue({
+                kind: "goal",
+                decision: goalDecision(status, turn),
+                usageTokens: turn === turns ? 80_000 : 10_000,
+              });
+              fixture.provider.enqueue({
+                kind: "text",
+                content: `Terminal decision ${turn} was saved.`,
+                usageTokens: turn === turns ? 90_000 : 10_000,
+              });
+            }
+            fixture.provider.enqueue({
+              kind: "text",
+              content:
+                "A low-usage ordinary request rearms the compaction threshold.",
+              usageTokens: 0,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "An unrelated task starts ordinary compaction.",
+              usageTokens: 90_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The ordinary continuation finished.",
+              usageTokens: 0,
+            });
+            const forbiddenWrite = path.join(
+              fixture.directory,
+              "unauthorized-continuation.txt",
+            );
+            if (status === "blocked") {
+              fixture.provider.enqueue({
+                kind: "goal",
+                decision: goalDecision("complete", 4),
+                usageTokens: 10_000,
+              });
               fixture.provider.enqueue({
                 kind: "text",
                 content:
-                  "A low-usage ordinary request rearms the compaction threshold.",
-                usageTokens: 0,
-              });
-              fixture.provider.enqueue({
-                kind: "text",
-                content: "An unrelated task starts ordinary compaction.",
+                  "The later ordinary request completed the blocked goal.",
                 usageTokens: 90_000,
               });
-              fixture.provider.enqueue({
-                kind: "text",
-                content: "The ordinary continuation finished.",
-                usageTokens: 0,
-              });
-              const forbiddenWrite = path.join(
-                fixture.directory,
-                "unauthorized-continuation.txt",
-              );
-              if (status === "blocked") {
-                fixture.provider.enqueue({
-                  kind: "goal",
-                  decision: goalDecision("complete", 4),
-                  usageTokens: 10_000,
-                });
-                fixture.provider.enqueue({
-                  kind: "text",
-                  content:
-                    "The later ordinary request completed the blocked goal.",
-                  usageTokens: 90_000,
-                });
-              }
-              fixture.provider.enqueue({
-                kind: "write",
-                filePath: forbiddenWrite,
-                content: "Unauthorized terminal-goal restart",
-              });
+            }
+            fixture.provider.enqueue({
+              kind: "write",
+              filePath: forbiddenWrite,
+              content: "Unauthorized terminal-goal restart",
+            });
 
-              const before = probeEvents(fixture).at(-1)?.sequence ?? 0;
-              await prompt(fixture, `/goal Stop after the ${status} decision.`);
-              let terminalSettlementSequence = 0;
-              for (let turn = 1; turn <= turns; turn += 1) {
-                const decision = await waitForProvider(
-                  fixture,
-                  (turn - 1) * 2 + 1,
-                );
-                assertGoalToolDeclared(decision, true);
-                await waitForProvider(fixture, turn * 2);
-                const settlements = await settle(
-                  fixture,
-                  before,
-                  turn,
-                  `${status} goal turn ${turn} settlement`,
-                  turn < turns ? "continuing" : "idle",
-                );
-                terminalSettlementSequence = last(
-                  settlements,
-                  `${status} goal turn ${turn} settlement`,
-                ).sequence;
-              }
-              const compactStarted = await waitForProbe(
+            const before = probeEvents(fixture).at(-1)?.sequence ?? 0;
+            await prompt(fixture, `/goal Stop after the ${status} decision.`);
+            let terminalSettlementSequence = 0;
+            for (let turn = 1; turn <= turns; turn += 1) {
+              const decision = await waitForProvider(
+                fixture,
+                (turn - 1) * 2 + 1,
+              );
+              assertGoalToolDeclared(decision, true);
+              await waitForProvider(fixture, turn * 2);
+              const settlements = await settle(
+                fixture,
+                before,
+                turn,
+                `${status} goal turn ${turn} settlement`,
+                turn < turns ? "continuing" : "idle",
+              );
+              terminalSettlementSequence = last(
+                settlements,
+                `${status} goal turn ${turn} settlement`,
+              ).sequence;
+            }
+            const compactStarted = await waitForProbe(
+              fixture.probeFile,
+              (event) =>
+                event.type === "session_before_compact" && event.index === 1,
+              `${status} terminal compaction`,
+              fixture.signal,
+              before,
+            );
+            if (mode === "rpc") {
+              const rpc = fixture;
+              assert.equal(rpc.kind, "rpc");
+              await releaseSummary(rpc, 1);
+            }
+            const terminalCompaction = await waitForCompaction(
+              fixture,
+              1,
+              `${status} terminal compaction complete`,
+            );
+            if (mode === "rpc") {
+              assert.ok(
+                terminalSettlementSequence < terminalCompaction.sequence,
+                "the held RPC summary completes after the terminal goal settles",
+              );
+            } else {
+              assert.ok(
+                compactStarted.sequence < terminalCompaction.sequence,
+                "the unheld TUI summary must finish its observed native preparation",
+              );
+              t.diagnostic(
+                JSON.stringify({
+                  label,
+                  terminalSettlementSequence,
+                  compactionSequence: terminalCompaction.sequence,
+                  ordering:
+                    terminalCompaction.sequence < terminalSettlementSequence
+                      ? "before-settlement"
+                      : "after-settlement",
+                  beforeSettlementReplacementGate:
+                    "pending public-order reachability review",
+                }),
+              );
+            }
+            let terminal = last(goalStates(fixture), `${status} terminal goal`);
+            assert.equal(terminal.status, status);
+            assert.equal(
+              terminal.turns,
+              turns,
+              "compaction does not add terminal goal turns",
+            );
+            assert.equal(
+              countMessages(fixture, "killeros-goal-continuation"),
+              turns,
+            );
+            assert.equal(countMessages(fixture, "killeros-auto-compaction"), 0);
+            assert.equal(
+              existsSync(forbiddenWrite),
+              false,
+              "an unrequested terminal restart must not reach the write tool",
+            );
+            if (stopErrors)
+              assert.deepEqual(
+                stopErrors(),
+                [],
+                "successful terminal compaction emits no error notice",
+              );
+            else {
+              assert.equal(fixture.kind, "tui");
+              assert.doesNotMatch(
+                fixture.terminal.screen(),
+                /Automatic compaction failed:|Goal paused:.*compaction/u,
+              );
+            }
+
+            const resetCursor = probeEvents(fixture).at(-1)?.sequence ?? 0;
+            await prompt(
+              fixture,
+              "Check the compacted context at low usage before the unrelated task.",
+            );
+            await waitForProvider(fixture, turns * 2 + 1);
+            await settle(
+              fixture,
+              resetCursor,
+              1,
+              "low-usage threshold rearm settlement",
+            );
+            assert.equal(
+              countProbe(fixture, "session_before_compact"),
+              1,
+              "low usage rearms without compacting",
+            );
+            const later = await prompt(
+              fixture,
+              "Work on an unrelated task after the terminal goal.",
+            );
+            await waitForProvider(fixture, turns * 2 + 2);
+            const ordinaryCompact = await waitForProbe(
+              fixture.probeFile,
+              (event) =>
+                event.type === "session_before_compact" && event.index === 2,
+              "later ordinary compaction",
+              fixture.signal,
+              compactStarted.sequence,
+            );
+            if (mode === "rpc") await releaseSummary(fixture, 2);
+            await waitForCompaction(
+              fixture,
+              2,
+              "later ordinary compaction completion",
+            );
+            await waitForProvider(fixture, turns * 2 + 3);
+            await settle(
+              fixture,
+              ordinaryCompact.sequence,
+              1,
+              "ordinary compaction continuation settlement",
+            );
+            terminal = last(
+              goalStates(fixture),
+              "terminal goal after unrelated request",
+            );
+            assert.equal(terminal.status, status);
+            assert.equal(terminal.turns, turns);
+            assert.equal(
+              countMessages(fixture, "killeros-goal-continuation"),
+              turns,
+            );
+            assert.equal(
+              countMessages(fixture, "killeros-auto-compaction"),
+              1,
+              "only unrelated work receives ordinary compaction recovery",
+            );
+            assert.equal(fixture.provider.requests.length, turns * 2 + 3);
+            assert.equal(
+              fixture.provider.remainingPlans,
+              status === "blocked" ? 3 : 1,
+              "completion controls and the armed write response remain unused until the explicit later request",
+            );
+            assert.equal(existsSync(forbiddenWrite), false);
+            if (status === "blocked") {
+              const beforeCompletion =
+                probeEvents(fixture).at(-1)?.sequence ?? 0;
+              await prompt(
+                fixture,
+                "The prerequisite is resolved. Complete the original blocked objective.",
+              );
+              const completionRequest = await waitForProvider(
+                fixture,
+                turns * 2 + 4,
+              );
+              assertGoalToolDeclared(completionRequest, true);
+              assert.match(
+                JSON.stringify(completionRequest.body.messages),
+                /Blocked KillerOS goal/u,
+              );
+              await waitForProvider(fixture, turns * 2 + 5);
+              await waitForProbe(
                 fixture.probeFile,
                 (event) =>
-                  event.type === "session_before_compact" && event.index === 1,
-                `${status} terminal compaction`,
+                  event.type === "session_before_compact" && event.index === 3,
+                "later blocked completion compaction",
                 fixture.signal,
-                before,
+                beforeCompletion,
               );
-              if (mode === "rpc") {
-                const rpc = fixture;
-                assert.equal(rpc.kind, "rpc");
-                await releaseSummary(rpc, 1);
-              }
-              const terminalCompaction = await waitForCompaction(
+              await waitForCompaction(
                 fixture,
+                3,
+                "blocked completion compaction",
+              );
+              await settle(
+                fixture,
+                beforeCompletion,
                 1,
-                `${status} terminal compaction complete`,
+                "blocked completion settlement",
               );
-              if (mode === "rpc") {
-                assert.ok(
-                  terminalSettlementSequence < terminalCompaction.sequence,
-                  "the held RPC summary completes after the terminal goal settles",
-                );
-              } else {
-                assert.ok(
-                  compactStarted.sequence < terminalCompaction.sequence,
-                  "the unheld TUI summary must finish its observed native preparation",
-                );
-                t.diagnostic(
-                  JSON.stringify({
-                    label,
-                    terminalSettlementSequence,
-                    compactionSequence: terminalCompaction.sequence,
-                    ordering:
-                      terminalCompaction.sequence < terminalSettlementSequence
-                        ? "before-settlement"
-                        : "after-settlement",
-                    beforeSettlementReplacementGate:
-                      "pending public-order reachability review",
-                  }),
-                );
-              }
-              let terminal = last(
+              const completed = last(
                 goalStates(fixture),
-                `${status} terminal goal`,
+                "blocked goal after later ordinary completion",
               );
-              assert.equal(terminal.status, status);
+              assert.equal(completed.status, "complete");
               assert.equal(
-                terminal.turns,
+                completed.turns,
                 turns,
-                "compaction does not add terminal goal turns",
+                "blocked completion grants no additional goal turn",
+              );
+              assert.deepEqual(
+                completed.verification,
+                terminal.verification,
+                "Blocked completion retains the original proof contract",
+              );
+              assert.equal(
+                completed.activeMilliseconds,
+                terminal.activeMilliseconds,
+                "Blocked completion grants no goal runtime",
               );
               assert.equal(
                 countMessages(fixture, "killeros-goal-continuation"),
@@ -1986,196 +2125,44 @@ test(
               );
               assert.equal(
                 countMessages(fixture, "killeros-auto-compaction"),
-                0,
+                1,
+                "blocked completion does not inherit the unrelated request's continuation",
               );
+              assert.equal(fixture.provider.requests.length, turns * 2 + 5);
+              assert.equal(fixture.provider.remainingPlans, 1);
               assert.equal(
                 existsSync(forbiddenWrite),
                 false,
-                "an unrequested terminal restart must not reach the write tool",
+                "blocked completion cannot restart the terminal goal",
               );
-              if (stopErrors)
-                assert.deepEqual(
-                  stopErrors(),
-                  [],
-                  "successful terminal compaction emits no error notice",
-                );
-              else {
-                assert.equal(fixture.kind, "tui");
-                assert.doesNotMatch(
-                  fixture.terminal.screen(),
-                  /Automatic compaction failed:|Goal paused:.*compaction/u,
-                );
-              }
-
-              const resetCursor = probeEvents(fixture).at(-1)?.sequence ?? 0;
-              await prompt(
-                fixture,
-                "Check the compacted context at low usage before the unrelated task.",
+            }
+            if (fixture.kind === "rpc") {
+              assertIdle(
+                await getState(fixture),
+                "terminal and ordinary compaction workflow",
               );
-              await waitForProvider(fixture, turns * 2 + 1);
-              await settle(
-                fixture,
-                resetCursor,
-                1,
-                "low-usage threshold rearm settlement",
+              acknowledgeRpc(fixture);
+            }
+            if (fixture.kind === "tui") {
+              assert.ok(compactStarted.sequence > before);
+              assert.ok(
+                fixture.terminal.screen().includes("❯"),
+                "native TUI returns to its prompt after compaction",
               );
-              assert.equal(
-                countProbe(fixture, "session_before_compact"),
-                1,
-                "low usage rearms without compacting",
-              );
-              const later = await prompt(
-                fixture,
-                "Work on an unrelated task after the terminal goal.",
-              );
-              await waitForProvider(fixture, turns * 2 + 2);
-              const ordinaryCompact = await waitForProbe(
-                fixture.probeFile,
-                (event) =>
-                  event.type === "session_before_compact" && event.index === 2,
-                "later ordinary compaction",
-                fixture.signal,
-                compactStarted.sequence,
-              );
-              if (mode === "rpc") await releaseSummary(fixture, 2);
-              await waitForCompaction(
-                fixture,
-                2,
-                "later ordinary compaction completion",
-              );
-              await waitForProvider(fixture, turns * 2 + 3);
-              await settle(
-                fixture,
-                ordinaryCompact.sequence,
-                1,
-                "ordinary compaction continuation settlement",
-              );
-              terminal = last(
-                goalStates(fixture),
-                "terminal goal after unrelated request",
-              );
-              assert.equal(terminal.status, status);
-              assert.equal(terminal.turns, turns);
-              assert.equal(
-                countMessages(fixture, "killeros-goal-continuation"),
-                turns,
-              );
-              assert.equal(
-                countMessages(fixture, "killeros-auto-compaction"),
-                1,
-                "only unrelated work receives ordinary compaction recovery",
-              );
-              assert.equal(fixture.provider.requests.length, turns * 2 + 3);
-              assert.equal(
-                fixture.provider.remainingPlans,
-                status === "blocked" ? 3 : 1,
-                "completion controls and the armed write response remain unused until the explicit later request",
-              );
-              assert.equal(existsSync(forbiddenWrite), false);
-              if (status === "blocked") {
-                const beforeCompletion =
-                  probeEvents(fixture).at(-1)?.sequence ?? 0;
-                await prompt(
-                  fixture,
-                  "The prerequisite is resolved. Complete the original blocked objective.",
-                );
-                const completionRequest = await waitForProvider(
-                  fixture,
-                  turns * 2 + 4,
-                );
-                assertGoalToolDeclared(completionRequest, true);
-                assert.match(
-                  JSON.stringify(completionRequest.body.messages),
-                  /Blocked KillerOS goal/u,
-                );
-                await waitForProvider(fixture, turns * 2 + 5);
-                await waitForProbe(
-                  fixture.probeFile,
-                  (event) =>
-                    event.type === "session_before_compact" &&
-                    event.index === 3,
-                  "later blocked completion compaction",
-                  fixture.signal,
-                  beforeCompletion,
-                );
-                await waitForCompaction(
-                  fixture,
-                  3,
-                  "blocked completion compaction",
-                );
-                await settle(
-                  fixture,
-                  beforeCompletion,
-                  1,
-                  "blocked completion settlement",
-                );
-                const completed = last(
-                  goalStates(fixture),
-                  "blocked goal after later ordinary completion",
-                );
-                assert.equal(completed.status, "complete");
-                assert.equal(
-                  completed.turns,
-                  turns,
-                  "blocked completion grants no additional goal turn",
-                );
-                assert.deepEqual(
-                  completed.verification,
-                  terminal.verification,
-                  "Blocked completion retains the original proof contract",
-                );
-                assert.equal(
-                  completed.activeMilliseconds,
-                  terminal.activeMilliseconds,
-                  "Blocked completion grants no goal runtime",
-                );
-                assert.equal(
-                  countMessages(fixture, "killeros-goal-continuation"),
-                  turns,
-                );
-                assert.equal(
-                  countMessages(fixture, "killeros-auto-compaction"),
-                  1,
-                  "blocked completion does not inherit the unrelated request's continuation",
-                );
-                assert.equal(fixture.provider.requests.length, turns * 2 + 5);
-                assert.equal(fixture.provider.remainingPlans, 1);
-                assert.equal(
-                  existsSync(forbiddenWrite),
-                  false,
-                  "blocked completion cannot restart the terminal goal",
-                );
-              }
-              if (fixture.kind === "rpc") {
-                assertIdle(
-                  await getState(fixture),
-                  "terminal and ordinary compaction workflow",
-                );
-                acknowledgeRpc(fixture);
-              }
-              if (fixture.kind === "tui") {
-                assert.ok(compactStarted.sequence > before);
-                assert.ok(
-                  fixture.terminal.screen().includes("❯"),
-                  "native TUI returns to its prompt after compaction",
-                );
-              }
-              assert.ok(later >= 0);
-            },
-          ),
+            }
+            assert.ok(later >= 0);
+          },
         );
-      }
-    }
-
-    assert.equal(histories.length, 4);
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "compaction-goal-terminal-limit",
-        histories,
-      }),
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "compaction-goal-terminal-limit",
+            histories: [result],
+          }),
+        );
+      },
     );
-  },
-);
+  }
+}
 
 test(
   "Decisionless goals remain paused after successful or too-small compaction",
@@ -2696,16 +2683,240 @@ test(
   "Accepted blocked completion owns a pending compaction and prevents restart",
   { timeout: 900_000 },
   async (t) => {
-    const histories: HistoryResult[] = [];
-    histories.push(
-      await runHistory(
+    const result = await runHistory(
+      "compaction-blocked-completion",
+      {
+        mode: "rpc",
+        label: "blocked-completion-completed-and-later-ordinary",
+        percentRemaining: 15,
+        compactActions: ["custom", "custom"],
+        heldCompactions: [1, 2],
+      },
+      t,
+      async (fixture) => {
+        assert.equal(fixture.kind, "rpc");
+        const queueBlockedGoal = (): void => {
+          for (let turn = 1; turn <= 3; turn += 1) {
+            fixture.provider.enqueue({
+              kind: "goal",
+              decision: goalDecision("blocked", turn),
+              usageTokens: 10_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: `Blocker audit ${turn} finished.`,
+              usageTokens: 10_000,
+            });
+          }
+        };
+        queueBlockedGoal();
+        const unauthorizedFile = path.join(
+          fixture.directory,
+          "unauthorized-blocked-restart.txt",
+        );
+
+        await prompt(
+          fixture,
+          "/goal Audit the original objective and stop after three matching blockers.",
+        );
+        for (let index = 1; index <= 6; index += 1)
+          await waitForProvider(fixture, index);
+        await settle(fixture, 0, 3, "three accepted blocker audits");
+        const blocked = last(goalStates(fixture), "three-turn blocked goal");
+        assert.equal(blocked.status, "blocked");
+        assert.equal(blocked.turns, 3);
+        assert.deepEqual(blocked.blockerAudit, {
+          key: "missing-prerequisite",
+          streak: 3,
+          lastTurn: 3,
+          evidence: "Audited acceptance vector 3.",
+        });
+        assert.equal(countMessages(fixture, "killeros-goal-continuation"), 3);
+        assert.equal(countMessages(fixture, "killeros-auto-compaction"), 0);
+        acknowledgeRpc(fixture);
+
+        const completionErrors = observeRpcErrors(fixture);
+        fixture.provider.enqueue({
+          kind: "goal",
+          decision: goalDecision("complete", 4),
+          usageTokens: 10_000,
+        });
+        fixture.provider.enqueue({
+          kind: "text",
+          content: "The ordinary request accepted blocked completion.",
+          usageTokens: 90_000,
+        });
+        const beforeCompletion = probeEvents(fixture).at(-1)?.sequence ?? 0;
+        await prompt(
+          fixture,
+          "Audit and complete the unchanged original blocked objective.",
+        );
+        const completion = await waitForProvider(fixture, 7);
+        assertGoalToolDeclared(completion, true);
+        assert.match(
+          JSON.stringify(completion.body.messages),
+          /Blocked KillerOS goal/u,
+        );
+        await waitForProvider(fixture, 8);
+        await waitForProbe(
+          fixture.probeFile,
+          (event) =>
+            event.type === "session_before_compact" && event.index === 1,
+          "blocked completion's pending compaction",
+          fixture.signal,
+          beforeCompletion,
+        );
+        await settle(
+          fixture,
+          beforeCompletion,
+          1,
+          "blocked completion settlement before compaction",
+        );
+        const completedGoal = last(
+          goalStates(fixture),
+          "accepted blocked completion before summary",
+        );
+        assert.equal(completedGoal.status, "complete");
+        assert.equal(
+          completedGoal.turns,
+          3,
+          "blocked completion grants no goal turn",
+        );
+        assert.ok(
+          isRecord(completedGoal.lastDecision) &&
+            completedGoal.lastDecision.kind === "complete",
+          "accepted blocked completion saved its decision",
+        );
+        await releaseSummary(fixture, 1);
+        await waitForCompaction(
+          fixture,
+          1,
+          "blocked completion compaction success",
+        );
+        assert.equal(
+          last(goalStates(fixture), "completed goal after compaction").status,
+          "complete",
+        );
+        assert.equal(countMessages(fixture, "killeros-goal-continuation"), 3);
+        assert.equal(countMessages(fixture, "killeros-auto-compaction"), 0);
+        assert.equal(existsSync(unauthorizedFile), false);
+        assert.deepEqual(
+          completionErrors(),
+          [],
+          "completed blocked compaction emits no errors",
+        );
+        acknowledgeRpc(fixture);
+
+        fixture.provider.enqueue({
+          kind: "text",
+          content: "Rearm the threshold at low usage before unrelated work.",
+          usageTokens: 0,
+        });
+        const beforeRearm = probeEvents(fixture).at(-1)?.sequence ?? 0;
+        await prompt(fixture, "Check the compacted context at low usage.");
+        await waitForProvider(fixture, 9);
+        await settle(
+          fixture,
+          beforeRearm,
+          1,
+          "blocked completion threshold rearm",
+        );
+        assert.equal(countProbe(fixture, "session_before_compact"), 1);
+        acknowledgeRpc(fixture);
+
+        fixture.provider.enqueue({
+          kind: "text",
+          content:
+            "Later unrelated work is allowed to use ordinary compaction.",
+          usageTokens: 90_000,
+        });
+        fixture.provider.enqueue({
+          kind: "text",
+          content: "The ordinary continuation finished.",
+          usageTokens: 0,
+        });
+        fixture.provider.enqueue({
+          kind: "write",
+          filePath: unauthorizedFile,
+          content: "Unexpected completion restart",
+        });
+        const later = await prompt(
+          fixture,
+          "Do unrelated work without resuming or editing the completed goal.",
+        );
+        await waitForProvider(fixture, 10);
+        await waitForProbe(
+          fixture.probeFile,
+          (event) =>
+            event.type === "session_before_compact" && event.index === 2,
+          "later unrelated compaction",
+          fixture.signal,
+        );
+        await releaseSummary(fixture, 2);
+        await waitForCompaction(
+          fixture,
+          2,
+          "later unrelated compaction success",
+        );
+        await waitForProvider(fixture, 11);
+        await settle(
+          fixture,
+          beforeRearm,
+          3,
+          "later unrelated request and ordinary continuation",
+        );
+        assert.equal(
+          last(goalStates(fixture), "completed goal after later ordinary task")
+            .status,
+          "complete",
+        );
+        assert.equal(countMessages(fixture, "killeros-auto-compaction"), 1);
+        assert.equal(fixture.provider.requests.length, 11);
+        assert.equal(
+          fixture.provider.remainingPlans,
+          1,
+          "the armed restart write remains unused",
+        );
+        assert.equal(existsSync(unauthorizedFile), false);
+        assert.ok(later >= 0);
+        acknowledgeRpc(fixture);
+      },
+    );
+    assert.equal(result.providerRequests, 11);
+    assert.ok(result.naturalExit && result.scratchRemoved);
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "compaction-blocked-completion",
+        histories: [result],
+        piLaunches: result.piLaunches,
+        providerRequests: result.providerRequests,
+        assertedDomains: {
+          goal: ["blocked", "complete"],
+          completion: ["accepted", "not-accepted"],
+          compaction: ["completed", "skipped"],
+          request: ["ordinary", "later"],
+          ownership: ["goal", "ordinary"],
+        },
+      }),
+    );
+  },
+);
+
+for (const outcome of ["skipped", "ordinary", "failed"] as const) {
+  test(
+    `Accepted blocked completion owns a pending compaction (${outcome})`,
+    { timeout: 900_000 },
+    async (t) => {
+      const result = await runHistory(
         "compaction-blocked-completion",
         {
           mode: "rpc",
-          label: "blocked-completion-completed-and-later-ordinary",
+          label: `blocked-completion-${outcome}`,
           percentRemaining: 15,
-          compactActions: ["custom", "custom"],
-          heldCompactions: [1, 2],
+          ...(outcome === "skipped"
+            ? { keepRecentTokens: 100_000, seedHistory: false }
+            : {}),
+          compactActions: outcome === "failed" ? ["provider"] : ["custom"],
         },
         t,
         async (fixture) => {
@@ -2750,388 +2961,161 @@ test(
           assert.equal(countMessages(fixture, "killeros-auto-compaction"), 0);
           acknowledgeRpc(fixture);
 
-          const completionErrors = observeRpcErrors(fixture);
-          fixture.provider.enqueue({
-            kind: "goal",
-            decision: goalDecision("complete", 4),
-            usageTokens: 10_000,
-          });
-          fixture.provider.enqueue({
-            kind: "text",
-            content: "The ordinary request accepted blocked completion.",
-            usageTokens: 90_000,
-          });
-          const beforeCompletion = probeEvents(fixture).at(-1)?.sequence ?? 0;
-          await prompt(
-            fixture,
-            "Audit and complete the unchanged original blocked objective.",
-          );
-          const completion = await waitForProvider(fixture, 7);
-          assertGoalToolDeclared(completion, true);
-          assert.match(
-            JSON.stringify(completion.body.messages),
-            /Blocked KillerOS goal/u,
-          );
-          await waitForProvider(fixture, 8);
-          await waitForProbe(
-            fixture.probeFile,
-            (event) =>
-              event.type === "session_before_compact" && event.index === 1,
-            "blocked completion's pending compaction",
-            fixture.signal,
-            beforeCompletion,
-          );
-          await settle(
-            fixture,
-            beforeCompletion,
-            1,
-            "blocked completion settlement before compaction",
-          );
-          const completedGoal = last(
-            goalStates(fixture),
-            "accepted blocked completion before summary",
-          );
-          assert.equal(completedGoal.status, "complete");
-          assert.equal(
-            completedGoal.turns,
-            3,
-            "blocked completion grants no goal turn",
-          );
-          assert.ok(
-            isRecord(completedGoal.lastDecision) &&
-              completedGoal.lastDecision.kind === "complete",
-            "accepted blocked completion saved its decision",
-          );
-          await releaseSummary(fixture, 1);
-          await waitForCompaction(
-            fixture,
-            1,
-            "blocked completion compaction success",
-          );
-          assert.equal(
-            last(goalStates(fixture), "completed goal after compaction").status,
-            "complete",
-          );
-          assert.equal(countMessages(fixture, "killeros-goal-continuation"), 3);
-          assert.equal(countMessages(fixture, "killeros-auto-compaction"), 0);
-          assert.equal(existsSync(unauthorizedFile), false);
-          assert.deepEqual(
-            completionErrors(),
-            [],
-            "completed blocked compaction emits no errors",
-          );
-          acknowledgeRpc(fixture);
-
-          fixture.provider.enqueue({
-            kind: "text",
-            content: "Rearm the threshold at low usage before unrelated work.",
-            usageTokens: 0,
-          });
-          const beforeRearm = probeEvents(fixture).at(-1)?.sequence ?? 0;
-          await prompt(fixture, "Check the compacted context at low usage.");
-          await waitForProvider(fixture, 9);
-          await settle(
-            fixture,
-            beforeRearm,
-            1,
-            "blocked completion threshold rearm",
-          );
-          assert.equal(countProbe(fixture, "session_before_compact"), 1);
-          acknowledgeRpc(fixture);
-
-          fixture.provider.enqueue({
-            kind: "text",
-            content:
-              "Later unrelated work is allowed to use ordinary compaction.",
-            usageTokens: 90_000,
-          });
-          fixture.provider.enqueue({
-            kind: "text",
-            content: "The ordinary continuation finished.",
-            usageTokens: 0,
-          });
+          const errorsAfterBlock = observeRpcErrors(fixture);
+          const before = probeEvents(fixture).at(-1)?.sequence ?? 0;
+          if (outcome !== "ordinary") {
+            fixture.provider.enqueue({
+              kind: "goal",
+              decision: goalDecision("complete", 4),
+              usageTokens: 10_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content:
+                "The accepted completion reaches a native too-small skip.",
+              usageTokens: 90_000,
+            });
+            if (outcome === "failed")
+              fixture.provider.enqueue({
+                kind: "error",
+                status: 503,
+                message: "provider unavailable",
+              });
+          } else {
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "Leave the blocked objective unchanged.",
+              usageTokens: 90_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content:
+                "Ordinary recovery continues without reviving the blocked goal.",
+              usageTokens: 0,
+            });
+          }
           fixture.provider.enqueue({
             kind: "write",
             filePath: unauthorizedFile,
-            content: "Unexpected completion restart",
+            content: "Unexpected blocked-goal restart",
           });
-          const later = await prompt(
+          await prompt(
             fixture,
-            "Do unrelated work without resuming or editing the completed goal.",
+            outcome !== "ordinary"
+              ? "Audit and complete the unchanged original blocked objective."
+              : "Leave the saved blocked objective unchanged and finish unrelated work.",
           );
-          await waitForProvider(fixture, 10);
-          await waitForProbe(
-            fixture.probeFile,
-            (event) =>
-              event.type === "session_before_compact" && event.index === 2,
-            "later unrelated compaction",
-            fixture.signal,
+          const request = await waitForProvider(fixture, 7);
+          assertGoalToolDeclared(request, true);
+          assert.match(
+            JSON.stringify(request.body.messages),
+            /Blocked KillerOS goal/u,
           );
-          await releaseSummary(fixture, 2);
-          await waitForCompaction(
-            fixture,
-            2,
-            "later unrelated compaction success",
-          );
-          await waitForProvider(fixture, 11);
+          await waitForProvider(fixture, 8);
+          if (outcome === "skipped") {
+            const failure = await waitForProbe(
+              fixture.probeFile,
+              (event) => event.type === "session_compact_failed",
+              "exact native too-small skip after blocked completion",
+              fixture.signal,
+              before,
+            );
+            assert.equal(
+              stringField(failure, "errorMessage"),
+              "Compaction failed: Nothing to compact (session too small)",
+            );
+            assert.equal(countProbe(fixture, "session_before_compact"), 0);
+            assert.equal(compactionEntries(fixture).length, 0);
+          } else if (outcome === "failed") {
+            await waitForProvider(fixture, 9);
+            await waitForProbe(
+              fixture.probeFile,
+              (event) => event.type === "session_compact_failed",
+              "failed compaction after accepted completion",
+              fixture.signal,
+              before,
+            );
+            assert.equal(compactionEntries(fixture).length, 0);
+          } else {
+            await waitForCompaction(
+              fixture,
+              1,
+              "ordinary compaction without accepted blocked completion",
+            );
+            assert.equal(compactionEntries(fixture).length, 1);
+          }
           await settle(
             fixture,
-            beforeRearm,
-            3,
-            "later unrelated request and ordinary continuation",
+            before,
+            outcome === "ordinary" ? 2 : 1,
+            "blocked request final settlement",
+          );
+          const terminal = last(
+            goalStates(fixture),
+            "blocked request terminal state",
           );
           assert.equal(
-            last(
-              goalStates(fixture),
-              "completed goal after later ordinary task",
-            ).status,
-            "complete",
+            terminal.status,
+            outcome === "ordinary" ? "blocked" : "complete",
           );
-          assert.equal(countMessages(fixture, "killeros-auto-compaction"), 1);
-          assert.equal(fixture.provider.requests.length, 11);
+          if (outcome === "ordinary") {
+            assert.deepEqual(
+              terminal,
+              blocked,
+              "ordinary compaction preserves the complete saved blocked goal",
+            );
+          }
+          assert.equal(
+            terminal.turns,
+            3,
+            "blocked completion grants no goal turn",
+          );
+          assert.equal(countMessages(fixture, "killeros-goal-continuation"), 3);
+          assert.equal(
+            countMessages(fixture, "killeros-auto-compaction"),
+            outcome === "ordinary" ? 1 : 0,
+          );
+          assert.equal(
+            fixture.provider.requests.length,
+            outcome === "failed" ? 9 : 8,
+          );
           assert.equal(
             fixture.provider.remainingPlans,
             1,
             "the armed restart write remains unused",
           );
           assert.equal(existsSync(unauthorizedFile), false);
-          assert.ok(later >= 0);
+          assertIdle(
+            await getState(fixture),
+            "blocked request final idle state",
+          );
+          const errors = errorsAfterBlock();
+          assert.equal(errors.length, outcome === "failed" ? 1 : 0);
+          if (outcome === "failed")
+            assert.match(String(errors[0]?.message), /provider unavailable/u);
           acknowledgeRpc(fixture);
         },
-      ),
-    );
-
-    for (const outcome of ["skipped", "ordinary", "failed"] as const) {
-      histories.push(
-        await runHistory(
-          "compaction-blocked-completion",
-          {
-            mode: "rpc",
-            label: `blocked-completion-${outcome}`,
-            percentRemaining: 15,
-            ...(outcome === "skipped"
-              ? { keepRecentTokens: 100_000, seedHistory: false }
-              : {}),
-            compactActions: outcome === "failed" ? ["provider"] : ["custom"],
-          },
-          t,
-          async (fixture) => {
-            assert.equal(fixture.kind, "rpc");
-            const queueBlockedGoal = (): void => {
-              for (let turn = 1; turn <= 3; turn += 1) {
-                fixture.provider.enqueue({
-                  kind: "goal",
-                  decision: goalDecision("blocked", turn),
-                  usageTokens: 10_000,
-                });
-                fixture.provider.enqueue({
-                  kind: "text",
-                  content: `Blocker audit ${turn} finished.`,
-                  usageTokens: 10_000,
-                });
-              }
-            };
-            queueBlockedGoal();
-            const unauthorizedFile = path.join(
-              fixture.directory,
-              "unauthorized-blocked-restart.txt",
-            );
-
-            await prompt(
-              fixture,
-              "/goal Audit the original objective and stop after three matching blockers.",
-            );
-            for (let index = 1; index <= 6; index += 1)
-              await waitForProvider(fixture, index);
-            await settle(fixture, 0, 3, "three accepted blocker audits");
-            const blocked = last(
-              goalStates(fixture),
-              "three-turn blocked goal",
-            );
-            assert.equal(blocked.status, "blocked");
-            assert.equal(blocked.turns, 3);
-            assert.deepEqual(blocked.blockerAudit, {
-              key: "missing-prerequisite",
-              streak: 3,
-              lastTurn: 3,
-              evidence: "Audited acceptance vector 3.",
-            });
-            assert.equal(
-              countMessages(fixture, "killeros-goal-continuation"),
-              3,
-            );
-            assert.equal(countMessages(fixture, "killeros-auto-compaction"), 0);
-            acknowledgeRpc(fixture);
-
-            const errorsAfterBlock = observeRpcErrors(fixture);
-            const before = probeEvents(fixture).at(-1)?.sequence ?? 0;
-            if (outcome !== "ordinary") {
-              fixture.provider.enqueue({
-                kind: "goal",
-                decision: goalDecision("complete", 4),
-                usageTokens: 10_000,
-              });
-              fixture.provider.enqueue({
-                kind: "text",
-                content:
-                  "The accepted completion reaches a native too-small skip.",
-                usageTokens: 90_000,
-              });
-              if (outcome === "failed")
-                fixture.provider.enqueue({
-                  kind: "error",
-                  status: 503,
-                  message: "provider unavailable",
-                });
-            } else {
-              fixture.provider.enqueue({
-                kind: "text",
-                content: "Leave the blocked objective unchanged.",
-                usageTokens: 90_000,
-              });
-              fixture.provider.enqueue({
-                kind: "text",
-                content:
-                  "Ordinary recovery continues without reviving the blocked goal.",
-                usageTokens: 0,
-              });
-            }
-            fixture.provider.enqueue({
-              kind: "write",
-              filePath: unauthorizedFile,
-              content: "Unexpected blocked-goal restart",
-            });
-            await prompt(
-              fixture,
-              outcome !== "ordinary"
-                ? "Audit and complete the unchanged original blocked objective."
-                : "Leave the saved blocked objective unchanged and finish unrelated work.",
-            );
-            const request = await waitForProvider(fixture, 7);
-            assertGoalToolDeclared(request, true);
-            assert.match(
-              JSON.stringify(request.body.messages),
-              /Blocked KillerOS goal/u,
-            );
-            await waitForProvider(fixture, 8);
-            if (outcome === "skipped") {
-              const failure = await waitForProbe(
-                fixture.probeFile,
-                (event) => event.type === "session_compact_failed",
-                "exact native too-small skip after blocked completion",
-                fixture.signal,
-                before,
-              );
-              assert.equal(
-                stringField(failure, "errorMessage"),
-                "Compaction failed: Nothing to compact (session too small)",
-              );
-              assert.equal(countProbe(fixture, "session_before_compact"), 0);
-              assert.equal(compactionEntries(fixture).length, 0);
-            } else if (outcome === "failed") {
-              await waitForProvider(fixture, 9);
-              await waitForProbe(
-                fixture.probeFile,
-                (event) => event.type === "session_compact_failed",
-                "failed compaction after accepted completion",
-                fixture.signal,
-                before,
-              );
-              assert.equal(compactionEntries(fixture).length, 0);
-            } else {
-              await waitForCompaction(
-                fixture,
-                1,
-                "ordinary compaction without accepted blocked completion",
-              );
-              assert.equal(compactionEntries(fixture).length, 1);
-            }
-            await settle(
-              fixture,
-              before,
-              outcome === "ordinary" ? 2 : 1,
-              "blocked request final settlement",
-            );
-            const terminal = last(
-              goalStates(fixture),
-              "blocked request terminal state",
-            );
-            assert.equal(
-              terminal.status,
-              outcome === "ordinary" ? "blocked" : "complete",
-            );
-            if (outcome === "ordinary") {
-              assert.deepEqual(
-                terminal,
-                blocked,
-                "ordinary compaction preserves the complete saved blocked goal",
-              );
-            }
-            assert.equal(
-              terminal.turns,
-              3,
-              "blocked completion grants no goal turn",
-            );
-            assert.equal(
-              countMessages(fixture, "killeros-goal-continuation"),
-              3,
-            );
-            assert.equal(
-              countMessages(fixture, "killeros-auto-compaction"),
-              outcome === "ordinary" ? 1 : 0,
-            );
-            assert.equal(
-              fixture.provider.requests.length,
-              outcome === "failed" ? 9 : 8,
-            );
-            assert.equal(
-              fixture.provider.remainingPlans,
-              1,
-              "the armed restart write remains unused",
-            );
-            assert.equal(existsSync(unauthorizedFile), false);
-            assertIdle(
-              await getState(fixture),
-              "blocked request final idle state",
-            );
-            const errors = errorsAfterBlock();
-            assert.equal(errors.length, outcome === "failed" ? 1 : 0);
-            if (outcome === "failed")
-              assert.match(String(errors[0]?.message), /provider unavailable/u);
-            acknowledgeRpc(fixture);
-          },
-        ),
       );
-    }
-    assert.deepEqual(
-      histories.map((history) => history.providerRequests),
-      [11, 8, 8, 9],
-    );
-    assert.ok(
-      histories.every(
-        (history) => history.naturalExit && history.scratchRemoved,
-      ),
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "compaction-blocked-completion",
-        histories,
-        piLaunches: histories.length,
-        providerRequests: histories.reduce(
-          (sum, history) => sum + history.providerRequests,
-          0,
-        ),
-        assertedDomains: {
-          goal: ["blocked", "complete"],
-          completion: ["accepted", "not-accepted"],
-          compaction: ["completed", "skipped"],
-          request: ["ordinary", "later"],
-          ownership: ["goal", "ordinary"],
-        },
-      }),
-    );
-  },
-);
+      assert.equal(result.providerRequests, outcome === "failed" ? 9 : 8);
+      assert.ok(result.naturalExit && result.scratchRemoved);
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "compaction-blocked-completion",
+          histories: [result],
+          piLaunches: result.piLaunches,
+          providerRequests: result.providerRequests,
+          assertedDomains: {
+            goal: ["blocked", "complete"],
+            completion: ["accepted", "not-accepted"],
+            compaction: ["completed", "skipped"],
+            request: ["ordinary", "later"],
+            ownership: ["goal", "ordinary"],
+          },
+        }),
+      );
+    },
+  );
+}
 
 test(
   "Replacement, explicit pause, provider error, and failed compaction keep the old goal stopped",

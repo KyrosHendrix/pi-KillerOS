@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -22,20 +23,7 @@ import { nodeDirectory, nodeExecutable } from "./NodeRuntime.ts";
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 let template: ReturnType<typeof buildTemplate> | undefined;
 
-function buildTemplate(directory: string) {
-  const pack = path.join(directory, "pack");
-  const consumer = path.join(directory, "consumer");
-  const userConfig = path.join(directory, "user.npmrc");
-  const globalConfig = path.join(directory, "global.npmrc");
-  mkdirSync(pack);
-  mkdirSync(consumer);
-  writeFileSync(userConfig, "");
-  writeFileSync(globalConfig, "");
-  writeFileSync(
-    path.join(consumer, "package.json"),
-    JSON.stringify({ private: true, type: "module" }),
-  );
-
+function resolveNpmCli(): string {
   const npmCli = [
     process.env.KILLEROS_TEST_NPM_CLI,
     process.env.npm_execpath,
@@ -52,6 +40,202 @@ function buildTemplate(directory: string) {
       existsSync(candidate),
   );
   assert.ok(npmCli, "Cannot locate npm-cli.js without a shell");
+  return path.resolve(npmCli);
+}
+
+function collectKillerosFiles(directory: string, prefix = ""): string[] {
+  const files: string[] = [];
+  const entries = readdirSync(directory, { withFileTypes: true }).sort(
+    (left, right) =>
+      left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  );
+  for (const entry of entries) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      files.push(
+        ...collectKillerosFiles(path.join(directory, entry.name), relative),
+      );
+    } else if (entry.isFile()) {
+      files.push(relative);
+    }
+  }
+  return files;
+}
+
+function computeCacheKey(npmCli: string): string | undefined {
+  try {
+    const hash = createHash("sha256");
+    const separator = new Uint8Array([0]);
+    const add = (label: string, file: string) => {
+      hash.update(label);
+      hash.update(separator);
+      hash.update(readFileSync(file));
+      hash.update(separator);
+    };
+    add("package.json", path.join(repositoryRoot, "package.json"));
+    add("Killeros.ts", path.join(repositoryRoot, "Killeros.ts"));
+    for (const relative of collectKillerosFiles(
+      path.join(repositoryRoot, "killeros"),
+    ).sort()) {
+      add(
+        `killeros/${relative}`,
+        path.join(repositoryRoot, "killeros", ...relative.split("/")),
+      );
+    }
+    add(
+      "themes/killeros.json",
+      path.join(repositoryRoot, "themes/killeros.json"),
+    );
+    add("README.md", path.join(repositoryRoot, "README.md"));
+    add("CHANGELOG.md", path.join(repositoryRoot, "CHANGELOG.md"));
+    add(
+      "npm-package.json",
+      path.join(path.dirname(path.dirname(npmCli)), "package.json"),
+    );
+    const rootManifest: unknown = JSON.parse(
+      readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
+    );
+    const dependencies =
+      Predicate.isObject(rootManifest) &&
+      Predicate.isObject(rootManifest.dependencies)
+        ? Object.keys(rootManifest.dependencies).sort()
+        : [];
+    for (const dependency of dependencies) {
+      add(
+        `node_modules/${dependency}/package.json`,
+        path.join(repositoryRoot, "node_modules", dependency, "package.json"),
+      );
+    }
+    add("pnpm-lock.yaml", path.join(repositoryRoot, "pnpm-lock.yaml"));
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+function templateFromDirectory(directory: string) {
+  try {
+    const metadataRaw: unknown = JSON.parse(
+      readFileSync(path.join(directory, "metadata.json"), "utf8"),
+    );
+    assert.ok(Predicate.isObject(metadataRaw));
+    const version: unknown = metadataRaw.version;
+    const archiveName: unknown = metadataRaw.archiveName;
+    const archiveHash: unknown = metadataRaw.archiveHash;
+    const integrity: unknown = metadataRaw.integrity;
+    assert.ok(typeof version === "string");
+    assert.ok(typeof archiveName === "string");
+    assert.ok(typeof archiveHash === "string");
+    assert.ok(typeof integrity === "string");
+    assert.equal(path.basename(archiveName), archiveName);
+    assert.ok(archiveName.endsWith(".tgz"));
+    const archive = path.join(directory, "pack", archiveName);
+    const bytes = readFileSync(archive);
+    assert.equal(
+      `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+      integrity,
+    );
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), archiveHash);
+    const installedPackage = path.join(
+      directory,
+      "consumer",
+      "node_modules",
+      "killeros",
+    );
+    assert.ok(
+      !existsSync(
+        path.join(directory, "consumer", "node_modules", "@earendil-works"),
+      ),
+    );
+    const manifest: unknown = JSON.parse(
+      readFileSync(path.join(installedPackage, "package.json"), "utf8"),
+    );
+    const rootManifest: unknown = JSON.parse(
+      readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
+    );
+    assert.ok(Predicate.isObject(manifest));
+    assert.ok(Predicate.isObject(rootManifest));
+    assert.equal(manifest.name, rootManifest.name);
+    assert.equal(manifest.name, "killeros");
+    assert.equal(manifest.version, rootManifest.version);
+    assert.equal(manifest.version, version);
+    assert.deepEqual(manifest.os, rootManifest.os);
+    assert.deepEqual(manifest.os, ["win32"]);
+    for (const file of [
+      "Killeros.ts",
+      "README.md",
+      "CHANGELOG.md",
+      "themes/killeros.json",
+    ]) {
+      assert.ok(
+        existsSync(path.join(installedPackage, file)),
+        `Packed package is missing ${file}`,
+      );
+    }
+    const metadata = Object.freeze({
+      version,
+      archiveName,
+      archiveHash,
+      integrity,
+    });
+    return { archive, installedPackage, metadata };
+  } catch {
+    return undefined;
+  }
+}
+
+function isPublishRace(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === "EEXIST" ||
+      error.code === "EPERM" ||
+      error.code === "ENOTEMPTY")
+  );
+}
+
+function removeTempDirectoryBestEffort(directory: string) {
+  try {
+    rmSync(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
+  } catch {}
+}
+
+function buildTempTemplate() {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-packed-"));
+  let built: ReturnType<typeof buildTemplate>;
+  try {
+    built = buildTemplate(directory);
+  } catch (error) {
+    removeTempDirectoryBestEffort(directory);
+    throw error;
+  }
+  process.once("exit", () =>
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 }),
+  );
+  return built;
+}
+
+function buildTemplate(directory: string) {
+  const pack = path.join(directory, "pack");
+  const consumer = path.join(directory, "consumer");
+  const userConfig = path.join(directory, "user.npmrc");
+  const globalConfig = path.join(directory, "global.npmrc");
+  mkdirSync(pack);
+  mkdirSync(consumer);
+  writeFileSync(userConfig, "");
+  writeFileSync(globalConfig, "");
+  writeFileSync(
+    path.join(consumer, "package.json"),
+    JSON.stringify({ private: true, type: "module" }),
+  );
+
+  const npmCli = resolveNpmCli();
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) => !/^npm_config_|^node_options$/iu.test(key),
@@ -195,16 +379,70 @@ function buildTemplate(directory: string) {
 
 function packageTemplate() {
   if (template) return template;
-  const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-packed-"));
+  if (process.env.KILLEROS_PACKED_CACHE === "0") {
+    template = buildTempTemplate();
+    return template;
+  }
+  let key: string | undefined;
   try {
-    template = buildTemplate(directory);
+    key = computeCacheKey(resolveNpmCli());
+  } catch {
+    key = undefined;
+  }
+  if (!key) {
+    template = buildTempTemplate();
+    return template;
+  }
+  const cacheRoot = path.join(
+    repositoryRoot,
+    "node_modules/.cache/killeros-packed-pkg",
+  );
+  const finalDir = path.join(cacheRoot, key);
+  if (existsSync(finalDir)) {
+    const cached = templateFromDirectory(finalDir);
+    if (cached) {
+      template = cached;
+      return template;
+    }
+    template = buildTempTemplate();
+    return template;
+  }
+  mkdirSync(cacheRoot, { recursive: true });
+  const staging = mkdtempSync(path.join(cacheRoot, `.staging-${key}-`));
+  let built: ReturnType<typeof buildTemplate>;
+  try {
+    built = buildTemplate(staging);
+    writeFileSync(
+      path.join(staging, "metadata.json"),
+      JSON.stringify(built.metadata),
+    );
   } catch (error) {
-    rmSync(directory, { recursive: true, force: true });
+    removeTempDirectoryBestEffort(staging);
     throw error;
   }
-  process.once("exit", () =>
-    rmSync(directory, { recursive: true, force: true, maxRetries: 3 }),
-  );
+  try {
+    renameSync(staging, finalDir);
+  } catch (error) {
+    removeTempDirectoryBestEffort(staging);
+    if (!isPublishRace(error)) throw error;
+    const cached = templateFromDirectory(finalDir);
+    if (cached) {
+      template = cached;
+      return template;
+    }
+    template = buildTempTemplate();
+    return template;
+  }
+  template = {
+    archive: path.join(finalDir, "pack", built.metadata.archiveName),
+    installedPackage: path.join(
+      finalDir,
+      "consumer",
+      "node_modules",
+      "killeros",
+    ),
+    metadata: built.metadata,
+  };
   return template;
 }
 
