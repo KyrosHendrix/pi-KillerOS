@@ -1,13 +1,9 @@
 name: Setup runtime
-description: Downloads checksum-verified Node.js and pnpm, optionally restoring the pnpm store from cache.
+description: Downloads checksum-verified Node.js and pnpm.
 
 inputs:
   pnpm:
-    description: Install pnpm and configure the cached pnpm store.
-    required: false
-    default: "true"
-  store-cache:
-    description: Restore the pnpm store from cache when pnpm is installed.
+    description: Install pnpm and configure the pnpm store.
     required: false
     default: "true"
   publishing-npm:
@@ -18,15 +14,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Restore pnpm store
-      if: inputs.pnpm == 'true' && inputs.store-cache == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: ${{ runner.temp }}/killeros-pnpm-store
-        key: killeros-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-        restore-keys: |
-          killeros-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
-
     - name: Install Node.js and pnpm
       shell: bash
       env:

@@ -65,7 +65,6 @@ jobs:
         uses: ./.github/actions/setup-runtime
         with:
           pnpm: 'false'
-          store-cache: 'false'
 
       - name: Resolve matched Pi packages
         id: pi
@@ -251,7 +250,6 @@ jobs:
         uses: ./.github/actions/setup-runtime
         with:
           pnpm: 'false'
-          store-cache: 'false'
           publishing-npm: 'true'
 
       - name: Test publication lifecycle with publishing npm

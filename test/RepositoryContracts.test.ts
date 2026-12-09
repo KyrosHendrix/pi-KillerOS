@@ -780,12 +780,13 @@ test("CI, CodeQL, and releases pin remote actions and Node.js", () => {
   const setupRuntimeActions = [
     ...setupRuntime.matchAll(/^\s+uses: (\S+)/gmu),
   ].map((match) => match[1]);
-  assert.ok(setupRuntimeActions.length > 0);
+  assert.equal(setupRuntimeActions.length, 0);
   for (const action of setupRuntimeActions) {
     if (!action.startsWith("./"))
       assert.match(action, /^[\w./-]+@[a-f0-9]{40}$/u);
   }
-  assert.match(setupRuntime, /uses: actions\/cache@[a-f0-9]{40}/u);
+  assert.doesNotMatch(setupRuntime, /actions\/cache/u);
+  assert.doesNotMatch(setupRuntime, /store-cache/u);
   const setupNodeVersion = /^        NODE_VERSION='([^']+)'$/mu.exec(
     setupRuntime,
   )?.[1];
@@ -980,7 +981,7 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
     const source = ciJob(job);
     assert.match(source, /uses: \.\/\.github\/actions\/setup-runtime/u, job);
     assert.match(source, /pnpm: 'false'/u, job);
-    assert.match(source, /store-cache: 'false'/u, job);
+    assert.doesNotMatch(source, /store-cache/u, job);
     assert.doesNotMatch(source, /pnpm install/u, job);
   }
   for (const job of [
@@ -992,7 +993,7 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
     const source = ciJob(job);
     assert.match(source, /uses: \.\/\.github\/actions\/setup-runtime/u, job);
     assert.doesNotMatch(source, /pnpm: 'false'/u, job);
-    assert.doesNotMatch(source, /store-cache: 'false'/u, job);
+    assert.doesNotMatch(source, /store-cache/u, job);
     assert.doesNotMatch(
       source,
       /pnpm\/action-setup|actions\/setup-node|cache: pnpm/u,
@@ -1321,7 +1322,7 @@ test("quality checks validate current metadata and test the release-pinned npm l
   assert.match(release, /npm prefix --global >> "\$GITHUB_PATH"/u);
   assert.match(qualityJob, /publishing-npm: 'true'/u);
   assert.match(qualityJob, /pnpm: 'false'/u);
-  assert.match(qualityJob, /store-cache: 'false'/u);
+  assert.doesNotMatch(qualityJob, /store-cache/u);
   assert.doesNotMatch(qualityJob, /npm install/u);
   assert.doesNotMatch(qualityJob, /Provision publishing npm/u);
   assert.match(qualityJob, /mkdir -p node_modules/u);
