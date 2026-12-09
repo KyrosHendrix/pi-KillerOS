@@ -60,7 +60,8 @@ type PersonalFixture = {
   external: string;
 };
 type FileSymlinkCapability =
-  { kind: "created" } | { kind: "unavailable"; errorCode: string };
+  | { kind: "created" }
+  | { kind: "unavailable"; errorCode: string };
 type OwnedPi = {
   process: PiRpcProcess;
   result?: Awaited<ReturnType<PiRpcProcess["close"]>>;

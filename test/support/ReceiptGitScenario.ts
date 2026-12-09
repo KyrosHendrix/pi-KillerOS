@@ -45,7 +45,8 @@ const enter = "\x1b[13u";
 
 type RecordValue = Record<string, unknown>;
 type Step =
-  { kind: "text"; content: string } | { kind: "tools"; commands: string[] };
+  | { kind: "text"; content: string }
+  | { kind: "tools"; commands: string[] };
 type PlannedStep = {
   step: Step;
   acknowledge: () => void;

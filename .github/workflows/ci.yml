@@ -61,11 +61,6 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: canary
-
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -87,7 +82,38 @@ jobs:
               "@earendil-works/pi-tui": latest?.dependencies?.["@earendil-works/pi-tui"],
               "typebox": latest?.dependencies?.typebox,
             };
-            const locked = JSON.parse(readFileSync("package-lock.json", "utf8")).packages;
+            const quote = String.fromCharCode(39);
+            const locked = {};
+            let importer = "";
+            let section = "";
+            let pending = null;
+            for (const raw of readFileSync("pnpm-lock.yaml", "utf8").split("\n")) {
+              const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+              const importerMatch = /^ {2}(\S[^:]*):$/.exec(line);
+              if (importerMatch) {
+                importer = importerMatch[1].split(quote).join("");
+                section = "";
+                pending = null;
+                continue;
+              }
+              const sectionMatch = /^ {4}([\w-]+):/.exec(line);
+              if (sectionMatch) {
+                section = sectionMatch[1];
+                pending = null;
+                continue;
+              }
+              if (importer !== "." || !["dependencies", "devDependencies", "optionalDependencies"].includes(section)) continue;
+              const nameMatch = /^ {6}(\S[^:]*):$/.exec(line);
+              if (nameMatch) {
+                pending = nameMatch[1].split(quote).join("");
+                continue;
+              }
+              const specifierMatch = /^ {8}specifier:\s*(.+?)\s*$/.exec(line);
+              if (specifierMatch && pending) {
+                locked[pending] = specifierMatch[1].split(quote).join("");
+                pending = null;
+              }
+            }
             const entries = Object.entries(versions);
             for (const [name, version] of entries) {
               if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/u.test(version)) {
@@ -95,7 +121,7 @@ jobs:
               }
             }
             const packages = entries.map(([name, version]) => name + "@" + version).join(" ");
-            const fullSuite = entries.some(([name, version]) => version !== locked["node_modules/" + name]?.version);
+            const fullSuite = entries.some(([name, version]) => version !== locked[name]);
             appendFileSync(process.env.GITHUB_OUTPUT, "full-suite=" + fullSuite + "\npackages=" + packages + "\n");
           '
 
@@ -141,12 +167,12 @@ jobs:
           fi
 
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git rev-parse --verify -q 'HEAD^1^{commit}' >/dev/null; then
-            bun scripts/test-changed.ts --ci-plan --diff-base HEAD^1 --diff-head HEAD --max-shards "$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2 | write_plan ""
+            node scripts/test-changed.ts --ci-plan --diff-base HEAD^1 --diff-head HEAD --max-shards "$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2 | write_plan ""
           else
-            bun scripts/test-changed.ts --ci-plan --full --max-shards "$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2 | write_plan ""
+            node scripts/test-changed.ts --ci-plan --full --max-shards "$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2 | write_plan ""
           fi
           if [[ "$PI_LATEST_FULL_SUITE" == true ]]; then
-            bun scripts/test-changed.ts --ci-plan --full --max-shards "$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2 | write_plan pi-latest-
+            node scripts/test-changed.ts --ci-plan --full --max-shards "$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2 | write_plan pi-latest-
           fi
 
   typecheck:
@@ -162,24 +188,22 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: canary
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
-      - name: Cache Bun packages
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('package-lock.json') }}
+          node-version: '26.13.0'
+          cache: pnpm
 
       - name: Install locked dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Verify package files are unchanged
-        run: git diff --exit-code -- package.json package-lock.json
+        run: git diff --exit-code -- package.json pnpm-lock.yaml
 
-      - run: bun check --no-script
+      - run: pnpm run typecheck
 
   lint:
     name: Lint
@@ -194,24 +218,22 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: canary
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
-      - name: Cache Bun packages
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('package-lock.json') }}
+          node-version: '26.13.0'
+          cache: pnpm
 
       - name: Install locked dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Verify package files are unchanged
-        run: git diff --exit-code -- package.json package-lock.json
+        run: git diff --exit-code -- package.json pnpm-lock.yaml
 
-      - run: bun lint --no-script --type-aware --max-warnings=0 .
+      - run: pnpm run lint
 
   format:
     name: Format
@@ -226,12 +248,22 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: canary
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
-      - run: bun fmt --no-script --check
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '26.13.0'
+          cache: pnpm
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Verify package files are unchanged
+        run: git diff --exit-code -- package.json pnpm-lock.yaml
+
+      - run: pnpm run fmt:check
 
   audit-and-release:
     name: Audit and release metadata
@@ -246,6 +278,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -253,7 +288,7 @@ jobs:
           package-manager-cache: false
 
       - name: Audit locked dependencies
-        run: npm audit --audit-level=moderate --package-lock-only --ignore-scripts --no-fund
+        run: pnpm audit --audit-level=moderate
 
       - name: Validate release metadata
         env:
@@ -316,35 +351,27 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '26.13.0'
-          package-manager-cache: false
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: canary
-
-      - name: Cache Bun packages
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('package-lock.json') }}
+          cache: pnpm
 
       - name: Install locked dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Verify package files are unchanged
-        run: git diff --exit-code -- package.json package-lock.json
+        run: git diff --exit-code -- package.json pnpm-lock.yaml
 
       - name: Test shard
         env:
           TEST_FILES: ${{ needs.plan.outputs.files }}
           TEST_LIFECYCLES: ${{ needs.plan.outputs.lifecycles }}
         run: >-
-          bun scripts/test-suite.ts --shard "${{ matrix.shard }}/${{ needs.plan.outputs.shard-count }}"
+          node scripts/test-suite.ts --shard "${{ matrix.shard }}/${{ needs.plan.outputs.shard-count }}"
           --files="$TEST_FILES" --lifecycles="$TEST_LIFECYCLES"
           --concurrency ${{ needs.plan.outputs.concurrency }}
           --lifecycle-repeats ${{ needs.plan.outputs.lifecycle-repeats }}
@@ -380,34 +407,62 @@ jobs:
         run: |
           read -ra packages <<< "$PI_PACKAGES"
           test "${#packages[@]}" -eq 4
-          for package in "${packages[@]}"; do
-            jq -e --arg name "${package%@*}" --arg version "${package##*@}" \
-              '.packages["node_modules/" + $name].version == $version' package-lock.json >/dev/null
-          done
+          node -e '
+            const { readFileSync } = require("node:fs");
+            const quote = String.fromCharCode(39);
+            const locked = {};
+            let importer = "";
+            let section = "";
+            let pending = null;
+            for (const raw of readFileSync("pnpm-lock.yaml", "utf8").split("\n")) {
+              const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+              const importerMatch = /^ {2}(\S[^:]*):$/.exec(line);
+              if (importerMatch) {
+                importer = importerMatch[1].split(quote).join("");
+                section = "";
+                pending = null;
+                continue;
+              }
+              const sectionMatch = /^ {4}([\w-]+):/.exec(line);
+              if (sectionMatch) {
+                section = sectionMatch[1];
+                pending = null;
+                continue;
+              }
+              if (importer !== "." || !["dependencies", "devDependencies", "optionalDependencies"].includes(section)) continue;
+              const nameMatch = /^ {6}(\S[^:]*):$/.exec(line);
+              if (nameMatch) {
+                pending = nameMatch[1].split(quote).join("");
+                continue;
+              }
+              const specifierMatch = /^ {8}specifier:\s*(.+?)\s*$/.exec(line);
+              if (specifierMatch && pending) {
+                locked[pending] = specifierMatch[1].split(quote).join("");
+                pending = null;
+              }
+            }
+            for (const spec of process.env.PI_PACKAGES.split(" ")) {
+              const at = spec.lastIndexOf("@");
+              const name = spec.slice(0, at);
+              const version = spec.slice(at + 1);
+              if (locked[name] !== version) throw new Error("Lockfile mismatch for " + spec);
+            }
+          '
+
+      - name: Set up pnpm
+        if: needs.plan.outputs.pi-latest-full-suite == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
 
       - name: Set up Node.js
         if: needs.plan.outputs.pi-latest-full-suite == 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '26.13.0'
-          package-manager-cache: false
-
-      - name: Set up Bun
-        if: needs.plan.outputs.pi-latest-full-suite == 'true'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: canary
-
-      - name: Cache Bun packages
-        if: needs.plan.outputs.pi-latest-full-suite == 'true'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('package-lock.json') }}
+          cache: pnpm
 
       - name: Install locked dependencies
         if: needs.plan.outputs.pi-latest-full-suite == 'true'
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Install matched Pi packages
         if: needs.plan.outputs.pi-latest-full-suite == 'true'
@@ -416,23 +471,46 @@ jobs:
         run: |
           read -ra packages <<< "$PI_PACKAGES"
           test "${#packages[@]}" -eq 4
-          npm install --force --ignore-scripts --no-audit --no-fund --no-save --package-lock=false "${packages[@]}"
+          pnpm add -D --ignore-scripts "${packages[@]}"
 
-      - name: Verify package files are unchanged
+      - name: Verify matched Pi packages
         if: needs.plan.outputs.pi-latest-full-suite == 'true'
-        run: git diff --exit-code -- package.json package-lock.json
+        env:
+          PI_PACKAGES: ${{ needs.plan.outputs.pi-latest-packages }}
+        run: |
+          read -ra packages <<< "$PI_PACKAGES"
+          test "${#packages[@]}" -eq 4
+          node -e '
+            const { readFileSync } = require("node:fs");
+            const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+            for (const spec of process.env.PI_PACKAGES.split(" ")) {
+              const at = spec.lastIndexOf("@");
+              const name = spec.slice(0, at);
+              const version = spec.slice(at + 1);
+              if (manifest.devDependencies[name] !== version) {
+                throw new Error("Matched Pi package not installed: " + spec);
+              }
+            }
+          '
 
       - name: Type check and lint against matched Pi
         if: needs.plan.outputs.pi-latest-full-suite == 'true'
         run: |
-          bun check --no-script &
+          pnpm run typecheck &
           check_pid=$!
-          bun lint --no-script --type-aware --max-warnings=0 . &
+          pnpm run lint &
           lint_pid=$!
           status=0
           wait "$check_pid" || status=1
           wait "$lint_pid" || status=1
           exit "$status"
+
+      - name: Restore package files
+        if: always() && needs.plan.outputs.pi-latest-full-suite == 'true'
+        run: |
+          git checkout -- package.json pnpm-lock.yaml
+          pnpm install --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- package.json pnpm-lock.yaml
 
   pi-latest-tests:
     name: Pi compatibility (latest) tests (${{ matrix.shard }}/${{ needs.plan.outputs.pi-latest-shard-count }})
@@ -451,25 +529,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '26.13.0'
-          package-manager-cache: false
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: canary
-
-      - name: Cache Bun packages
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('package-lock.json') }}
+          cache: pnpm
 
       - name: Install locked dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Install matched Pi packages
         env:
@@ -477,21 +547,44 @@ jobs:
         run: |
           read -ra packages <<< "$PI_PACKAGES"
           test "${#packages[@]}" -eq 4
-          npm install --ignore-scripts --no-audit --no-fund --no-save --package-lock=false "${packages[@]}"
+          pnpm add -D --ignore-scripts "${packages[@]}"
 
-      - name: Verify package files are unchanged
-        run: git diff --exit-code -- package.json package-lock.json
+      - name: Verify matched Pi packages
+        env:
+          PI_PACKAGES: ${{ needs.plan.outputs.pi-latest-packages }}
+        run: |
+          read -ra packages <<< "$PI_PACKAGES"
+          test "${#packages[@]}" -eq 4
+          node -e '
+            const { readFileSync } = require("node:fs");
+            const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+            for (const spec of process.env.PI_PACKAGES.split(" ")) {
+              const at = spec.lastIndexOf("@");
+              const name = spec.slice(0, at);
+              const version = spec.slice(at + 1);
+              if (manifest.devDependencies[name] !== version) {
+                throw new Error("Matched Pi package not installed: " + spec);
+              }
+            }
+          '
 
       - name: Test shard
         env:
           TEST_FILES: ${{ needs.plan.outputs.pi-latest-files }}
           TEST_LIFECYCLES: ${{ needs.plan.outputs.pi-latest-lifecycles }}
         run: >-
-          bun scripts/test-suite.ts --shard "${{ matrix.shard }}/${{ needs.plan.outputs.pi-latest-shard-count }}"
+          node scripts/test-suite.ts --shard "${{ matrix.shard }}/${{ needs.plan.outputs.pi-latest-shard-count }}"
           --files="$TEST_FILES" --lifecycles="$TEST_LIFECYCLES"
           --concurrency ${{ needs.plan.outputs.pi-latest-concurrency }}
           --lifecycle-repeats ${{ needs.plan.outputs.pi-latest-lifecycle-repeats }}
           --target-shard-seconds 22
+
+      - name: Restore package files
+        if: always()
+        run: |
+          git checkout -- package.json pnpm-lock.yaml
+          pnpm install --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- package.json pnpm-lock.yaml
 
       - name: Upload test failure reports
         if: failure()

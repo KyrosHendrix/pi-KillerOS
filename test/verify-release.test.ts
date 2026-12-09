@@ -23,20 +23,50 @@ const SCRIPT = fileURLToPath(
 );
 const RELEASE_ENV = { GITHUB_ACTIONS: "true", KILLEROS_RELEASE: "true" };
 
+function pnpmLockFixture(specifier: string | undefined): string {
+  const dependencies =
+    specifier === undefined
+      ? ""
+      : `    devDependencies:\n      effect:\n        specifier: ${specifier}\n        version: ${specifier}\n`;
+  return [
+    "lockfileVersion: '9.0'",
+    "",
+    "importers:",
+    "",
+    "  .:",
+    dependencies,
+    "packages:",
+    "",
+    "  effect@4.2.0:",
+    "    resolution: {integrity: sha512-fixture}",
+    "",
+  ].join("\n");
+}
+
 function fixture(
-  overrides: { changelog?: string; lockVersion?: string; readme?: string } = {},
+  overrides: {
+    changelog?: string;
+    lockSpecifier?: string;
+    omitLockDependency?: boolean;
+    readme?: string;
+  } = {},
 ): string {
   const directory = mkdtempSync(path.join(tmpdir(), "killeros-release-"));
   writeFileSync(
     path.join(directory, "package.json"),
-    JSON.stringify({ name: "killeros", version: "2.1.31" }),
+    JSON.stringify({
+      name: "killeros",
+      version: "2.1.31",
+      devDependencies: { effect: "4.2.0" },
+    }),
   );
   writeFileSync(
-    path.join(directory, "package-lock.json"),
-    JSON.stringify({
-      version: overrides.lockVersion ?? "2.1.31",
-      packages: { "": { version: overrides.lockVersion ?? "2.1.31" } },
-    }),
+    path.join(directory, "pnpm-lock.yaml"),
+    pnpmLockFixture(
+      overrides.omitLockDependency
+        ? undefined
+        : (overrides.lockSpecifier ?? "4.2.0"),
+    ),
   );
   writeFileSync(
     path.join(directory, "CHANGELOG.md"),
@@ -116,14 +146,15 @@ function boundedText(value: string): string {
 function writeAcceptFixture(directory: string, readme: string): void {
   writeFileSync(
     path.join(directory, "package.json"),
-    JSON.stringify({ name: "killeros", version: "2.1.31" }),
+    JSON.stringify({
+      name: "killeros",
+      version: "2.1.31",
+      devDependencies: { effect: "4.2.0" },
+    }),
   );
   writeFileSync(
-    path.join(directory, "package-lock.json"),
-    JSON.stringify({
-      version: "2.1.31",
-      packages: { "": { version: "2.1.31" } },
-    }),
+    path.join(directory, "pnpm-lock.yaml"),
+    pnpmLockFixture("4.2.0"),
   );
   writeFileSync(
     path.join(directory, "CHANGELOG.md"),
@@ -299,10 +330,16 @@ test(
         error: /only the verified GitHub release workflow may publish/iu,
       },
       {
-        label: "mismatched lockfile",
-        overrides: { lockVersion: "2.1.30" },
+        label: "mismatched lockfile specifier",
+        overrides: { lockSpecifier: "4.1.0" },
         env: RELEASE_ENV,
-        error: /versions do not match/iu,
+        error: /do not match/iu,
+      },
+      {
+        label: "lockfile missing a manifest dependency",
+        overrides: { omitLockDependency: true },
+        env: RELEASE_ENV,
+        error: /do not match/iu,
       },
       {
         label: "missing changelog section",
@@ -463,7 +500,7 @@ test(
     }
     assert.equal(
       observations.length,
-      12,
+      cases.length,
       "every invalid source vector executed",
     );
     t.diagnostic(
@@ -479,8 +516,12 @@ test(
 );
 
 function npmCliPath(): string {
+  const execPath = process.env.npm_execpath;
   const explicit =
-    process.env.KILLEROS_TEST_NPM_CLI ?? process.env.npm_execpath;
+    process.env.KILLEROS_TEST_NPM_CLI ??
+    (execPath && path.basename(execPath) === "npm-cli.js"
+      ? execPath
+      : undefined);
   if (explicit) {
     assert.ok(existsSync(explicit), `Missing npm CLI: ${explicit}`);
     return explicit;
@@ -724,8 +765,8 @@ test(
       function publicationFixture(
         label: string,
         overrides: {
-          lockVersion?: string;
-          rootVersion?: string;
+          lockSpecifier?: string;
+          omitLockDependency?: boolean;
           changelog?: string;
           readme?: string;
         } = {},
@@ -746,14 +787,16 @@ test(
             version: "2.1.31",
             type: "module",
             scripts: { prepublishOnly },
+            devDependencies: { effect: "4.2.0" },
           }),
         );
         writeFileSync(
-          path.join(cwd, "package-lock.json"),
-          JSON.stringify({
-            version: overrides.lockVersion ?? "2.1.31",
-            packages: { "": { version: overrides.rootVersion ?? "2.1.31" } },
-          }),
+          path.join(cwd, "pnpm-lock.yaml"),
+          pnpmLockFixture(
+            overrides.omitLockDependency
+              ? undefined
+              : (overrides.lockSpecifier ?? "4.2.0"),
+          ),
         );
         writeFileSync(
           path.join(cwd, "CHANGELOG.md"),
@@ -808,15 +851,15 @@ test(
         },
         {
           label: "lock-mismatch",
-          overrides: { lockVersion: "2.1.30" },
+          overrides: { lockSpecifier: "4.1.0" },
           flags: authorized,
-          error: /versions do not match/u,
+          error: /do not match/u,
         },
         {
-          label: "root-mismatch",
-          overrides: { rootVersion: "2.1.30" },
+          label: "lock-missing-dependency",
+          overrides: { omitLockDependency: true },
           flags: authorized,
-          error: /versions do not match/u,
+          error: /do not match/u,
         },
         {
           label: "missing-changelog",

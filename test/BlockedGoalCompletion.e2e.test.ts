@@ -53,7 +53,8 @@ const oversizedEvidence = "x".repeat(completionEvidenceLimit + 1);
 
 type RecordValue = Record<string, unknown>;
 type PromiseOutcome<T> =
-  { kind: "resolved"; value: T } | { kind: "rejected"; error: unknown };
+  | { kind: "resolved"; value: T }
+  | { kind: "rejected"; error: unknown };
 type ProviderCall = { name: string; args: RecordValue };
 type ProviderPlan =
   | { kind: "calls"; calls: ProviderCall[]; beforeResponse?: () => void }

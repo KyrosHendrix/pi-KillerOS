@@ -45,7 +45,8 @@ const controlReplacementContent = "short";
 
 type RecordValue = Record<string, unknown>;
 type PromiseOutcome<T> =
-  { kind: "resolved"; value: T } | { kind: "rejected"; error: unknown };
+  | { kind: "resolved"; value: T }
+  | { kind: "rejected"; error: unknown };
 
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);

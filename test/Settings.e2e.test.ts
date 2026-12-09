@@ -74,7 +74,8 @@ type CommandAttempt = {
   response: Promise<PromiseOutcome<RecordValue>>;
 };
 type PromiseOutcome<T> =
-  { kind: "resolved"; value: T } | { kind: "rejected"; error: unknown };
+  | { kind: "resolved"; value: T }
+  | { kind: "rejected"; error: unknown };
 
 const externalIoExtensionSource = String.raw`import fs from "node:fs";
 import path from "node:path";

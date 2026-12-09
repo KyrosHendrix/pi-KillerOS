@@ -82,7 +82,9 @@ export class GoalUpdateError extends Schema.TaggedError<GoalUpdateError>()(
 ) {}
 
 type GoalSaveFailure =
-  GoalPersistenceError | GoalTransitionError | GoalUpdateError;
+  | GoalPersistenceError
+  | GoalTransitionError
+  | GoalUpdateError;
 
 type GoalUpdateToolResult = {
   content: Array<{ type: "text"; text: string }>;

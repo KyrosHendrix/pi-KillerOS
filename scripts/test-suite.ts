@@ -3,7 +3,6 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
-import { isBunRuntime, nodeExecutable } from "../test/support/NodeRuntime.ts";
 import measured from "../test/test-timings.json" with { type: "json" };
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -15,37 +14,6 @@ export const nodeTestFlags = [
   "--import",
   "./test/support/TestTemp.ts",
 ] as const;
-
-export const nodeOnlyFiles = new Set([
-  "test/Activity.e2e.test.ts",
-  "test/BlockedGoalCompletion.e2e.test.ts",
-  "test/BoundedText.e2e.test.ts",
-  "test/CompactionGoals.e2e.test.ts",
-  "test/CompactionSessionBoundaries.e2e.test.ts",
-  "test/CompactionSettings.e2e.test.ts",
-  "test/CompactionTrigger.e2e.test.ts",
-  "test/Display.e2e.test.ts",
-  "test/Footer.e2e.test.ts",
-  "test/GoalLifecycle.e2e.test.ts",
-  "test/GoalUi.e2e.test.ts",
-  "test/Goals.e2e.test.ts",
-  "test/HandoffTerminal.e2e.test.ts",
-  "test/Hooks.e2e.test.ts",
-  "test/Notifications.e2e.test.ts",
-  "test/PiExtensionContract.test.ts",
-  "test/Question.e2e.test.ts",
-  "test/RepositoryContracts.test.ts",
-  "test/ScenarioFailure.test.ts",
-  "test/Settings.e2e.test.ts",
-  "test/ShellUi.e2e.test.ts",
-  "test/SlashCommands.e2e.test.ts",
-  "test/runtime-fast.e2e.test.ts",
-  "test/runtime-native-provider.e2e.test.ts",
-  "test/runtime-package.e2e.test.ts",
-  "test/runtime-receipt-git.e2e.test.ts",
-  "test/runtime-receipts.e2e.test.ts",
-  "test/runtime-tools.e2e.test.ts",
-]);
 
 export type Timings = Readonly<
   Record<string, Readonly<Record<string, number>>>
@@ -269,7 +237,7 @@ export function testUnits(
 }
 
 export const targetShardSeconds = 25;
-const startupSeconds = { node: 1.5, bun: 0.3 };
+const startupSeconds = 1.5;
 
 export function selectedUnits(
   files: readonly string[],
@@ -278,15 +246,9 @@ export function selectedUnits(
   target: number,
   timings: Timings = testTimings,
 ): Unit[] {
+  const testTarget = Math.max(1, Math.floor(target - startupSeconds));
   return [
-    ...files.flatMap((file) => {
-      const runner = nodeOnlyFiles.has(file) ? "node" : "bun";
-      const testTarget = Math.max(
-        1,
-        Math.floor(target - startupSeconds[runner]),
-      );
-      return testUnits([file], testTarget, timings);
-    }),
+    ...files.flatMap((file) => testUnits([file], testTarget, timings)),
     ...lifecycleUnits(repeats, names, files),
   ];
 }
@@ -323,7 +285,7 @@ export function estimateShardWallSeconds(
   );
   for (const unit of longestFirst(units)) {
     const lane = lanes.indexOf(Math.min(...lanes));
-    lanes[lane] += (unit.seconds + startupSeconds[unitRunner(unit)]) * 1_000;
+    lanes[lane] += (unit.seconds + startupSeconds) * 1_000;
   }
   return Math.max(0, ...lanes) / 1_000;
 }
@@ -344,17 +306,6 @@ export function exactNames(tests: readonly string[]): string {
   return `^(?:${escapedNames(tests)})$`;
 }
 
-export function unitRunner(unit: Unit): "node" | "bun" {
-  return unit.kind === "lifecycle" ||
-    nodeOnlyFiles.has(
-      path
-        .relative(root, path.resolve(root, unit.file))
-        .replaceAll(path.sep, "/"),
-    )
-    ? "node"
-    : "bun";
-}
-
 export function unitArguments(unit: Unit): string[] {
   if (unit.kind === "lifecycle") {
     return [
@@ -363,21 +314,6 @@ export function unitArguments(unit: Unit): string[] {
       "--test-reporter=spec",
       ...(unit.pattern ? [`--test-name-pattern=${unit.pattern}`] : []),
       ...unit.files,
-    ];
-  }
-  if (unitRunner(unit) === "bun") {
-    const select =
-      unit.select?.mode === "only"
-        ? exactNames(unit.select.tests)
-        : unit.select?.mode === "skip"
-          ? `^(?!(?:${escapedNames(unit.select.tests)})$).*$`
-          : undefined;
-    return [
-      "test",
-      "--preload",
-      "./test/support/TestTemp.ts",
-      ...(select ? ["-t", select] : []),
-      path.resolve(root, unit.file),
     ];
   }
   const select = unit.select
@@ -449,20 +385,11 @@ export function unitFailed({ unit, code, topLevel }: UnitResult): boolean {
 
 const topLevelResult = /^[✔✖] (.+?) \((\d[\d.]*)ms\)(?: #.*)?$/u;
 
-const bunResult = /^\((?:pass|fail)\) (.+?)(?: \[(\d+(?:\.\d+)?)(ms|s)\])?$/u;
 const suiteResult = /(?:^|\s)\[([^\]]+)\] (.*)$/u;
 
 export function parseTopLevel(line: string): TopLevel | undefined {
-  const plain = stripVTControlCharacters(line);
-  const node = topLevelResult.exec(plain);
-  if (node) return { name: node[1], milliseconds: Number(node[2]) };
-  const bun = bunResult.exec(plain);
-  return bun
-    ? {
-        name: bun[1],
-        milliseconds: Number(bun[2] ?? 0) * (bun[3] === "s" ? 1000 : 1),
-      }
-    : undefined;
+  const node = topLevelResult.exec(stripVTControlCharacters(line));
+  return node ? { name: node[1], milliseconds: Number(node[2]) } : undefined;
 }
 
 export function recordTimings(
@@ -498,19 +425,12 @@ export function recordTimings(
 }
 
 async function runUnit(unit: Unit): Promise<UnitResult> {
-  const runner = unitRunner(unit);
-  const executable =
-    runner === "node"
-      ? nodeExecutable()
-      : isBunRuntime()
-        ? process.execPath
-        : "bun";
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) => key.toUpperCase() !== "NODE_TEST_CONTEXT",
     ),
   );
-  const child = spawn(executable, unitArguments(unit), {
+  const child = spawn(process.execPath, unitArguments(unit), {
     cwd: root,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -525,7 +445,7 @@ async function runUnit(unit: Unit): Promise<UnitResult> {
     stream.setEncoding("utf8");
     const emit = (line: string): void => {
       const plain = stripVTControlCharacters(line);
-      if (runner === "node" && /^ℹ tests \d+$/u.test(plain)) reporting = false;
+      if (/^ℹ tests \d+$/u.test(plain)) reporting = false;
       const result = reporting ? parseTopLevel(plain) : undefined;
       if (result) topLevel.push(result);
       sink.write(`[${unit.name}] ${line}\n`);

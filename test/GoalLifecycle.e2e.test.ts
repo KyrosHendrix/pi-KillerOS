@@ -2736,7 +2736,8 @@ async function closeGoalScenarioFixture(
 }
 
 type PromiseOutcome<T> =
-  { kind: "resolved"; value: T } | { kind: "rejected"; error: unknown };
+  | { kind: "resolved"; value: T }
+  | { kind: "rejected"; error: unknown };
 
 function promiseOutcome<T>(promise: Promise<T>): Promise<PromiseOutcome<T>> {
   return promise.then(

@@ -51,9 +51,11 @@ type Fixture = {
 type ObserverEvent = JsonObject & { type: string };
 type ProviderObservation = { index: number; body: JsonObject; status?: number };
 type ProviderSuccess =
-  { kind: "text"; content: string } | { kind: "goal"; decision: JsonObject };
+  | { kind: "text"; content: string }
+  | { kind: "goal"; decision: JsonObject };
 type ProviderResponsePlan =
-  ProviderSuccess | { kind: "error"; status: number; message: string };
+  | ProviderSuccess
+  | { kind: "error"; status: number; message: string };
 type ProviderPlan =
   | ProviderResponsePlan
   | { kind: "held"; barrier: ProviderBarrier; response: ProviderSuccess };

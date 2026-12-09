@@ -96,7 +96,9 @@ function editStateError(cause: unknown): GoalEditStateError {
 }
 
 type GoalCommandFailure =
-  GoalUiError | GoalPersistenceError | GoalTransitionError;
+  | GoalUiError
+  | GoalPersistenceError
+  | GoalTransitionError;
 
 type GoalCommand =
   | { kind: "status" }

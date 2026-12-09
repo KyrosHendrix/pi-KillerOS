@@ -8,6 +8,8 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -21,9 +23,11 @@ import Killeros from "../Killeros.ts";
 
 type PackageJson = {
   version: string;
+  packageManager: string;
   os: string[];
   engines: Record<string, string>;
   scripts: Record<string, string>;
+  dependencies: Record<string, string>;
   peerDependencies: Record<string, string>;
   devDependencies: Record<string, string>;
 };
@@ -48,13 +52,76 @@ function isPackageJson(value: unknown): value is PackageJson {
   return (
     isUnknownRecord(value) &&
     typeof value.version === "string" &&
+    typeof value.packageManager === "string" &&
     Array.isArray(value.os) &&
     value.os.every((os) => typeof os === "string") &&
     isStringRecord(value.engines) &&
     isStringRecord(value.scripts) &&
+    isStringRecord(value.dependencies) &&
     isStringRecord(value.peerDependencies) &&
     isStringRecord(value.devDependencies)
   );
+}
+
+function lockfileSpecifiers(lockText: string): Map<string, string> {
+  const specifiers = new Map<string, string>();
+  let inImporters = false;
+  let importer = "";
+  let section = "";
+  let pendingName: string | null = null;
+  for (const rawLine of lockText.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (!inImporters) {
+      if (line === "importers:") inImporters = true;
+      continue;
+    }
+    if (line === "---") {
+      inImporters = false;
+      importer = "";
+      section = "";
+      pendingName = null;
+      continue;
+    }
+    if (/^(packages|snapshots):/u.test(line)) {
+      inImporters = false;
+      continue;
+    }
+    const importerMatch = /^ {2}(\S[^:]*):$/u.exec(line);
+    if (importerMatch) {
+      importer = (importerMatch[1] ?? "").replaceAll("'", "");
+      section = "";
+      pendingName = null;
+      continue;
+    }
+    const sectionMatch = /^ {4}([\w-]+):/u.exec(line);
+    if (sectionMatch) {
+      section = sectionMatch[1] ?? "";
+      pendingName = null;
+      continue;
+    }
+    if (
+      importer !== "." ||
+      !["dependencies", "devDependencies", "optionalDependencies"].includes(
+        section,
+      )
+    ) {
+      continue;
+    }
+    const nameMatch = /^ {6}(\S[^:]*):$/u.exec(line);
+    if (nameMatch) {
+      pendingName = (nameMatch[1] ?? "").replaceAll("'", "");
+      continue;
+    }
+    const specifierMatch = /^ {8}specifier:\s*(.+?)\s*$/u.exec(line);
+    if (specifierMatch && pendingName !== null) {
+      specifiers.set(
+        pendingName,
+        (specifierMatch[1] ?? "").replaceAll("'", ""),
+      );
+      pendingName = null;
+    }
+  }
+  return specifiers;
 }
 
 function isTypeScriptConfig(value: unknown): value is TypeScriptConfig {
@@ -167,24 +234,35 @@ test("public TUI guidance preserves Pi defaults and documents regular-mode scrol
 });
 
 test("lockfile matches the exact Pi development pins", () => {
-  const lock: unknown = JSON.parse(
-    readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"),
+  assert.equal(packageJson.packageManager, "pnpm@12.26.0");
+  assert.equal(
+    existsSync(new URL("../package-lock.json", import.meta.url)),
+    false,
+    "pnpm-lock.yaml replaces the npm lockfile",
   );
-  assert.ok(isUnknownRecord(lock));
-  assert.ok(isUnknownRecord(lock.packages));
-  const root = lock.packages[""];
-  assert.ok(isUnknownRecord(root));
-  assert.deepEqual(root.devDependencies, packageJson.devDependencies);
-  assert.deepEqual(root.peerDependencies, packageJson.peerDependencies);
-  assert.deepEqual(root.os, packageJson.os);
+  const lockText = readFileSync(
+    new URL("../pnpm-lock.yaml", import.meta.url),
+    "utf8",
+  );
+  const specifiers = lockfileSpecifiers(lockText);
+  for (const [name, range] of Object.entries(packageJson.devDependencies)) {
+    assert.equal(specifiers.get(name), range, name);
+  }
+  for (const [name, range] of Object.entries(packageJson.dependencies)) {
+    assert.equal(specifiers.get(name), range, name);
+  }
   for (const name of ["pi-ai", "pi-coding-agent", "pi-tui"]) {
-    const lockedPackage: unknown =
-      lock.packages[`node_modules/@earendil-works/${name}`];
-    assert.ok(isUnknownRecord(lockedPackage));
     assert.equal(
-      lockedPackage.version,
+      specifiers.get(`@earendil-works/${name}`),
       packageJson.devDependencies[`@earendil-works/${name}`],
       name,
+    );
+  }
+  for (const name of Object.keys(packageJson.peerDependencies)) {
+    assert.equal(
+      specifiers.get(name),
+      packageJson.devDependencies[name],
+      `${name} resolves at its development pin`,
     );
   }
 });
@@ -202,8 +280,9 @@ test("locked brace expansion bounds deeply nested patterns", () => {
     import { expand } from "brace-expansion";
     import braceExpansion from "brace-expansion/package.json" with { type: "json" };
 
-    const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
-    assert.equal(braceExpansion.version, lock.packages["node_modules/brace-expansion"].version);
+    const lock = readFileSync("pnpm-lock.yaml", "utf8");
+    assert.equal(braceExpansion.version, "5.0.12");
+    assert.ok(lock.includes("brace-expansion@5.0.12:"));
 
     const shallow = expand("{a,b}");
     assert.deepEqual(shallow, ["a", "b"]);
@@ -228,6 +307,50 @@ test("locked brace expansion bounds deeply nested patterns", () => {
     },
   ).toString();
   assert.equal(output, "ok");
+});
+
+test("development tooling pins pnpm, TypeScript, oxlint, and oxfmt exactly", () => {
+  for (const name of ["typescript", "oxlint", "oxlint-tsgolint", "oxfmt"]) {
+    assert.match(
+      packageJson.devDependencies[name] ?? "",
+      /^\d+\.\d+\.\d+$/u,
+      name,
+    );
+  }
+  assert.equal(
+    existsSync(new URL("../bunfig.toml", import.meta.url)),
+    false,
+    "bunfig.toml must not return",
+  );
+  assert.ok(existsSync(new URL("../pnpm-lock.yaml", import.meta.url)));
+  assert.ok(existsSync(new URL("../pnpm-workspace.yaml", import.meta.url)));
+  assert.ok(existsSync(new URL("../.oxlintrc.json", import.meta.url)));
+  assert.ok(existsSync(new URL("../.oxfmtrc.json", import.meta.url)));
+  const workspace = readFileSync(
+    new URL("../pnpm-workspace.yaml", import.meta.url),
+    "utf8",
+  );
+  assert.match(workspace, /brace-expansion: 5\.0\.12/u);
+  assert.match(workspace, /publicHoistPattern:/u);
+  assert.match(workspace, /- semver/u);
+  const oxlintConfig: unknown = JSON.parse(
+    readFileSync(new URL("../.oxlintrc.json", import.meta.url), "utf8"),
+  );
+  assert.ok(isUnknownRecord(oxlintConfig));
+  assert.deepEqual(oxlintConfig.ignorePatterns, [".pi/**", "docs/**"]);
+  assert.deepEqual(oxlintConfig.jsPlugins, ["./scripts/no-comments.ts"]);
+  const oxfmtConfig: unknown = JSON.parse(
+    readFileSync(new URL("../.oxfmtrc.json", import.meta.url), "utf8"),
+  );
+  assert.ok(isUnknownRecord(oxfmtConfig));
+  assert.equal(oxfmtConfig.printWidth, 80);
+  assert.equal(oxfmtConfig.sortPackageJson, false);
+  assert.deepEqual(oxfmtConfig.ignorePatterns, [
+    ".pi/**",
+    "docs/**",
+    "node_modules/**",
+    ".github/workflows/*.yml",
+  ]);
 });
 
 test("all shipped TypeScript entry points use strict checking", () => {
@@ -256,13 +379,25 @@ test("public compaction documentation states the configurable default", () => {
   );
 });
 
-test("Bun lint enforces repository rules and ignores", () => {
+test("Oxlint lint enforces repository rules and ignores", () => {
   const fixture = mkdtempSync(path.join(tmpdir(), "killeros-lint-"));
+  const fixtureModules = path.join(fixture, "node_modules");
   try {
     mkdirSync(path.join(fixture, "scripts"));
-    for (const file of ["bunfig.toml", "scripts/no-comments.ts"]) {
+    for (const file of [
+      ".oxlintrc.json",
+      "tsconfig.json",
+      "scripts/no-comments.ts",
+    ]) {
       copyFileSync(path.join(repositoryRoot, file), path.join(fixture, file));
     }
+    symlinkSync(
+      path.join(repositoryRoot, "node_modules"),
+      fixtureModules,
+      "junction",
+    );
+    writeFileSync(path.join(fixture, ".gitignore"), "node_modules/\n");
+    execFileSync("git", ["init", "-q"], { cwd: fixture, stdio: "pipe" });
     const allowed = "/** Example public contract. */";
     writeFileSync(
       path.join(fixture, "scripts/no-comments.allowlist.json"),
@@ -305,23 +440,28 @@ test("Bun lint enforces repository rules and ignores", () => {
         ].join("\n"),
       );
     }
+    const oxlintBin = path.join(
+      repositoryRoot,
+      "node_modules/oxlint/bin/oxlint",
+    );
     const lint = (file: string) => {
       const result = spawnSync(
-        "bun",
-        [
-          "lint",
-          "--no-script",
-          "--format=agent",
-          "--type-aware",
-          "--max-warnings=0",
-          "clean.ts",
-          file,
-        ],
+        process.execPath,
+        [oxlintBin, "--type-aware", "--max-warnings=0", "clean.ts", file],
         {
           cwd: fixture,
           encoding: "utf8",
-          timeout: 10_000,
+          timeout: 30_000,
         },
+      );
+      assert.ifError(result.error);
+      return { status: result.status, output: result.stdout + result.stderr };
+    };
+    const guard = () => {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(repositoryRoot, "scripts/check-disable-directives.ts")],
+        { cwd: fixture, encoding: "utf8", timeout: 30_000 },
       );
       assert.ifError(result.error);
       return { status: result.status, output: result.stdout + result.stderr };
@@ -351,11 +491,13 @@ test("Bun lint enforces repository rules and ignores", () => {
       if (file === "Killeros.ts" || file.startsWith("killeros/")) {
         assert.match(
           output,
-          /no-restricted-imports.*spawnSync.*Start child processes asynchronously; a synchronous call freezes Pi's terminal\./u,
+          /no-restricted-imports[\s\S]*?spawnSync[\s\S]*?Start child processes asynchronously; a synchronous call freezes Pi's terminal\./u,
         );
         assert.deepEqual(
           [
-            ...output.matchAll(/no-restricted-properties.*?'(toLocale\w+)'/gu),
+            ...output.matchAll(
+              /no-restricted-properties[\s\S]*?'(toLocale\w+)'/gu,
+            ),
           ].map(([, property]) => property),
           ["toLocaleLowerCase", "toLocaleUpperCase"],
         );
@@ -399,24 +541,69 @@ test("Bun lint enforces repository rules and ignores", () => {
     const valid = lint("Killeros.ts");
     assert.equal(valid.status, 0, valid.output);
 
+    const cleanGuard = guard();
+    assert.equal(cleanGuard.status, 0, cleanGuard.output);
+
+    const oxlintDisable = ["oxlint", "disable"].join("-");
+    const eslintDisable = ["eslint", "disable"].join("-");
+
     writeFileSync(
       entryFixture,
       accepted +
         [
-          "/* oxlint-disable killeros/no-comments */",
-          "// oxlint-disable killeros/no-comments",
-          "// eslint-disable killeros/no-comments",
-          allowed,
-          "export const added = /* block comment */ 1; // line comment",
+          `// ${eslintDisable}-next-line killeros/no-comments`,
+          "// banned after an eslint directive",
+          "",
         ].join("\n"),
     );
-    const invalid = lint("Killeros.ts");
-    assert.equal(invalid.status, 1, invalid.output);
+    const eslintDirective = lint("Killeros.ts");
+    assert.equal(eslintDirective.status, 1, eslintDirective.output);
     assert.equal(
-      [...invalid.output.matchAll(/killeros\(no-comments\)/gu)].length,
-      6,
-      invalid.output,
+      [...eslintDirective.output.matchAll(/killeros\(no-comments\)/gu)].length,
+      2,
+      eslintDirective.output,
     );
+    assert.match(eslintDirective.output, /Disable directives are banned/u);
+    assert.match(eslintDirective.output, /Remove this source comment/u);
+
+    writeFileSync(
+      entryFixture,
+      accepted +
+        [
+          `// ${oxlintDisable}-next-line killeros/no-comments`,
+          "// banned after an oxlint directive",
+          "",
+        ].join("\n"),
+    );
+    const oxlintDirective = lint("Killeros.ts");
+    assert.equal(oxlintDirective.status, 1, oxlintDirective.output);
+    assert.equal(
+      [...oxlintDirective.output.matchAll(/killeros\(no-comments\)/gu)].length,
+      1,
+      oxlintDirective.output,
+    );
+    assert.match(oxlintDirective.output, /Disable directives are banned/u);
+
+    writeFileSync(
+      entryFixture,
+      accepted +
+        [`/* ${oxlintDisable} */`, "export const shielded = 1;", ""].join("\n"),
+    );
+    const blocked = guard();
+    assert.equal(blocked.status, 1, blocked.output);
+    assert.match(blocked.output, /Disable directives are banned/u);
+    assert.match(blocked.output, /Killeros\.ts:/u);
+
+    writeFileSync(
+      entryFixture,
+      accepted +
+        ["/*", ` ${oxlintDisable}`, " */", "export const hidden = 1;", ""].join(
+          "\n",
+        ),
+    );
+    const multiline = guard();
+    assert.equal(multiline.status, 1, multiline.output);
+    assert.match(multiline.output, /Killeros\.ts:\d+:/u);
 
     writeFileSync(entryFixture, "export const cleaned = 1;\n");
     const stale = lint("Killeros.ts");
@@ -460,6 +647,7 @@ test("Bun lint enforces repository rules and ignores", () => {
       }
     }
   } finally {
+    if (existsSync(fixtureModules)) unlinkSync(fixtureModules);
     rmSync(fixture, { recursive: true, force: true });
   }
 });
@@ -552,18 +740,31 @@ test("CI, CodeQL, and releases pin remote actions and Node.js", () => {
   assert.doesNotMatch(ci, /github\/codeql-action/u);
 });
 
-test("CI runs Bun quality jobs in parallel and aggregates their results", () => {
-  const typecheck = "bun check --no-script";
-  const lint = "bun lint --no-script --type-aware --max-warnings=0 .";
-  const format = "bun fmt --no-script --check";
+test("CI runs pnpm quality jobs in parallel and aggregates their results", () => {
+  const typecheck = "tsc --noEmit -p tsconfig.json";
+  const lint =
+    "oxlint --type-aware --max-warnings=0 . && node scripts/check-disable-directives.ts";
+  const format = "oxfmt --check";
   assert.equal(
     packageJson.scripts.check,
     [typecheck, lint, format].join(" && "),
   );
-  assert.equal(packageJson.scripts.test, "bun scripts/test-suite.ts");
+  assert.equal(packageJson.scripts.typecheck, typecheck);
+  assert.equal(packageJson.scripts.lint, lint);
+  assert.equal(packageJson.scripts.fmt, "oxfmt");
+  assert.equal(packageJson.scripts["fmt:check"], format);
+  assert.equal(
+    packageJson.scripts["benchmark:change-receipt"],
+    "node --test --experimental-strip-types ./test/ChangeReceipt.bench.ts",
+  );
+  assert.equal(packageJson.scripts.test, "node scripts/test-suite.ts");
   assert.equal(
     packageJson.scripts["test:changed"],
-    "bun scripts/test-changed.ts",
+    "node scripts/test-changed.ts",
+  );
+  assert.doesNotMatch(
+    ci,
+    /\bbun\b|bunfig|setup-bun|oven-sh|package-lock\.json/iu,
   );
   const jobs = ci.slice(ci.search(/^jobs:\s*$/mu));
   assert.deepEqual(
@@ -597,48 +798,62 @@ test("CI runs Bun quality jobs in parallel and aggregates their results", () => 
         /^    if: .*needs\.plan\.outputs\.pi-latest-full-suite == 'true'/mu,
       );
     if (job.startsWith("pi-latest")) {
-      const platformFlag = job === "pi-latest-check" ? " --force" : "";
       assert.ok(
-        source.includes(
-          `npm install${platformFlag} --ignore-scripts --no-audit --no-fund --no-save --package-lock=false "\${packages[@]}"`,
-        ),
+        source.includes('pnpm add -D --ignore-scripts "${packages[@]}"'),
+        job,
       );
+      assert.doesNotMatch(source, /npm install[^\n]*no-save/u, job);
     }
   }
   for (const job of [
     "typecheck",
     "lint",
+    "format",
     "quality-tests",
     "pi-latest-check",
     "pi-latest-tests",
   ]) {
     const source = ciJob(job);
-    assert.match(source, /bun-version: canary/u);
-    assert.match(source, /uses: actions\/cache@[a-f0-9]{40}/u);
-    assert.match(source, /path: ~\/\.bun\/install\/cache/u);
-    assert.match(source, /bun install --frozen-lockfile --ignore-scripts/u);
+    assert.match(source, /uses: pnpm\/action-setup@[a-f0-9]{40}/u, job);
+    assert.match(source, /cache: pnpm/u, job);
     assert.match(
       source,
-      /git diff --exit-code -- package\.json package-lock\.json/u,
+      /pnpm install --frozen-lockfile --ignore-scripts/u,
+      job,
+    );
+    assert.doesNotMatch(source, /bun install|npm ci /u, job);
+  }
+  for (const job of [
+    "typecheck",
+    "lint",
+    "format",
+    "quality-tests",
+    "pi-latest-tests",
+  ]) {
+    assert.match(
+      ciJob(job),
+      /git diff --exit-code -- package\.json pnpm-lock\.yaml/u,
+      job,
     );
   }
-  assert.ok(ciJob("typecheck").includes(`run: ${typecheck}`));
-  assert.ok(ciJob("lint").includes(`run: ${lint}`));
-  assert.ok(ciJob("format").includes(`run: ${format}`));
+  assert.match(ciJob("pi-latest-check"), /Restore package files/u);
+  assert.match(ciJob("pi-latest-tests"), /Restore package files/u);
+  assert.ok(ciJob("typecheck").includes("run: pnpm run typecheck"));
+  assert.ok(ciJob("lint").includes("run: pnpm run lint"));
+  assert.ok(ciJob("format").includes("run: pnpm run fmt:check"));
   const latest = ciJob("pi-latest-check").replaceAll("\r\n", "\n");
   assert.match(latest, /^    name: Pi compatibility \(latest\)$/mu);
   assert.match(latest, /^    if: needs\.plan\.outputs\.skip != 'true'$/mu);
   assert.match(
     latest,
-    /Verify resolved Pi packages match the lockfile\s+if: needs\.plan\.outputs\.pi-latest-full-suite == 'false'[\s\S]+package-lock\.json/u,
+    /Verify resolved Pi packages match the lockfile\s+if: needs\.plan\.outputs\.pi-latest-full-suite == 'false'[\s\S]+pnpm-lock\.yaml/u,
   );
   for (const step of [
+    "Set up pnpm",
     "Set up Node.js",
-    "Set up Bun",
-    "Cache Bun packages",
     "Install locked dependencies",
     "Install matched Pi packages",
-    "Verify package files are unchanged",
+    "Verify matched Pi packages",
     "Type check and lint against matched Pi",
   ]) {
     assert.ok(
@@ -652,25 +867,25 @@ test("CI runs Bun quality jobs in parallel and aggregates their results", () => 
   assert.match(gate, /false\)\s+expected=success/u);
   assert.match(gate, /test "\$PI_LATEST_CHECK_RESULT" = "\$expected"/u);
   assert.match(gate, /test "\$PI_LATEST_TESTS_RESULT" = "\$latest"/u);
-  assert.ok(latest.includes(`${typecheck} &`));
-  assert.ok(latest.includes(`${lint} &`));
+  assert.ok(latest.includes("pnpm run typecheck &"));
+  assert.ok(latest.includes("pnpm run lint &"));
   assert.match(
     latest,
     /wait "\$check_pid" \|\| status=1\s+wait "\$lint_pid" \|\| status=1\s+exit "\$status"/u,
   );
   assert.match(
     ciJob("audit-and-release"),
-    /npm audit --audit-level=moderate --package-lock-only --ignore-scripts --no-fund/u,
+    /pnpm audit --audit-level=moderate/u,
   );
-  for (const job of ["format", "audit-and-release", "publication-lifecycle"]) {
-    assert.doesNotMatch(ciJob(job), /bun install|npm ci/u);
-  }
+  assert.doesNotMatch(ciJob("audit-and-release"), /(?:^|\s)npm audit/u);
+  assert.doesNotMatch(ciJob("audit-and-release"), /pnpm install/u);
 });
 
 test("planned shards use reachable PR tests and repeat the full suite for matched newer Pi", () => {
   const plan = ciJob("plan");
   assert.match(plan, /fetch-depth: 2/u);
-  assert.match(plan, /bun-version: canary/u);
+  assert.doesNotMatch(plan, /bun-version|setup-bun|oven-sh/u);
+  assert.match(plan, /node scripts\/test-changed\.ts --ci-plan/u);
   const caps =
     /max_shards=(\d+)\s+if \[\[ "\$PI_LATEST_FULL_SUITE" == true \]\]; then\s+max_shards=(\d+)\s+fi/u.exec(
       plan,
@@ -709,10 +924,8 @@ test("planned shards use reachable PR tests and repeat the full suite for matche
   );
   for (const name of Object.keys(packageJson.peerDependencies))
     assert.ok(plan.includes(`"${name}":`));
-  assert.match(
-    plan,
-    /version !== locked\["node_modules\/" \+ name\]\?\.version/u,
-  );
+  assert.match(plan, /version !== locked\[name\]/u);
+  assert.match(plan, /readFileSync\("pnpm-lock\.yaml"/u);
   for (const [job, prefix] of [
     ["quality-tests", ""],
     ["pi-latest-tests", "pi-latest-"],
@@ -729,7 +942,7 @@ test("planned shards use reachable PR tests and repeat the full suite for matche
       assert.ok(source.includes(`needs.plan.outputs.${prefix}${output}`));
     }
     assert.ok(source.includes(`fromJSON(needs.plan.outputs.${prefix}shards)`));
-    assert.match(source, /bun scripts\/test-suite\.ts --shard /u);
+    assert.match(source, /node scripts\/test-suite\.ts --shard /u);
     assert.match(
       source,
       /--files="\$TEST_FILES" --lifecycles="\$TEST_LIFECYCLES"/u,
@@ -926,7 +1139,8 @@ test("GitHub releases require green current main and consistent package provenan
     /if \[\[ "\$pending" == true \]\]; then\s+echo "publish=false" >> "\$GITHUB_OUTPUT"\s+exit 0/u,
   );
   assert.match(release, /PREVIOUS_VERSION.*VERSION/su);
-  assert.match(release, /packageJson\.version !== packageLock\.version/u);
+  assert.doesNotMatch(release, /package-lock\.json/u);
+  assert.match(release, /Unsupported release version/u);
   assert.match(release, /scripts\/release-notes\.ts CHANGELOG\.md/u);
   assert.match(release, /> "\$RUNNER_TEMP\/killeros-release-notes\.md"/u);
   assert.match(

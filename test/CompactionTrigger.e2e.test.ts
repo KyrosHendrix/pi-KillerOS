@@ -45,9 +45,11 @@ type ProviderResponse =
   | { kind: "text"; content: string; usageTokens?: number }
   | { kind: "goal"; decision: JsonObject; usageTokens?: number };
 type ProviderReply =
-  ProviderResponse | { kind: "error"; status: number; message: string };
+  | ProviderResponse
+  | { kind: "error"; status: number; message: string };
 type ProviderPlan =
-  ProviderReply | { kind: "held"; barrier: Barrier; response: ProviderReply };
+  | ProviderReply
+  | { kind: "held"; barrier: Barrier; response: ProviderReply };
 type ProviderObservation = {
   index: number;
   body: JsonObject;

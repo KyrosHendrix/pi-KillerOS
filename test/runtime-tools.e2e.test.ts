@@ -34,7 +34,8 @@ type SessionMode = "tui" | "rpc";
 type CodemodeMode = "disabled" | "on" | "only";
 type ProviderCall = { name: string; arguments: JsonRecord };
 type ProviderStep =
-  { kind: "text"; content: string } | { kind: "calls"; calls: ProviderCall[] };
+  | { kind: "text"; content: string }
+  | { kind: "calls"; calls: ProviderCall[] };
 type FixtureEvent = JsonRecord;
 
 type TestCounts = {

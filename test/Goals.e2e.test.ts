@@ -82,7 +82,8 @@ type RpcBatch = {
 };
 type SavedGoalEntry = { id: string; event: string; state: RecordValue | null };
 type PromiseOutcome<T> =
-  { kind: "resolved"; value: T } | { kind: "rejected"; error: unknown };
+  | { kind: "resolved"; value: T }
+  | { kind: "rejected"; error: unknown };
 type RpcWaiter = {
   count: number;
   resolve(request: ProviderRequest): void;

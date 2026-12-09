@@ -236,7 +236,8 @@ test(
       const after = rpc.currentSequence;
       const prompt = rpc.command("prompt", { message }, { signal: t.signal });
       type PromptOutcome =
-        { kind: "success" } | { kind: "failure"; error: unknown };
+        | { kind: "success" }
+        | { kind: "failure"; error: unknown };
       const promptOutcome: Promise<PromptOutcome> = prompt.then(
         (): PromptOutcome => ({ kind: "success" }),
         (error: unknown): PromptOutcome => ({ kind: "failure", error }),
