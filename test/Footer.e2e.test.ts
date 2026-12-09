@@ -929,7 +929,8 @@ test(
     );
     let terminal: PiTerminalProcess | undefined;
     let terminalClose:
-      Awaited<ReturnType<PiTerminalProcess["close"]>> | undefined;
+      | Awaited<ReturnType<PiTerminalProcess["close"]>>
+      | undefined;
     let failure: unknown;
     const cleanupFailures: unknown[] = [];
     const screens: Record<string, string> = {};

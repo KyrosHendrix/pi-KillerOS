@@ -17,7 +17,7 @@ import {
   repositoryRoot,
   createFamily,
   git,
-  initRepository,
+  initCleanRepository,
 } from "./support/ReceiptGitScenario.ts";
 
 const contents = new Map([
@@ -79,7 +79,7 @@ for (const autoCrlf of ["false", "true", "input"] as const) {
       const family = createFamily(repositoryRoot, `conversion-${autoCrlf}`);
       try {
         await withIsolatedHome(family.directory, async () => {
-          initRepository(family.project);
+          initCleanRepository(family.project);
           git(family.project, "config", "core.autocrlf", autoCrlf);
           git(family.project, "config", "core.safecrlf", "false");
           const cases: Array<{ file: string; content: string }> = [];

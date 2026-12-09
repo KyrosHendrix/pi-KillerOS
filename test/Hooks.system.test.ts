@@ -120,6 +120,22 @@ async function startProcess(t: TestContext, source = "") {
   return { child, closed };
 }
 
+function refusingTermination(
+  owned: Awaited<ReturnType<typeof startProcess>>,
+  signals: Array<NodeJS.Signals | number | undefined>,
+): HookProcess {
+  return () => ({
+    stdout: owned.child.stdout,
+    stderr: owned.child.stderr,
+    on: (event, listener) => owned.child.on(event, listener),
+    once: (event, listener) => owned.child.once(event, listener),
+    kill: (signal) => {
+      signals.push(signal);
+      return true;
+    },
+  });
+}
+
 function timeoutCount(): number {
   return process
     .getActiveResourcesInfo()
@@ -127,7 +143,7 @@ function timeoutCount(): number {
 }
 
 test(
-  "Exported executeHook enforces real timeout, abort, and resource cleanup contracts",
+  "Exported executeHook completes real children and spawns none when pre-aborted",
   {
     timeout: 30_000,
   },
@@ -197,19 +213,50 @@ test(
       exitUnconfirmed: false,
     });
 
+    const baseline = timeoutCount();
+    const fast = await executeHook({
+      command: `"${nodeExecutable()}" -e "process.exit(0)"`,
+      cwd: process.cwd(),
+      environment: {},
+      timeoutMs: 5_000,
+      spawnProcess: (text, options) => {
+        childLaunches += 1;
+        return spawn(text, options);
+      },
+    });
+    assert.equal(fast.code, 0);
+    assert.equal(fast.timedOut, false);
+    assert.equal(fast.exitUnconfirmed, false);
+    assert.equal(
+      timeoutCount(),
+      baseline,
+      "a fast actual child leaves no hook timer",
+    );
+    assert.equal(childLaunches, 2);
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "HK-03",
+        piLaunches: 0,
+        primaryChildLaunches: childLaunches,
+        boundary:
+          "public root executeHook with real processes; PID withholding is an explicit adapter fault model",
+        remaining: "synchronous-completion adapter ordering belongs to HK-05",
+      }),
+    );
+  },
+);
+
+test(
+  "Exported executeHook reports a surviving child on timeout and cancellation and releases its timers",
+  {
+    timeout: 30_000,
+  },
+  async (t) => {
+    let childLaunches = 0;
     const stuck = await startProcess(t);
     childLaunches += 1;
     const signals: Array<NodeJS.Signals | number | undefined> = [];
-    const refuseTermination: HookProcess = () => ({
-      stdout: stuck.child.stdout,
-      stderr: stuck.child.stderr,
-      on: (event, listener) => stuck.child.on(event, listener),
-      once: (event, listener) => stuck.child.once(event, listener),
-      kill: (signal) => {
-        signals.push(signal);
-        return true;
-      },
-    });
+    const refuseTermination = refusingTermination(stuck, signals);
     const timeoutsBeforeStuck = timeoutCount();
     const stuckResult = await executeHook({
       command: "owned adapter",
@@ -259,8 +306,28 @@ test(
     );
     stuck.child.stdin.end();
     await stuck.closed;
+    assert.equal(childLaunches, 1);
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "HK-03",
+        piLaunches: 0,
+        primaryChildLaunches: childLaunches,
+        boundary:
+          "public root executeHook with real processes; PID withholding is an explicit adapter fault model",
+        remaining: "synchronous-completion adapter ordering belongs to HK-05",
+      }),
+    );
+  },
+);
 
-    for (const stage of ["running", "during-spawn"] as const) {
+for (const stage of ["running", "during-spawn"] as const) {
+  test(
+    `Exported executeHook cancellation (${stage}) releases its timers`,
+    {
+      timeout: 30_000,
+    },
+    async (t) => {
+      let childLaunches = 0;
       const owned = await startProcess(t);
       childLaunches += 1;
       const controller = new AbortController();
@@ -300,40 +367,20 @@ test(
         baseline,
         `${stage}: cancellation releases its timers`,
       );
-    }
-
-    const baseline = timeoutCount();
-    const fast = await executeHook({
-      command: `"${nodeExecutable()}" -e "process.exit(0)"`,
-      cwd: process.cwd(),
-      environment: {},
-      timeoutMs: 5_000,
-      spawnProcess: (text, options) => {
-        childLaunches += 1;
-        return spawn(text, options);
-      },
-    });
-    assert.equal(fast.code, 0);
-    assert.equal(fast.timedOut, false);
-    assert.equal(fast.exitUnconfirmed, false);
-    assert.equal(
-      timeoutCount(),
-      baseline,
-      "a fast actual child leaves no hook timer",
-    );
-    assert.equal(childLaunches, 5);
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "HK-03",
-        piLaunches: 0,
-        primaryChildLaunches: childLaunches,
-        boundary:
-          "public root executeHook with real processes; PID withholding is an explicit adapter fault model",
-        remaining: "synchronous-completion adapter ordering belongs to HK-05",
-      }),
-    );
-  },
-);
+      assert.equal(childLaunches, 1);
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "HK-03",
+          piLaunches: 0,
+          primaryChildLaunches: childLaunches,
+          boundary:
+            "public root executeHook with real processes; PID withholding is an explicit adapter fault model",
+          remaining: "synchronous-completion adapter ordering belongs to HK-05",
+        }),
+      );
+    },
+  );
+}
 
 async function startTree(t: TestContext, directory: string) {
   mkdirSync(directory);
@@ -430,7 +477,7 @@ async function startTree(t: TestContext, directory: string) {
 }
 
 test(
-  "Windows hook cleanup terminates descendants or reports bounded uncertainty",
+  "Windows hook cleanup terminates descendants with empty PATH",
   { timeout: 30_000 },
   async (t) => {
     const root = mkdtempSync(
@@ -481,6 +528,7 @@ test(
       }
     `,
       );
+      let childLaunches = 0;
       const emptyPath = await run(
         nodeExecutable(),
         ["--experimental-strip-types", emptyPathConsumer],
@@ -491,6 +539,7 @@ test(
           windowsHide: true,
         },
       );
+      childLaunches += 1;
       const emptyPathResult: unknown = JSON.parse(emptyPath.stdout);
       assert.ok(
         typeof emptyPathResult === "object" &&
@@ -500,9 +549,50 @@ test(
           "callerPath" in emptyPathResult &&
           emptyPathResult.callerPath === "",
       );
-      let childLaunches = 3;
+      const reportedPids: unknown =
+        typeof emptyPathResult === "object" &&
+        emptyPathResult !== null &&
+        "pids" in emptyPathResult
+          ? emptyPathResult.pids
+          : undefined;
+      assert.ok(
+        Array.isArray(reportedPids),
+        "the empty-PATH consumer reports the PIDs it launched",
+      );
+      childLaunches += reportedPids.length;
+      assert.equal(childLaunches, 3);
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "HK-04",
+          piLaunches: 0,
+          primaryChildLaunches: childLaunches,
+          termination:
+            "absolute Windows taskkill; natural shell tree and explicit shell-close/PID-withholding adapters",
+          negativeBarrier:
+            "natural confirmed cleanup checks every PID before release or manual stop; disabled cleanup writes after release",
+          cleanup: "all owned PIDs reaped",
+        }),
+      );
+    } finally {
+      t.after(async () => {
+        await removeDirectoryEventually(root);
+        assert.equal(existsSync(root), false);
+      });
+    }
+  },
+);
+
+test(
+  "Windows hook cleanup terminates natural shell tree descendants",
+  { timeout: 30_000 },
+  async (t) => {
+    const root = mkdtempSync(
+      path.join(import.meta.dirname, "../node_modules/.killeros-hook-trees-"),
+    );
+    try {
+      let childLaunches = 0;
       const naturalTree = await startTree(t, path.join(root, "natural-shell"));
-      childLaunches += 3;
+      childLaunches += naturalTree.pids.length;
       assert.ok(naturalTree.shell.pid, "the natural hook has a real shell PID");
       assert.equal(
         naturalTree.pids.length,
@@ -551,13 +641,44 @@ test(
       for (const pid of naturalTree.pids)
         await stopProcess(pid, naturalTree.exitedPids);
       await naturalTree.closed;
-      for (const variant of [
-        "shell-close",
-        "shell-close-cancel",
-        "disabled-cleanup",
-      ] as const) {
+      assert.equal(childLaunches, 3);
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "HK-04",
+          piLaunches: 0,
+          primaryChildLaunches: childLaunches,
+          termination:
+            "absolute Windows taskkill; natural shell tree and explicit shell-close/PID-withholding adapters",
+          negativeBarrier:
+            "natural confirmed cleanup checks every PID before release or manual stop; disabled cleanup writes after release",
+          cleanup: "all owned PIDs reaped",
+        }),
+      );
+    } finally {
+      t.after(async () => {
+        await removeDirectoryEventually(root);
+        assert.equal(existsSync(root), false);
+      });
+    }
+  },
+);
+
+for (const variant of [
+  "shell-close",
+  "shell-close-cancel",
+  "disabled-cleanup",
+] as const) {
+  test(
+    `Windows hook cleanup terminates descendants (${variant})`,
+    { timeout: 30_000 },
+    async (t) => {
+      const root = mkdtempSync(
+        path.join(import.meta.dirname, "../node_modules/.killeros-hook-trees-"),
+      );
+      try {
+        let childLaunches = 0;
         const tree = await startTree(t, path.join(root, variant));
-        childLaunches += 3;
+        childLaunches += tree.pids.length;
         const controller = new AbortController();
         const spawnProcess: HookProcess = () => ({
           get pid() {
@@ -648,25 +769,25 @@ test(
         await stopProcess(tree.descendantPid, tree.exitedPids);
         for (const pid of tree.pids) await stopProcess(pid, tree.exitedPids);
         await tree.closed;
+        assert.equal(childLaunches, 3);
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "HK-04",
+            piLaunches: 0,
+            primaryChildLaunches: childLaunches,
+            termination:
+              "absolute Windows taskkill; natural shell tree and explicit shell-close/PID-withholding adapters",
+            negativeBarrier:
+              "natural confirmed cleanup checks every PID before release or manual stop; disabled cleanup writes after release",
+            cleanup: "all owned PIDs reaped",
+          }),
+        );
+      } finally {
+        t.after(async () => {
+          await removeDirectoryEventually(root);
+          assert.equal(existsSync(root), false);
+        });
       }
-      assert.equal(childLaunches, 15);
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: "HK-04",
-          piLaunches: 0,
-          primaryChildLaunches: childLaunches,
-          termination:
-            "absolute Windows taskkill; natural shell tree and explicit shell-close/PID-withholding adapters",
-          negativeBarrier:
-            "natural confirmed cleanup checks every PID before release or manual stop; disabled cleanup writes after release",
-          cleanup: "all owned PIDs reaped",
-        }),
-      );
-    } finally {
-      t.after(async () => {
-        await removeDirectoryEventually(root);
-        assert.equal(existsSync(root), false);
-      });
-    }
-  },
-);
+    },
+  );
+}

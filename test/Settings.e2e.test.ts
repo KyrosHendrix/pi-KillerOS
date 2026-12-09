@@ -74,7 +74,8 @@ type CommandAttempt = {
   response: Promise<PromiseOutcome<RecordValue>>;
 };
 type PromiseOutcome<T> =
-  { kind: "resolved"; value: T } | { kind: "rejected"; error: unknown };
+  | { kind: "resolved"; value: T }
+  | { kind: "rejected"; error: unknown };
 
 const externalIoExtensionSource = String.raw`import fs from "node:fs";
 import path from "node:path";
@@ -1279,7 +1280,7 @@ async function saveFailureIfNeeded(options: {
 }
 
 test(
-  "Settings updates derive from the current file and preserve unrelated fields",
+  "Settings /notification update derives from the current file and preserves unrelated fields",
   { timeout: 180_000 },
   async (t: TestContext) => {
     assert.equal(process.platform, "win32", "KillerOS supports Windows only");
@@ -1337,6 +1338,88 @@ test(
         "successful /notification update",
       );
       await closeOwnedProcess(notification);
+      assert.equal(
+        provider.requestCount,
+        0,
+        "Settings commands must not start model requests",
+      );
+      assert.deepEqual(provider.faults, []);
+      assert.equal(
+        captureEnvironment(),
+        environmentBefore,
+        "The test must not mutate the runner environment",
+      );
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "SET-01",
+          processModes: ["tui"],
+          piLaunches: owners.length,
+          providerRequests: provider.requestCount,
+          publicCommandVectors: ["/notification => On"],
+          settingsSidecarsAfterCompletion: settingsSidecars(agentDirectory),
+        }),
+      );
+    } catch (error) {
+      primaryError = error;
+    }
+
+    const cleanupErrors = await cleanupResources({
+      gates,
+      owners,
+      provider,
+      directory,
+    });
+    await saveFailureIfNeeded({
+      message:
+        "SET-01 /notification settings update scenario failed or did not clean up naturally",
+      primaryError,
+      cleanupErrors,
+      diagnostics: {
+        scenarioId: "SET-01",
+        mode: "tui",
+        node: process.version,
+        settingsPath,
+        settings:
+          settingsPath && existsSync(settingsPath)
+            ? readFileSync(settingsPath, "utf8").slice(0, 4_000)
+            : "missing",
+        providerRequests: provider?.requestCount ?? 0,
+        providerFaults: provider?.faults.slice(0, 8) ?? [],
+        processes: processSnapshot(owners),
+      },
+    });
+  },
+);
+
+test(
+  "Settings /auto-compact update derives from the current file, preserves unrelated fields, and leaves malformed settings byte-identical",
+  { timeout: 180_000 },
+  async (t: TestContext) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const environmentBefore = captureEnvironment();
+    const directory = mkdtempSync(
+      path.join(
+        repositoryRoot,
+        "node_modules",
+        ".killeros-settings-set-01-compaction-",
+      ),
+    );
+    const agentDirectory = path.join(directory, "agent");
+    const compactionProject = path.join(directory, "compaction-project");
+    mkdirSync(compactionProject);
+    const owners: OwnedProcess[] = [];
+    const gates: Gate[] = [];
+    let provider: ProviderProbe | undefined;
+    let settingsPath = "";
+    let primaryError: unknown;
+    try {
+      provider = await createProviderProbe();
+      settingsPath = writePiConfiguration(agentDirectory, provider.baseUrl, {
+        futureSetting: { retained: "settings-e2e" },
+        autoCompaction: { enabled: true, percentRemaining: 40 },
+        completionSound: true,
+      });
+      const extensionPath = writeExternalIoExtension(directory);
 
       const compactionHome = path.join(directory, "compaction-home");
       const compactionReady = path.join(
@@ -1408,12 +1491,11 @@ test(
       );
       t.diagnostic(
         JSON.stringify({
-          scenarioId: "SET-01",
-          processModes: ["tui", "tui"],
+          scenarioId: "SET-01B",
+          processModes: ["tui"],
           piLaunches: owners.length,
           providerRequests: provider.requestCount,
           publicCommandVectors: [
-            "/notification => On",
             "/auto-compact 70",
             "/auto-compact off with malformed settings",
           ],
@@ -1432,11 +1514,11 @@ test(
     });
     await saveFailureIfNeeded({
       message:
-        "SET-01 settings update scenario failed or did not clean up naturally",
+        "SET-01B /auto-compact settings update scenario failed or did not clean up naturally",
       primaryError,
       cleanupErrors,
       diagnostics: {
-        scenarioId: "SET-01",
+        scenarioId: "SET-01B",
         mode: "tui",
         node: process.version,
         settingsPath,
@@ -1642,7 +1724,7 @@ test(
 );
 
 test(
-  "Concurrent settings writers preserve every successful write and stale observers cannot remove a new lock",
+  "Concurrent settings writers preserve every successful write",
   { timeout: 360_000 },
   async (t: TestContext) => {
     assert.equal(process.platform, "win32", "KillerOS supports Windows only");
@@ -1655,16 +1737,12 @@ test(
     const gates: Gate[] = [];
     let provider: ProviderProbe | undefined;
     let contentionSettingsPath = "";
-    let staleSettingsPath = "";
     let primaryError: unknown;
     const phaseCounts = {
       contentionRpcWriters: 0,
       contentionTuiWriters: 0,
-      staleRaceRpcWriters: 0,
-      ownedDeadPidChildren: 0,
       publicCommandVectors: 0,
     };
-    let exitedPid: number | undefined;
 
     try {
       provider = await createProviderProbe();
@@ -1859,6 +1937,102 @@ test(
         contentionAgent,
         "completed concurrent public updates",
       );
+      assert.equal(
+        owners.length,
+        12,
+        "The contention scenario must launch twelve Pi processes",
+      );
+      assert.equal(
+        provider.requestCount,
+        0,
+        "Public settings commands must not start model requests",
+      );
+      assert.deepEqual(provider.faults, []);
+      assert.equal(
+        captureEnvironment(),
+        environmentBefore,
+        "The test must not mutate the runner environment",
+      );
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "SET-03",
+          processModes: ["rpc", "tui"],
+          piLaunches: owners.length,
+          phaseCounts,
+          publicCommandVectors: [
+            "11 RPC writers each run /auto-compact off and /auto-compact 70",
+            "one TUI writer selects /notification On",
+            "two final normalization commands preserve enabled=false and percentRemaining=70",
+          ],
+          providerRequests: provider.requestCount,
+          contentionSettings: settingsAt(
+            contentionSettingsPath,
+            "contention final state",
+          ),
+          contentionSidecars: settingsSidecars(contentionAgent),
+        }),
+      );
+    } catch (error) {
+      primaryError = error;
+    }
+
+    const cleanupErrors = await cleanupResources({
+      gates,
+      owners,
+      provider,
+      directory,
+    });
+    await saveFailureIfNeeded({
+      message:
+        "SET-03 concurrent settings writers scenario failed or did not clean up naturally",
+      primaryError,
+      cleanupErrors,
+      diagnostics: {
+        scenarioId: "SET-03",
+        mode: "rpc and tui",
+        node: process.version,
+        contentionSettingsPath,
+        phaseCounts,
+        contentionSettings:
+          contentionSettingsPath && existsSync(contentionSettingsPath)
+            ? readFileSync(contentionSettingsPath, "utf8").slice(0, 4_000)
+            : "missing",
+        providerRequests: provider?.requestCount ?? 0,
+        providerFaults: provider?.faults.slice(0, 8) ?? [],
+        processes: processSnapshot(owners),
+      },
+    });
+  },
+);
+
+test(
+  "Stale observers cannot remove a new settings lock",
+  { timeout: 180_000 },
+  async (t: TestContext) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const environmentBefore = captureEnvironment();
+    const directory = mkdtempSync(
+      path.join(
+        repositoryRoot,
+        "node_modules",
+        ".killeros-settings-set-03-stale-",
+      ),
+    );
+    const owners: OwnedProcess[] = [];
+    const gates: Gate[] = [];
+    let provider: ProviderProbe | undefined;
+    let staleSettingsPath = "";
+    let primaryError: unknown;
+    const phaseCounts = {
+      staleRaceRpcWriters: 0,
+      ownedDeadPidChildren: 0,
+      publicCommandVectors: 0,
+    };
+    let exitedPid: number | undefined;
+
+    try {
+      provider = await createProviderProbe();
+      const extensionPath = writeExternalIoExtension(directory);
 
       const staleAgent = path.join(directory, "stale-agent");
       const staleObserverProject = path.join(directory, "stale-observer");
@@ -2092,8 +2266,8 @@ test(
       assertNoSettingsSidecars(staleAgent, "completed stale-owner race writes");
       assert.equal(
         owners.length,
-        14,
-        "SET-03 must launch twelve contention and two stale-race Pi processes",
+        2,
+        "The stale-race scenario must launch two Pi processes",
       );
       assert.equal(
         provider.requestCount,
@@ -2108,28 +2282,20 @@ test(
       );
       t.diagnostic(
         JSON.stringify({
-          scenarioId: "SET-03",
-          processModes: ["rpc", "tui"],
+          scenarioId: "SET-03B",
+          processModes: ["rpc"],
           piLaunches: owners.length,
           phaseCounts,
           exitedPid,
           publicCommandVectors: [
-            "11 RPC writers each run /auto-compact off and /auto-compact 70",
-            "one TUI writer selects /notification On",
-            "two final normalization commands preserve enabled=false and percentRemaining=70",
             "stale-observer RPC /auto-compact off",
             "replacement RPC /auto-compact 70",
           ],
           providerRequests: provider.requestCount,
-          contentionSettings: settingsAt(
-            contentionSettingsPath,
-            "contention final state",
-          ),
           staleRaceSettings: settingsAt(
             staleSettingsPath,
             "stale-race final state",
           ),
-          contentionSidecars: settingsSidecars(contentionAgent),
           staleRaceSidecars: settingsSidecars(staleAgent),
         }),
       );
@@ -2145,21 +2311,16 @@ test(
     });
     await saveFailureIfNeeded({
       message:
-        "SET-03 settings concurrency scenario failed or did not clean up naturally",
+        "SET-03B stale-observer settings scenario failed or did not clean up naturally",
       primaryError,
       cleanupErrors,
       diagnostics: {
-        scenarioId: "SET-03",
-        mode: "rpc and tui",
+        scenarioId: "SET-03B",
+        mode: "rpc",
         node: process.version,
-        contentionSettingsPath,
         staleSettingsPath,
         phaseCounts,
         exitedPid,
-        contentionSettings:
-          contentionSettingsPath && existsSync(contentionSettingsPath)
-            ? readFileSync(contentionSettingsPath, "utf8").slice(0, 4_000)
-            : "missing",
         staleRaceSettings:
           staleSettingsPath && existsSync(staleSettingsPath)
             ? readFileSync(staleSettingsPath, "utf8").slice(0, 4_000)

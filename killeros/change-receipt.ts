@@ -31,7 +31,9 @@ export const CHANGE_UNAVAILABLE_REASONS = [
   "too-large",
   "error",
 ] as const satisfies readonly (
-  "not-git" | "head-changed" | PassiveGitFailure["reason"]
+  | "not-git"
+  | "head-changed"
+  | PassiveGitFailure["reason"]
 )[];
 type ChangeUnavailableReason = (typeof CHANGE_UNAVAILABLE_REASONS)[number];
 

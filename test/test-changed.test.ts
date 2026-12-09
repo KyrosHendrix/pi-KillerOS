@@ -29,7 +29,6 @@ import {
   estimateShardWallSeconds,
   selectedUnits,
 } from "../scripts/test-suite.ts";
-import { isBunRuntime } from "./support/NodeRuntime.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const modules = readdirSync(new URL("../killeros/", import.meta.url))
@@ -39,10 +38,7 @@ const testFiles = readdirSync(new URL("./", import.meta.url))
   .filter((file) => /\.test\.[cm]?ts$/u.test(file))
   .map((file) => `test/${file}`)
   .sort();
-const cli = [
-  ...(isBunRuntime() ? [] : ["--experimental-strip-types"]),
-  "scripts/test-changed.ts",
-];
+const cli = ["scripts/test-changed.ts"];
 
 test("changed-test selection maps every KillerOS module to existing tests", () => {
   assert.deepEqual(
@@ -275,10 +271,25 @@ test("global CI inputs and the full override select the entire runnable suite", 
   ])
     assert.ok(isFullSuiteChange([file]), file);
   assert.ok(!isFullSuiteChange(["README.md", "test/Theme.test.ts"]));
-  const changed = ["killeros/codex-fast.ts", "bunfig.toml"];
+  assert.ok(!hostFiles.includes("bunfig.toml"));
+  assert.ok(!hostFiles.includes("package-lock.json"));
+  for (const file of [
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".oxlintrc.json",
+    ".oxfmtrc.json",
+  ]) {
+    assert.ok(hostFiles.includes(file), file);
+    assert.ok(fullSuiteFiles.has(file), file);
+    assert.ok(
+      selectTests([file]).includes("test/PiExtensionContract.test.ts"),
+      file,
+    );
+  }
+  const changed = ["killeros/codex-fast.ts", "pnpm-lock.yaml"];
   const plan = ciPlan(changed, planOptions);
   assert.equal(plan.fullSuite, true);
-  assert.match(plan.reason, /bunfig\.toml/u);
+  assert.match(plan.reason, /pnpm-lock\.yaml/u);
   assert.deepEqual(plan.files, testFiles);
   assert.equal(plan.shardCount, planOptions.maxShards);
   assert.deepEqual(

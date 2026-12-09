@@ -1077,9 +1077,22 @@ test(
         true,
         "The selected Pi CLI bundle must exist in the installed test dependency set",
       );
-      assert.equal(
-        realpathSync.native(cliPath),
-        cliPath,
+      const resolvedCliPath = realpathSync.native(cliPath);
+      const resolvedNodeModules = realpathSync.native(
+        path.join(repositoryRoot, "node_modules"),
+      );
+      const cliSuffix = path.join(
+        "@earendil-works",
+        "pi-coding-agent",
+        "dist",
+        "bundle",
+        "cli.js",
+      );
+      assert.ok(
+        resolvedCliPath
+          .toLowerCase()
+          .startsWith(`${resolvedNodeModules.toLowerCase()}${path.sep}`) &&
+          resolvedCliPath.toLowerCase().endsWith(cliSuffix.toLowerCase()),
         "The CLI must not resolve through a global shim or another install",
       );
 

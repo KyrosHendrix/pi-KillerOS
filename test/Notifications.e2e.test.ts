@@ -51,9 +51,11 @@ type Fixture = {
 type ObserverEvent = JsonObject & { type: string };
 type ProviderObservation = { index: number; body: JsonObject; status?: number };
 type ProviderSuccess =
-  { kind: "text"; content: string } | { kind: "goal"; decision: JsonObject };
+  | { kind: "text"; content: string }
+  | { kind: "goal"; decision: JsonObject };
 type ProviderResponsePlan =
-  ProviderSuccess | { kind: "error"; status: number; message: string };
+  | ProviderSuccess
+  | { kind: "error"; status: number; message: string };
 type ProviderPlan =
   | ProviderResponsePlan
   | { kind: "held"; barrier: ProviderBarrier; response: ProviderSuccess };
@@ -1307,9 +1309,9 @@ async function runOneShotMode(options: {
 }
 
 test(
-  "Notification preference persists globally, defaults off, and rejects malformed settings",
+  "Notification completion sound preference lifecycle persists and preserves unrelated settings",
   {
-    timeout: 300_000,
+    timeout: 180_000,
   },
   async (t: TestContext) => {
     const scenarioId = "NOT-01";
@@ -1324,24 +1326,16 @@ test(
 
     let terminal: PiTerminalProcess | undefined;
     let tuiProvider: LocalProvider | undefined;
-    let rpc: PiRpcProcess | undefined;
-    let nestedFixture: Fixture | undefined;
     let primaryError: unknown;
     const cleanupErrors: unknown[] = [];
     const parser = createParserObservers();
     let piLaunches = 0;
     let requestCount = 0;
-    let notificationCommandRequests = 0;
     const processResults: Array<{
       mode: AgentMode;
       label: string;
       requests: number;
       naturalExit: boolean;
-    }> = [];
-    const savedSnapshots: Array<{
-      label: string;
-      bytes: string;
-      entries: string[];
     }> = [];
 
     try {
@@ -1551,6 +1545,157 @@ test(
         "preserving unrelated settings leaves no extra files",
       );
 
+      const mainTuiExitedNaturally = await closeTerminal(
+        terminal,
+        cleanupErrors,
+      );
+      terminal = undefined;
+      assert.equal(
+        mainTuiExitedNaturally,
+        true,
+        "the preference TUI exits without forced cleanup",
+      );
+      processResults.push({
+        mode: "tui",
+        label: "preference and malformed settings",
+        requests: tuiProvider.requests.length,
+        naturalExit: true,
+      });
+      await closeProvider(tuiProvider, cleanupErrors);
+      tuiProvider = undefined;
+      requestCount = processResults.reduce(
+        (total, result) => total + result.requests,
+        0,
+      );
+      assert.deepEqual(
+        processResults.map(({ mode }) => mode),
+        ["tui"],
+      );
+      assert.equal(
+        requestCount,
+        1,
+        "the TUI normal prompt makes one provider request",
+      );
+      assert.equal(piLaunches, 1, "NOT-01 launches the preference TUI process");
+      assert.equal(
+        parser.bells,
+        0,
+        "the disabled request and notification configuration never ring",
+      );
+    } catch (error) {
+      primaryError = error;
+    }
+
+    await closeTerminal(terminal, cleanupErrors);
+    await closeProvider(tuiProvider, cleanupErrors);
+    await removeFixture(fixture, cleanupErrors);
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      await reportFailure({
+        scenarioId,
+        message: "Notification preference E2E scenario failed",
+        errors: [
+          ...(primaryError === undefined ? [] : [primaryError]),
+          ...cleanupErrors,
+        ],
+        diagnostics: JSON.stringify(
+          {
+            node: process.version,
+            platform: process.platform,
+            piLaunches,
+            requestCount,
+            processResults,
+            parser: { titles: parser.titles.slice(-32), bells: parser.bells },
+            terminal: terminal?.diagnostics(),
+          },
+          null,
+          2,
+        ),
+      });
+    }
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId,
+        piLaunches,
+        providerRequests: requestCount,
+        processResults,
+        finalBellEvents: parser.bells,
+      }),
+    );
+  },
+);
+
+test(
+  "Notification completion sound rejects malformed settings without saving",
+  {
+    timeout: 300_000,
+  },
+  async (t: TestContext) => {
+    const scenarioId = "NOT-01-malformed";
+    const fixture = createFixture("preference-malformed");
+    const observerPath = path.join(fixture.root, "observer-extension.mjs");
+    writePiSettings(fixture.agent);
+    writeFileSync(
+      observerPath,
+      observerExtensionSource(fixture.observer),
+      "utf8",
+    );
+
+    let terminal: PiTerminalProcess | undefined;
+    let tuiProvider: LocalProvider | undefined;
+    let primaryError: unknown;
+    const cleanupErrors: unknown[] = [];
+    const parser = createParserObservers();
+    let piLaunches = 0;
+    let requestCount = 0;
+    const processResults: Array<{
+      mode: AgentMode;
+      label: string;
+      requests: number;
+      naturalExit: boolean;
+    }> = [];
+    const savedSnapshots: Array<{
+      label: string;
+      bytes: string;
+      entries: string[];
+    }> = [];
+
+    try {
+      tuiProvider = createLocalProvider();
+      await tuiProvider.ready;
+      writeModelSettings(fixture.agent, tuiProvider.baseUrl);
+      terminal = await startTerminal({
+        parser,
+        fixture,
+        observer: observerPath,
+        model: "notification-fixture/local",
+        tools: "read",
+      });
+      piLaunches += 1;
+      await waitForScreen(
+        terminal,
+        t.signal,
+        (screen) => screen.includes("KillerOS"),
+        "TUI startup",
+      );
+      const initialEvents = await waitForObserver(
+        fixture.observer,
+        (events) => countEvents(events, "session_start") === 1,
+        t.signal,
+        "initial TUI session_start",
+      );
+      assert.equal(lastEvent(initialEvents, "session_start").mode, "tui");
+      assert.equal(parser.bells, 0, "startup does not ring a preview");
+      const settingsPath = path.join(fixture.agent, "killeros.json");
+      assert.equal(
+        existsSync(settingsPath),
+        false,
+        "the notification preference is absent on first launch",
+      );
+      const savedAgentEntries = [
+        ...readdirSync(fixture.agent).sort(),
+        "killeros.json",
+      ].sort();
+
       const malformedInputs = [
         { label: "malformed JSON", bytes: "{broken" },
         { label: "null root", bytes: "null" },
@@ -1685,13 +1830,98 @@ test(
       );
       processResults.push({
         mode: "tui",
-        label: "preference and malformed settings",
+        label: "malformed settings",
         requests: tuiProvider.requests.length,
         naturalExit: true,
       });
       await closeProvider(tuiProvider, cleanupErrors);
       tuiProvider = undefined;
+      requestCount = processResults.reduce(
+        (total, result) => total + result.requests,
+        0,
+      );
+      assert.deepEqual(
+        processResults.map(({ mode }) => mode),
+        ["tui"],
+      );
+      assert.equal(
+        requestCount,
+        0,
+        "malformed settings handling makes no provider requests",
+      );
+      assert.equal(
+        piLaunches,
+        1,
+        "NOT-01 launches the malformed settings TUI process",
+      );
+      assert.equal(parser.bells, 0, "malformed settings handling never rings");
+    } catch (error) {
+      primaryError = error;
+    }
 
+    await closeTerminal(terminal, cleanupErrors);
+    await closeProvider(tuiProvider, cleanupErrors);
+    await removeFixture(fixture, cleanupErrors);
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      await reportFailure({
+        scenarioId,
+        message: "Notification malformed settings scenario failed",
+        errors: [
+          ...(primaryError === undefined ? [] : [primaryError]),
+          ...cleanupErrors,
+        ],
+        diagnostics: JSON.stringify(
+          {
+            node: process.version,
+            platform: process.platform,
+            piLaunches,
+            requestCount,
+            processResults,
+            savedSnapshots,
+            parser: { titles: parser.titles.slice(-32), bells: parser.bells },
+            terminal: terminal?.diagnostics(),
+          },
+          null,
+          2,
+        ),
+      });
+    }
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId,
+        piLaunches,
+        providerRequests: requestCount,
+        processResults,
+        malformedSettingsVectors: savedSnapshots.length,
+        savedSnapshots,
+        finalBellEvents: parser.bells,
+      }),
+    );
+  },
+);
+
+test(
+  "Notification completion sound creates a missing nested agent directory",
+  {
+    timeout: 120_000,
+  },
+  async (t: TestContext) => {
+    const scenarioId = "NOT-01-nested";
+    let terminal: PiTerminalProcess | undefined;
+    let nestedFixture: Fixture | undefined;
+    let primaryError: unknown;
+    const cleanupErrors: unknown[] = [];
+    const parser = createParserObservers();
+    let piLaunches = 0;
+    let requestCount = 0;
+    const processResults: Array<{
+      mode: AgentMode;
+      label: string;
+      requests: number;
+      naturalExit: boolean;
+    }> = [];
+
+    try {
       nestedFixture = createFixture(
         "nested-directory",
         path.join("parent-not-created", "nested-agent"),
@@ -1763,7 +1993,88 @@ test(
         requests: 0,
         naturalExit: true,
       });
+      requestCount = processResults.reduce(
+        (total, result) => total + result.requests,
+        0,
+      );
+      assert.deepEqual(
+        processResults.map(({ mode }) => mode),
+        ["tui"],
+      );
+      assert.equal(
+        requestCount,
+        0,
+        "creating the nested agent directory makes no provider requests",
+      );
+      assert.equal(
+        piLaunches,
+        1,
+        "NOT-01 launches the nested agent TUI process",
+      );
+      assert.equal(parser.bells, 0);
+    } catch (error) {
+      primaryError = error;
+    }
 
+    await closeTerminal(terminal, cleanupErrors);
+    await removeFixture(nestedFixture, cleanupErrors);
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      await reportFailure({
+        scenarioId,
+        message: "Notification nested agent directory scenario failed",
+        errors: [
+          ...(primaryError === undefined ? [] : [primaryError]),
+          ...cleanupErrors,
+        ],
+        diagnostics: JSON.stringify(
+          {
+            node: process.version,
+            platform: process.platform,
+            piLaunches,
+            requestCount,
+            processResults,
+            nestedFixture: nestedFixture?.root,
+            parser: { titles: parser.titles.slice(-32), bells: parser.bells },
+            terminal: terminal?.diagnostics(),
+          },
+          null,
+          2,
+        ),
+      });
+    }
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId,
+        piLaunches,
+        providerRequests: requestCount,
+        processResults,
+        finalBellEvents: parser.bells,
+      }),
+    );
+  },
+);
+
+test(
+  "Notification command in RPC mode errors without a provider request",
+  {
+    timeout: 180_000,
+  },
+  async (t: TestContext) => {
+    const scenarioId = "NOT-01-rpc";
+    let rpc: PiRpcProcess | undefined;
+    let primaryError: unknown;
+    const cleanupErrors: unknown[] = [];
+    let piLaunches = 0;
+    let requestCount = 0;
+    let notificationCommandRequests = 0;
+    const processResults: Array<{
+      mode: AgentMode;
+      label: string;
+      requests: number;
+      naturalExit: boolean;
+    }> = [];
+
+    try {
       const modeRpc = createFixture("mode-rpc");
       let rpcProvider: LocalProvider | undefined;
       try {
@@ -1961,7 +2272,82 @@ test(
         rpcProvider = undefined;
         await removeFixture(modeRpc, cleanupErrors);
       }
+      assert.deepEqual(
+        processResults.map(({ mode }) => mode),
+        ["rpc"],
+      );
+      assert.equal(
+        notificationCommandRequests,
+        0,
+        "non-TUI /notification commands make no provider requests",
+      );
+      assert.equal(
+        requestCount,
+        1,
+        "the RPC normal prompt makes one provider request",
+      );
+      assert.equal(piLaunches, 1, "NOT-01 launches the RPC process");
+    } catch (error) {
+      primaryError = error;
+    }
 
+    await closeRpc(rpc, cleanupErrors);
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      await reportFailure({
+        scenarioId,
+        message: "Notification RPC mode scenario failed",
+        errors: [
+          ...(primaryError === undefined ? [] : [primaryError]),
+          ...cleanupErrors,
+        ],
+        diagnostics: JSON.stringify(
+          {
+            node: process.version,
+            platform: process.platform,
+            piLaunches,
+            requestCount,
+            notificationCommandRequests,
+            processResults,
+            rpc: rpc?.diagnostics(),
+          },
+          null,
+          2,
+        ),
+      });
+    }
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId,
+        piLaunches,
+        providerRequests: requestCount,
+        notificationCommandRequests,
+        processResults,
+        nonTuiCommandNotice:
+          "RPC notification is observable; JSON and print expose no UI notification output",
+      }),
+    );
+  },
+);
+
+test(
+  "Notification command in JSON and print modes makes one request each",
+  {
+    timeout: 180_000,
+  },
+  async (t: TestContext) => {
+    const scenarioId = "NOT-01-one-shot";
+    let primaryError: unknown;
+    const cleanupErrors: unknown[] = [];
+    let piLaunches = 0;
+    let requestCount = 0;
+    const processResults: Array<{
+      mode: AgentMode;
+      label: string;
+      requests: number;
+      naturalExit: boolean;
+    }> = [];
+
+    try {
       for (const mode of ["json", "print"] as const) {
         const result = await runOneShotMode({ mode, signal: t.signal });
         piLaunches += 1;
@@ -1989,43 +2375,24 @@ test(
           );
         }
       }
-
       assert.deepEqual(
         processResults.map(({ mode }) => mode),
-        ["tui", "tui", "rpc", "json", "print"],
-      );
-      assert.equal(
-        notificationCommandRequests,
-        0,
-        "non-TUI /notification commands make no provider requests",
+        ["json", "print"],
       );
       assert.equal(
         requestCount,
-        4,
-        "the TUI, RPC, JSON, and print normal prompts make one provider request each",
+        2,
+        "the JSON and print normal prompts make one provider request each",
       );
-      assert.equal(
-        piLaunches,
-        5,
-        "NOT-01 launches normal TUI, nested TUI, RPC, JSON, and print processes",
-      );
-      assert.equal(
-        parser.bells,
-        0,
-        "the disabled request and notification configuration never ring",
-      );
+      assert.equal(piLaunches, 2, "NOT-01 launches JSON and print processes");
     } catch (error) {
       primaryError = error;
     }
 
-    await closeTerminal(terminal, cleanupErrors);
-    await closeProvider(tuiProvider, cleanupErrors);
-    await removeFixture(nestedFixture, cleanupErrors);
-    await removeFixture(fixture, cleanupErrors);
     if (primaryError !== undefined || cleanupErrors.length > 0) {
       await reportFailure({
         scenarioId,
-        message: "Notification preference E2E scenario failed",
+        message: "Notification JSON and print modes scenario failed",
         errors: [
           ...(primaryError === undefined ? [] : [primaryError]),
           ...cleanupErrors,
@@ -2036,12 +2403,7 @@ test(
             platform: process.platform,
             piLaunches,
             requestCount,
-            notificationCommandRequests,
             processResults,
-            nestedFixture: nestedFixture?.root,
-            savedSnapshots,
-            parser: { titles: parser.titles.slice(-32), bells: parser.bells },
-            terminal: terminal?.diagnostics(),
           },
           null,
           2,
@@ -2053,10 +2415,7 @@ test(
         scenarioId,
         piLaunches,
         providerRequests: requestCount,
-        notificationCommandRequests,
         processResults,
-        malformedSettingsVectors: savedSnapshots.length,
-        finalBellEvents: parser.bells,
         nonTuiCommandNotice:
           "RPC notification is observable; JSON and print expose no UI notification output",
       }),

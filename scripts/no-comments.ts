@@ -53,6 +53,13 @@ export default {
             const { sourceCode } = context;
             for (const comment of sourceCode.getAllComments()) {
               const text = sourceCode.getText(comment).replaceAll("\r\n", "\n");
+              if (/(?:ox|es)lint-disable/iu.test(text)) {
+                context.report({
+                  loc: comment.loc,
+                  message: "Disable directives are banned in this repository.",
+                });
+                continue;
+              }
               const exception = remaining.indexOf(text);
               if (exception !== -1) {
                 remaining.splice(exception, 1);

@@ -2140,10 +2140,10 @@ async function runHeldFauxVariant(
 }
 
 async function runFauxGoalFamily(
-  status: "active" | "blocked",
+  variant: (typeof fauxVariants)[number],
   signal: AbortSignal,
 ): Promise<void> {
-  const variants = fauxVariants.filter((variant) => variant.status === status);
+  const variants = [variant];
   await runFamily(
     "goal-faux",
     (scope, args, env) => launchTerminal(scope, args, env),
@@ -2676,17 +2676,25 @@ test(
   "active faux provider retries preserve goal ownership until settlement",
   { timeout: 60_000 },
   async (t: TestContext) => {
-    await runFauxGoalFamily("active", t.signal);
+    const variant = fauxVariants.find(
+      (candidate) => candidate.label === "capacity-active",
+    );
+    assert.ok(variant, "capacity-active faux variant exists");
+    await runFauxGoalFamily(variant, t.signal);
   },
 );
 
-test(
-  "blocked faux provider retries preserve completion permission until settlement",
-  { timeout: 60_000 },
-  async (t: TestContext) => {
-    await runFauxGoalFamily("blocked", t.signal);
-  },
-);
+for (const variant of fauxVariants.filter(
+  (candidate) => candidate.label !== "capacity-active",
+)) {
+  test(
+    `faux provider retry ${variant.label} preserves ${variant.status === "active" ? "goal ownership" : "completion permission"} until settlement`,
+    { timeout: 60_000 },
+    async (t: TestContext) => {
+      await runFauxGoalFamily(variant, t.signal);
+    },
+  );
+}
 
 test(
   "active native Mistral retry preserves goal ownership until settlement",

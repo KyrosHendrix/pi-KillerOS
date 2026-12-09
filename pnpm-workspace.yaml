@@ -1,0 +1,5 @@
+overrides:
+  brace-expansion: 5.0.12
+publicHoistPattern:
+  - brace-expansion
+  - semver

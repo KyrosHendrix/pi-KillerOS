@@ -117,10 +117,12 @@ const owners: Readonly<Partial<Record<string, readonly string[]>>> =
 export const hostFiles = [
   "Killeros.ts",
   "package.json",
-  "package-lock.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
   "tsconfig.json",
   ".node-version",
-  "bunfig.toml",
+  ".oxlintrc.json",
+  ".oxfmtrc.json",
 ];
 
 export const fullSuiteFiles = new Set([

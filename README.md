@@ -202,13 +202,13 @@ The defaults are `"autoCompaction": { "enabled": true, "percentRemaining": 15 }`
 
 ## Build from source
 
-KillerOS is TypeScript that Pi loads directly. There is no build step and no bundler. Development uses Node.js and Bun canary; publication uses npm.
+KillerOS is TypeScript that Pi loads directly. There is no build step and no bundler. Development uses Node.js and pnpm; publication uses npm.
 
-1. Install [Node.js](https://nodejs.org/) 26.13.0, pinned in `.node-version`, and [Bun](https://bun.sh/) canary.
+1. Install [Node.js](https://nodejs.org/) 26.13.0, pinned in `.node-version`, and [pnpm](https://pnpm.io/) 12.26.0, pinned by the `packageManager` field in `package.json`.
 2. Install dependencies:
 
    ```powershell
-   bun install --frozen-lockfile --ignore-scripts
+   pnpm install --frozen-lockfile --ignore-scripts
    ```
 
 3. Disable any installed copy of KillerOS, then run Pi with the checkout:
@@ -223,12 +223,12 @@ KillerOS is TypeScript that Pi loads directly. There is no build step and no bun
 Read [AGENTS.md](AGENTS.md) for the contracts each feature must keep, and use the terms in [GLOSSARY.md](GLOSSARY.md).
 
 ```powershell
-npm run check         # bun check, bun lint (type-aware, zero warnings), bun fmt --check
-npm run test:changed  # tests that cover your changes since origin/main
+pnpm run check         # tsc typecheck, oxlint (type-aware, zero warnings), oxfmt --check
+pnpm run test:changed  # tests that cover your changes since origin/main
 node --test --test-force-exit --experimental-strip-types test/RepositoryContracts.test.ts
 ```
 
-`npm test` runs the full suite through `scripts/test-suite.ts`, with `bun test` where supported and Node where a test needs it. Application scenarios drive the real Pi CLI through `test/support/`.
+`pnpm test` runs the full suite through `scripts/test-suite.ts` under Node's test runner. Application scenarios drive the real Pi CLI through `test/support/`.
 
 | Path                          | Owns                                                         |
 | ----------------------------- | ------------------------------------------------------------ |
