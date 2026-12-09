@@ -3147,6 +3147,7 @@ import promises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 const directory=${JSON.stringify(family.directory)}, plan=${JSON.stringify(plan)}, operation=${JSON.stringify(operation)};
 const file=name=>directory+"/"+name;
+const put=(name,data)=>{fs.writeFileSync(file(name)+".tmp",data);fs.renameSync(file(name)+".tmp",file(name));};
 const key=Symbol.for(directory);
 const boundary=globalThis[key]??={original:promises.open,intercepted:"",requestStarted:false};
 const original=boundary.original;
@@ -3156,7 +3157,7 @@ const wait=async name=>{for(let i=0;i<1000;i++){if(fs.existsSync(file(name)))ret
 boundary.wrapper??=async function(target,...args){
  const p=readPlan(), stack=new Error().stack??"";
  if(boundary.requestStarted&&p.armed&&boundary.intercepted!==p.id&&String(target)===${JSON.stringify(family.project)}+${JSON.stringify(path.sep)}+"parked-"+p.id+".txt"){
-  boundary.intercepted=p.id;fs.writeFileSync(file("entered-"+p.id),JSON.stringify({stack}));
+  boundary.intercepted=p.id;put("entered-"+p.id,JSON.stringify({stack}));
   await wait("release-"+p.id);
  }
  return await original.call(this,target,...args);
@@ -3168,7 +3169,7 @@ export default function(pi){
  pi.on("session_before_tree",()=>operation==="cancel-tree"?{cancel:true}:undefined);
  pi.registerCommand("receipt-boundary-arm",{description:"Capture a native boundary command context",handler:async(_args,ctx)=>{commandContext=ctx;boundary.requestStarted=false;ctx.ui.notify("Boundary armed");}});
  pi.registerCommand("receipt-boundary-state",{description:"Acknowledge active native state",handler:async(args,ctx)=>{
-  fs.writeFileSync(file("state-"+args),JSON.stringify({file:ctx.sessionManager.getSessionFile(),idle:ctx.isIdle(),pending:ctx.hasPendingMessages()}));ctx.ui.notify("Boundary state "+args);
+  put("state-"+args,JSON.stringify({file:ctx.sessionManager.getSessionFile(),idle:ctx.isIdle(),pending:ctx.hasPendingMessages()}));ctx.ui.notify("Boundary state "+args);
  }});
  pi.on("session_start",(_event,ctx)=>ctx.ui.onTerminalInput(data=>{
   if(data!=="\\x1b[23~")return;
@@ -3178,8 +3179,8 @@ export default function(pi){
    if(operation==="new")result=await commandContext.newSession();
    else if(operation==="reload")result=await commandContext.reload();
    else result=await commandContext.navigateTree(${JSON.stringify(target)},{summarize:false});
-   fs.writeFileSync(file("action-"+p.id),JSON.stringify({ok:true,result}));
-  })().catch(error=>fs.writeFileSync(file("action-"+p.id),JSON.stringify({error:String(error)})));
+   put("action-"+p.id,JSON.stringify({ok:true,result}));
+  })().catch(error=>put("action-"+p.id,JSON.stringify({error:String(error)})));
   return {consume:true};
  }));
  pi.on("session_shutdown",event=>{if(event.reason==="quit"){promises.open=original;syncBuiltinESMExports();}});
@@ -3191,7 +3192,7 @@ export default function(pi){
 const directory=${JSON.stringify(family.directory)}, plan=${JSON.stringify(plan)};
 export default function(pi){
  pi.on("agent_settled",()=>{const p=JSON.parse(fs.readFileSync(plan,"utf8"));fs.writeFileSync(directory+"/settled-"+p.id,"yes");});
- pi.on("session_start",(_event,ctx)=>{fs.writeFileSync(directory+"/selected.json",JSON.stringify({file:ctx.sessionManager.getSessionFile()}));});
+ pi.on("session_start",(_event,ctx)=>{fs.writeFileSync(directory+"/selected.json.tmp",JSON.stringify({file:ctx.sessionManager.getSessionFile()}));fs.renameSync(directory+"/selected.json.tmp",directory+"/selected.json");});
 }`,
     );
     const port = await provider.listen();
