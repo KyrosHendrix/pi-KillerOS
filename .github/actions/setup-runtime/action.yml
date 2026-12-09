@@ -10,13 +10,17 @@ inputs:
     description: Restore the pnpm store from cache when pnpm is installed.
     required: false
     default: "true"
+  publishing-npm:
+    description: Provision release-pinned npm@11.5.1 into $RUNNER_TEMP/killeros-publishing-npm/node_modules/npm.
+    required: false
+    default: "false"
 
 runs:
   using: composite
   steps:
     - name: Restore pnpm store
       if: inputs.pnpm == 'true' && inputs.store-cache == 'true'
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ runner.temp }}/killeros-pnpm-store
         key: killeros-pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -27,6 +31,7 @@ runs:
       shell: bash
       env:
         INSTALL_PNPM: ${{ inputs.pnpm }}
+        INSTALL_PUBLISHING_NPM: ${{ inputs.publishing-npm }}
       run: |
         set -euo pipefail
 
@@ -40,6 +45,9 @@ runs:
         PNPM_WIN_SHA256='236fb7491950115a2207c3b58e52a3fc48e7120bbb1169180ada37a85ddd3194'
         PNPM_LINUX_URL='https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.26.0.tgz'
         PNPM_LINUX_SHA256='672f6842cc67f2141b1d452f456d8dcb262d091e4671afaa3c612667806e54ce'
+        PUBLISHING_NPM_VERSION='11.5.1'
+        PUBLISHING_NPM_URL='https://registry.npmjs.org/npm/-/npm-11.5.1.tgz'
+        PUBLISHING_NPM_SHA256='f4c82fbff74154f73bd5ce5a2b749700d55eaddebda97b16076bf7033040de34'
 
         requested_node_version=$(tr -d '[:space:]' < .node-version)
         if [[ "$requested_node_version" != "$NODE_VERSION" ]]; then
@@ -52,13 +60,25 @@ runs:
           exit 1
         fi
 
-        download_dir="$RUNNER_TEMP/killeros-dl"
-        node_dir="$RUNNER_TEMP/killeros-node"
-        pnpm_dir="$RUNNER_TEMP/killeros-pnpm"
-        pnpm_store_dir="$RUNNER_TEMP/killeros-pnpm-store"
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          runner_temp=$(cygpath -u "$RUNNER_TEMP")
+        else
+          runner_temp="$RUNNER_TEMP"
+        fi
+        download_dir="$runner_temp/killeros-dl"
+        node_dir="$runner_temp/killeros-node"
+        pnpm_dir="$runner_temp/killeros-pnpm"
+        pnpm_store_dir="$runner_temp/killeros-pnpm-store"
+        publishing_npm_dir="$runner_temp/killeros-publishing-npm"
+        pub_npm_target="$publishing_npm_dir/node_modules/npm"
+        pub_npm_cli="$pub_npm_target/bin/npm-cli.js"
+        publishing_npm_archive='npm-11.5.1.tgz'
         mkdir -p "$download_dir" "$node_dir"
         if [[ "$INSTALL_PNPM" == true ]]; then
           mkdir -p "$pnpm_dir/bin" "$pnpm_store_dir"
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          mkdir -p "$pub_npm_target"
         fi
 
         case "$RUNNER_OS" in
@@ -96,22 +116,35 @@ runs:
           curl -fsSL --retry 3 -o "$download_dir/$pnpm_archive" "$pnpm_url" &
           pnpm_download_pid=$!
         fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          curl -fsSL --retry 3 -o "$download_dir/$publishing_npm_archive" "$PUBLISHING_NPM_URL" &
+          publishing_npm_download_pid=$!
+        fi
         wait "$node_download_pid"
         if [[ "$INSTALL_PNPM" == true ]]; then
           wait "$pnpm_download_pid"
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          wait "$publishing_npm_download_pid"
         fi
 
         (cd "$download_dir" && printf '%s  %s\n' "$node_sha256" "$node_archive" | sha256sum -c -)
         if [[ "$INSTALL_PNPM" == true ]]; then
           (cd "$download_dir" && printf '%s  %s\n' "$pnpm_sha256" "$pnpm_archive" | sha256sum -c -)
         fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          (cd "$download_dir" && printf '%s  %s\n' "$PUBLISHING_NPM_SHA256" "$publishing_npm_archive" | sha256sum -c -)
+        fi
 
         extract_node() {
           if [[ "$RUNNER_OS" == Windows ]]; then
+            local node_dir_win node_archive_win
+            node_dir_win=$(cygpath -w "$node_dir")
+            node_archive_win=$(cygpath -w "$download_dir/$node_archive")
             if command -v 7z >/dev/null 2>&1; then
-              7z x -y -bd -o"$node_dir" "$download_dir/$node_archive" >/dev/null
+              7z x -y -bd -o"$node_dir_win" "$node_archive_win" >/dev/null
             else
-              /c/Windows/System32/tar.exe -xf "$download_dir/$node_archive" -C "$node_dir"
+              /c/Windows/System32/tar.exe -xf "$node_archive_win" -C "$node_dir_win"
             fi
           else
             tar -xzf "$download_dir/$node_archive" --strip-components=1 -C "$node_dir"
@@ -129,20 +162,34 @@ runs:
           chmod +x "$pnpm_exe"
           rm -rf "$stage_dir"
         }
+        extract_publishing_npm() {
+          mkdir -p "$pub_npm_target"
+          tar -xzf "$download_dir/$publishing_npm_archive" --strip-components=1 -C "$pub_npm_target"
+        }
         extract_node &
         node_extract_pid=$!
         if [[ "$INSTALL_PNPM" == true ]]; then
           extract_pnpm &
           pnpm_extract_pid=$!
         fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          extract_publishing_npm &
+          publishing_npm_extract_pid=$!
+        fi
         wait "$node_extract_pid"
         if [[ "$INSTALL_PNPM" == true ]]; then
           wait "$pnpm_extract_pid"
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          wait "$publishing_npm_extract_pid"
         fi
 
         rm -f "$download_dir/$node_archive"
         if [[ "$INSTALL_PNPM" == true ]]; then
           rm -f "$download_dir/$pnpm_archive"
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          rm -f "$download_dir/$publishing_npm_archive"
         fi
 
         node_bin_path="$node_bin_dir"
@@ -173,6 +220,13 @@ runs:
           actual_pnpm_version=$("$pnpm_exe" --version)
           if [[ "$actual_pnpm_version" != "$PNPM_VERSION" ]]; then
             echo "::error::Expected pnpm $PNPM_VERSION but got $actual_pnpm_version."
+            exit 1
+          fi
+        fi
+        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
+          actual_publishing_npm_version=$("$node_exe" "$pub_npm_cli" --version)
+          if [[ "$actual_publishing_npm_version" != "$PUBLISHING_NPM_VERSION" ]]; then
+            echo "::error::Expected publishing npm $PUBLISHING_NPM_VERSION but got $actual_publishing_npm_version."
             exit 1
           fi
         fi

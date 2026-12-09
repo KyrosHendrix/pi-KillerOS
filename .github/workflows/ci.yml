@@ -205,7 +205,7 @@ jobs:
           lint_pid=$!
           pnpm run fmt:check &
           format_pid=$!
-          pnpm audit --prod --audit-level=high &
+          pnpm audit --audit-level=moderate &
           audit_pid=$!
           KILLEROS_RELEASE=true node scripts/verify-release.ts &
           release_pid=$!
@@ -225,26 +225,41 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          runner_temp=$(cygpath -u "$RUNNER_TEMP")
+          cred_cfg="$runner_temp/git-credentials-$$.gitconfig"
+          trap 'rm -f "$cred_cfg"' EXIT
+          cred_token=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+          printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$cred_token" > "$cred_cfg"
+          git init -q
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            fetch_ref="refs/pull/$PR_NUMBER/merge"
+          else
+            fetch_ref="$GITHUB_SHA"
+          fi
+          git -c "include.path=$(cygpath -w "$cred_cfg")" fetch -q --no-tags --depth=1 origin "$fetch_ref"
+          git checkout -q --force FETCH_HEAD
+          actual_sha=$(git rev-parse HEAD)
+          test "$actual_sha" = "$GITHUB_SHA"
 
       - name: Set up Node.js
         uses: ./.github/actions/setup-runtime
         with:
           pnpm: 'false'
           store-cache: 'false'
-
-      - name: Provision publishing npm
-        run: |
-          mkdir -p node_modules
-          npm install --prefix "$RUNNER_TEMP/killeros-publishing-npm" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save npm@11.5.1
+          publishing-npm: 'true'
 
       - name: Test publication lifecycle with publishing npm
         env:
           KILLEROS_TEST_NPM_CLI: ${{ runner.temp }}/killeros-publishing-npm/node_modules/npm/bin/npm-cli.js
-        run: node --test --test-force-exit --experimental-strip-types --test-name-pattern="publication lifecycle" test/verify-release.test.ts
+        run: |
+          mkdir -p node_modules
+          node scripts/test-suite.ts --files=test/verify-release.test.ts --lifecycles= --target-shard-seconds 3 --concurrency 4
 
       - name: Upload test failure reports
         if: failure()
@@ -268,10 +283,27 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          runner_temp=$(cygpath -u "$RUNNER_TEMP")
+          cred_cfg="$runner_temp/git-credentials-$$.gitconfig"
+          trap 'rm -f "$cred_cfg"' EXIT
+          cred_token=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+          printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$cred_token" > "$cred_cfg"
+          git init -q
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            fetch_ref="refs/pull/$PR_NUMBER/merge"
+          else
+            fetch_ref="$GITHUB_SHA"
+          fi
+          git -c "include.path=$(cygpath -w "$cred_cfg")" fetch -q --no-tags --depth=1 origin "$fetch_ref"
+          git checkout -q --force FETCH_HEAD
+          actual_sha=$(git rev-parse HEAD)
+          test "$actual_sha" = "$GITHUB_SHA"
 
       - name: Set up Node.js and pnpm
         uses: ./.github/actions/setup-runtime
@@ -433,10 +465,27 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.pi-latest-shards) }}
     steps:
       - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          runner_temp=$(cygpath -u "$RUNNER_TEMP")
+          cred_cfg="$runner_temp/git-credentials-$$.gitconfig"
+          trap 'rm -f "$cred_cfg"' EXIT
+          cred_token=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+          printf '[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$cred_token" > "$cred_cfg"
+          git init -q
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            fetch_ref="refs/pull/$PR_NUMBER/merge"
+          else
+            fetch_ref="$GITHUB_SHA"
+          fi
+          git -c "include.path=$(cygpath -w "$cred_cfg")" fetch -q --no-tags --depth=1 origin "$fetch_ref"
+          git checkout -q --force FETCH_HEAD
+          actual_sha=$(git rev-parse HEAD)
+          test "$actual_sha" = "$GITHUB_SHA"
 
       - name: Set up Node.js and pnpm
         uses: ./.github/actions/setup-runtime

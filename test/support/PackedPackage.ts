@@ -106,6 +106,7 @@ function computeCacheKey(npmCli: string): string | undefined {
         path.join(repositoryRoot, "node_modules", dependency, "package.json"),
       );
     }
+    add("pnpm-lock.yaml", path.join(repositoryRoot, "pnpm-lock.yaml"));
     return hash.digest("hex");
   } catch {
     return undefined;
@@ -405,13 +406,27 @@ function packageTemplate() {
       JSON.stringify(built.metadata),
     );
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
+    try {
+      rmSync(staging, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
+    } catch {}
     throw error;
   }
   try {
     renameSync(staging, finalDir);
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
+    try {
+      rmSync(staging, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
+    } catch {}
     if (!isPublishRace(error)) throw error;
     const cached = templateFromDirectory(finalDir);
     if (cached) {

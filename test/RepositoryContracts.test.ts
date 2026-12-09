@@ -789,7 +789,7 @@ test("CI, CodeQL, and releases pin remote actions and Node.js", () => {
   assert.equal(setupPnpmVersion, "12.26.0");
   const archiveDigests = [
     ...setupRuntime.matchAll(
-      /^\s+(NODE_WIN_SHA256|NODE_LINUX_SHA256|PNPM_WIN_SHA256|PNPM_LINUX_SHA256)='([^']+)'$/gmu,
+      /^\s+(NODE_WIN_SHA256|NODE_LINUX_SHA256|PNPM_WIN_SHA256|PNPM_LINUX_SHA256|PUBLISHING_NPM_SHA256)='([^']+)'$/gmu,
     ),
   ];
   assert.deepEqual(
@@ -799,11 +799,32 @@ test("CI, CodeQL, and releases pin remote actions and Node.js", () => {
       "NODE_LINUX_SHA256",
       "PNPM_WIN_SHA256",
       "PNPM_LINUX_SHA256",
+      "PUBLISHING_NPM_SHA256",
     ],
   );
   for (const [, , digest] of archiveDigests)
     assert.match(digest ?? "", /^[a-f0-9]{64}$/u);
-  assert.equal((setupRuntime.match(/sha256sum -c/gu) ?? []).length, 2);
+  assert.equal((setupRuntime.match(/sha256sum -c/gu) ?? []).length, 3);
+  const publishingNpmVersion =
+    /^        PUBLISHING_NPM_VERSION='([^']+)'$/mu.exec(setupRuntime)?.[1];
+  const releasePublishingNpm = /npm install --global npm@(\d+\.\d+\.\d+)/u.exec(
+    release,
+  )?.[1];
+  assert.ok(releasePublishingNpm);
+  assert.equal(publishingNpmVersion, releasePublishingNpm);
+  assert.equal(publishingNpmVersion, "11.5.1");
+  assert.match(
+    setupRuntime,
+    /PUBLISHING_NPM_URL='https:\/\/registry\.npmjs\.org\/npm\/-\/npm-11\.5\.1\.tgz'/u,
+  );
+  assert.match(
+    setupRuntime,
+    /publishing-npm:\s+description: Provision release-pinned npm@11\.5\.1 into \$RUNNER_TEMP\/killeros-publishing-npm\/node_modules\/npm\.\s+required: false\s+default: "false"/u,
+  );
+  assert.match(
+    setupRuntime,
+    /INSTALL_PUBLISHING_NPM: \$\{\{ inputs\.publishing-npm \}\}/u,
+  );
   const setupSteps = setupRuntime.split(/^    - name: /mu).slice(1);
   assert.ok(setupSteps.length > 0);
   let runSteps = 0;
@@ -816,6 +837,19 @@ test("CI, CodeQL, and releases pin remote actions and Node.js", () => {
   assert.ok(runSteps > 0);
   assert.match(setupRuntime, /"\$actual_node_version" != "v\$NODE_VERSION"/u);
   assert.match(setupRuntime, /"\$actual_pnpm_version" != "\$PNPM_VERSION"/u);
+  assert.match(
+    setupRuntime,
+    /"\$actual_publishing_npm_version" != "\$PUBLISHING_NPM_VERSION"/u,
+  );
+  assert.match(setupRuntime, /"\$node_exe" "\$pub_npm_cli" --version/u);
+  assert.match(
+    setupRuntime,
+    /pub_npm_cli="\$pub_npm_target\/bin\/npm-cli\.js"/u,
+  );
+  assert.match(
+    setupRuntime,
+    /publishing_npm_dir="\$runner_temp\/killeros-publishing-npm"/u,
+  );
   const triggers = (workflow: string) =>
     /^on:\r?\n[\s\S]+?(?=^\S)/mu.exec(workflow)?.[0];
   assert.ok(triggers(ci));
@@ -955,7 +989,7 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
     "pnpm run typecheck",
     "pnpm run lint",
     "pnpm run fmt:check",
-    "pnpm audit --prod --audit-level=high",
+    "pnpm audit --audit-level=moderate",
     "node scripts/verify-release.ts",
   ]) {
     assert.ok(staticChecks.includes(command), command);
@@ -1147,6 +1181,59 @@ test("main reuses only successful same-repository PR runs with a matching full c
   assert.doesNotMatch(testedTree, /name="tested-tree-/u);
 });
 
+test("Windows CI jobs use a fail-closed shallow fetch without persisting credentials", () => {
+  for (const job of ["plan", "static-checks", "pi-latest-check"]) {
+    const source = ciJob(job);
+    assert.match(source, /uses: actions\/checkout@[a-f0-9]{40}/u, job);
+    assert.match(source, /persist-credentials: false/u, job);
+    assert.doesNotMatch(source, /git remote add/u, job);
+  }
+  for (const job of [
+    "publication-lifecycle",
+    "quality-tests",
+    "pi-latest-tests",
+  ]) {
+    const source = ciJob(job);
+    assert.doesNotMatch(source, /uses: actions\/checkout/u, job);
+    assert.match(source, /- name: Check out source/u, job);
+    assert.ok(source.includes("GH_TOKEN: ${{ github.token }}"), job);
+    assert.ok(
+      source.includes("PR_NUMBER: ${{ github.event.pull_request.number }}"),
+      job,
+    );
+    assert.match(source, /runner_temp=\$\(cygpath -u "\$RUNNER_TEMP"\)/u, job);
+    assert.match(source, /cred_cfg="\$runner_temp\/[^"]+"/u, job);
+    assert.match(source, /trap 'rm -f "\$cred_cfg"' EXIT/u, job);
+    assert.match(source, /extraheader = AUTHORIZATION: basic/u, job);
+    assert.match(source, /git init -q/u, job);
+    assert.ok(
+      source.includes(
+        'git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"',
+      ),
+      job,
+    );
+    assert.match(source, /refs\/pull\/\$PR_NUMBER\/merge/u, job);
+    assert.match(source, /fetch_ref="\$GITHUB_SHA"/u, job);
+    assert.match(
+      source,
+      /git -c "include\.path=\$\(cygpath -w "\$cred_cfg"\)" fetch -q --no-tags --depth=1 origin "\$fetch_ref"/u,
+      job,
+    );
+    assert.match(source, /git checkout -q --force FETCH_HEAD/u, job);
+    assert.match(source, /actual_sha=\$\(git rev-parse HEAD\)/u, job);
+    assert.match(source, /test "\$actual_sha" = "\$GITHUB_SHA"/u, job);
+    assert.doesNotMatch(
+      source,
+      /git remote add origin "https:\/\/[^"]*(\$GH_TOKEN|GH_TOKEN)/u,
+      job,
+    );
+    assert.doesNotMatch(source, /https:\/\/[^\s"']*\$GH_TOKEN/u, job);
+    assert.doesNotMatch(source, /\.git\/config/u, job);
+    assert.doesNotMatch(source, /git config[^\n]*(extraheader|http\.)/u, job);
+    assert.doesNotMatch(source, /cred_cfg=.*GITHUB_WORKSPACE/u, job);
+  }
+});
+
 test("quality checks validate current metadata and test the release-pinned npm lifecycle", () => {
   const staticChecks = ciJob("static-checks");
   const qualityJob = ciJob("publication-lifecycle");
@@ -1162,20 +1249,21 @@ test("quality checks validate current metadata and test the release-pinned npm l
   )?.[1];
   assert.ok(publishingNpm);
   assert.match(release, /npm prefix --global >> "\$GITHUB_PATH"/u);
-  assert.ok(qualityJob.includes(`npm@${publishingNpm}`));
+  assert.match(qualityJob, /publishing-npm: 'true'/u);
+  assert.match(qualityJob, /pnpm: 'false'/u);
+  assert.match(qualityJob, /store-cache: 'false'/u);
+  assert.doesNotMatch(qualityJob, /npm install/u);
+  assert.doesNotMatch(qualityJob, /Provision publishing npm/u);
+  assert.match(qualityJob, /mkdir -p node_modules/u);
   assert.match(
     qualityJob,
-    /- name: Provision publishing npm\s+run: \|\s+mkdir -p node_modules\s+npm install/u,
+    /KILLEROS_TEST_NPM_CLI: \$\{\{ runner\.temp \}\}\/killeros-publishing-npm\/node_modules\/npm\/bin\/npm-cli\.js/u,
   );
   assert.match(
     qualityJob,
-    /npm install --prefix "\$RUNNER_TEMP\/killeros-publishing-npm" --ignore-scripts --no-audit --no-fund --no-package-lock --no-save npm@/u,
+    /node scripts\/test-suite\.ts --files=test\/verify-release\.test\.ts --lifecycles= --target-shard-seconds 3 --concurrency 4/u,
   );
-  assert.match(
-    qualityJob,
-    /- name: Test publication lifecycle with publishing npm\s+env:\s+KILLEROS_TEST_NPM_CLI: \$\{\{ runner\.temp \}\}\/killeros-publishing-npm\/node_modules\/npm\/bin\/npm-cli\.js\s+run: node --test --test-force-exit --experimental-strip-types --test-name-pattern="publication lifecycle" test\/verify-release\.test\.ts/u,
-  );
-  assert.doesNotMatch(qualityJob, /npm install --global/u);
+  assert.ok(setupRuntime.includes(`PUBLISHING_NPM_VERSION='${publishingNpm}'`));
   const lifecycleTests = readFileSync(
     new URL("./verify-release.test.ts", import.meta.url),
     "utf8",

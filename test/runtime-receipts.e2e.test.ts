@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
+  rmSync,
   watch,
   writeFileSync,
 } from "node:fs";
@@ -324,16 +327,52 @@ function git(project: string, ...args: string[]): void {
   );
 }
 
-function initRepository(project: string): void {
-  git(project, "init", "-q");
-  git(project, "config", "core.autocrlf", "false");
-  writeFileSync(path.join(project, "baseline.txt"), "baseline\n");
-  writeFileSync(
-    path.join(project, "package.json"),
-    JSON.stringify({ name: "receipt-fixture", private: true }),
+let repositoryBaseline: string | undefined;
+
+function buildRepositoryBaseline(): string {
+  const directory = realpathSync.native(
+    mkdtempSync(
+      path.join(
+        realpathSync.native(os.tmpdir()),
+        "killeros-receipts-baseline-",
+      ),
+    ),
   );
-  git(project, "add", ".");
-  git(project, "commit", "-q", "-m", "baseline");
+  try {
+    git(directory, "init", "-q", "--template=");
+    git(directory, "config", "core.autocrlf", "false");
+    writeFileSync(path.join(directory, "baseline.txt"), "baseline\n");
+    writeFileSync(
+      path.join(directory, "package.json"),
+      JSON.stringify({ name: "receipt-fixture", private: true }),
+    );
+    git(directory, "add", ".");
+    git(directory, "commit", "-q", "-m", "baseline");
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+  process.once("exit", () =>
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 }),
+  );
+  return directory;
+}
+
+function initRepository(project: string): void {
+  mkdirSync(project, { recursive: true });
+  assert.deepEqual(
+    readdirSync(project),
+    [],
+    "The receipt worktree must be empty",
+  );
+  repositoryBaseline ??= buildRepositoryBaseline();
+  for (const entry of readdirSync(repositoryBaseline)) {
+    cpSync(path.join(repositoryBaseline, entry), path.join(project, entry), {
+      recursive: true,
+      force: false,
+      errorOnExist: true,
+    });
+  }
 }
 
 function writeProviderConfig(
@@ -2643,229 +2682,115 @@ test(
 );
 
 test(
-  "real Pi omits receipts in RPC and untrusted TUI sessions",
+  "real Pi omits receipts in RPC sessions",
   { timeout: 300_000 },
   async (t: TestContext) => {
     const failures: unknown[] = [];
     const diagnostics: RecordValue[] = [];
     const directories: string[] = [];
-
-    {
-      const family = createFamily("rpc");
-      directories.push(family.directory);
-      initCleanRepository(family.project);
-      const provider = new ReceiptProvider();
-      let rpc: PiRpcProcess | undefined;
-      try {
-        const port = await provider.listen();
-        writeProviderConfig(family.agent, port);
-        const observer = receiptObserver(family.directory);
-        const sessionFile = path.join(family.directory, "session-b.jsonl");
-        provider.plan({
-          kind: "text",
-          content: "Rpc settlement.",
-          outputTokens: 20,
-        });
-        rpc = new PiRpcProcess({
-          cliPath,
-          cwd: family.project,
-          env: family.env,
-          args: [
-            "--mode",
-            "rpc",
-            "--model",
-            "receipts-local/receipt-model",
-            "--thinking",
-            "off",
-            "--tools",
-            "bash",
-            "--session",
-            sessionFile,
-            "--offline",
-            "--approve",
-            "--no-context-files",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-mcp",
-            "--no-extensions",
-            "--extension",
-            path.join(repositoryRoot, "Killeros.ts"),
-            "--extension",
-            observer.extension,
-          ],
-        });
-        const state = record(
-          (
-            await rpc.command(
-              "get_state",
-              {},
-              { timeoutMs: 30_000, signal: t.signal },
-            )
-          ).data,
-          "RPC state",
-        );
-        assert.equal(stringField(state, "sessionFile"), sessionFile);
-        await rpc.command(
-          "prompt",
-          { message: "rpc turn" },
-          { timeoutMs: 60_000, signal: t.signal },
-        );
-        const settled = await rpc.waitFor(
-          (record) => record.type === "agent_settled",
-          { signal: t.signal, timeoutMs: 60_000 },
-        );
-        assert.ok(isRecord(settled));
-        assert.equal(provider.requests.length, 1);
-        await waitForReceiptSettlement(observer.events, 1, t.signal);
-        assert.deepEqual(await rpc.close(), {
-          exit: { code: 0, signal: null },
-          forced: false,
-        });
-        const entries = workedForEntries(sessionFile);
-        assert.equal(
-          entries.length,
-          0,
-          "Non-TUI modes append no worked-for receipts",
-        );
-      } catch (error) {
-        failures.push(error);
-        diagnostics.push({
-          family: "rpc",
-          error: error instanceof Error ? error.message : String(error),
-          providerRequests: provider.requests.length,
-          providerErrors: provider.errors,
-          rpc: rpc?.diagnostics(),
-        });
-      } finally {
-        if (rpc) {
-          try {
-            const result = await rpc.close();
-            if (result.forced || result.exit.code !== 0)
-              failures.push(
-                new Error(`RPC cleanup: ${JSON.stringify(result)}`),
-              );
-          } catch (error) {
-            failures.push(error);
-          }
-        }
+    const family = createFamily("rpc");
+    directories.push(family.directory);
+    initCleanRepository(family.project);
+    const provider = new ReceiptProvider();
+    let rpc: PiRpcProcess | undefined;
+    try {
+      const port = await provider.listen();
+      writeProviderConfig(family.agent, port);
+      const observer = receiptObserver(family.directory);
+      const sessionFile = path.join(family.directory, "session-b.jsonl");
+      provider.plan({
+        kind: "text",
+        content: "Rpc settlement.",
+        outputTokens: 20,
+      });
+      rpc = new PiRpcProcess({
+        cliPath,
+        cwd: family.project,
+        env: family.env,
+        args: [
+          "--mode",
+          "rpc",
+          "--model",
+          "receipts-local/receipt-model",
+          "--thinking",
+          "off",
+          "--tools",
+          "bash",
+          "--session",
+          sessionFile,
+          "--offline",
+          "--approve",
+          "--no-context-files",
+          "--no-skills",
+          "--no-prompt-templates",
+          "--no-themes",
+          "--no-mcp",
+          "--no-extensions",
+          "--extension",
+          path.join(repositoryRoot, "Killeros.ts"),
+          "--extension",
+          observer.extension,
+        ],
+      });
+      const state = record(
+        (
+          await rpc.command(
+            "get_state",
+            {},
+            { timeoutMs: 30_000, signal: t.signal },
+          )
+        ).data,
+        "RPC state",
+      );
+      assert.equal(stringField(state, "sessionFile"), sessionFile);
+      await rpc.command(
+        "prompt",
+        { message: "rpc turn" },
+        { timeoutMs: 60_000, signal: t.signal },
+      );
+      const settled = await rpc.waitFor(
+        (record) => record.type === "agent_settled",
+        { signal: t.signal, timeoutMs: 60_000 },
+      );
+      assert.ok(isRecord(settled));
+      assert.equal(provider.requests.length, 1);
+      await waitForReceiptSettlement(observer.events, 1, t.signal);
+      assert.deepEqual(await rpc.close(), {
+        exit: { code: 0, signal: null },
+        forced: false,
+      });
+      const entries = workedForEntries(sessionFile);
+      assert.equal(
+        entries.length,
+        0,
+        "Non-TUI modes append no worked-for receipts",
+      );
+    } catch (error) {
+      failures.push(error);
+      diagnostics.push({
+        family: "rpc",
+        error: error instanceof Error ? error.message : String(error),
+        providerRequests: provider.requests.length,
+        providerErrors: provider.errors,
+        rpc: rpc?.diagnostics(),
+      });
+    } finally {
+      if (rpc) {
         try {
-          await provider.close();
+          const result = await rpc.close();
+          if (result.forced || result.exit.code !== 0)
+            failures.push(new Error(`RPC cleanup: ${JSON.stringify(result)}`));
         } catch (error) {
           failures.push(error);
         }
-        failures.push(...provider.errors);
       }
-    }
-
-    {
-      const family = createFamily("untrusted");
-      directories.push(family.directory);
-      initCleanRepository(family.project);
-      mkdirSync(path.join(family.project, ".pi"));
-      writeFileSync(path.join(family.project, ".pi/settings.json"), "{}");
-      const provider = new ReceiptProvider();
-      let terminal: PiTerminalProcess | undefined;
-      const screens: RecordValue = {};
       try {
-        const port = await provider.listen();
-        writeProviderConfig(family.agent, port);
-        const observer = receiptObserver(family.directory);
-        const sessionFile = path.join(family.directory, "session-c.jsonl");
-        provider.plan({
-          kind: "text",
-          content: "Untrusted settlement.",
-          outputTokens: 20,
-        });
-        terminal = new PiTerminalProcess({
-          file: nodeExecutable(),
-          args: [
-            cliPath,
-            "--model",
-            "receipts-local/receipt-model",
-            "--thinking",
-            "off",
-            "--tools",
-            "bash",
-            "--session",
-            sessionFile,
-            "--offline",
-            "--no-approve",
-            "--no-context-files",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-mcp",
-            "--no-extensions",
-            "--extension",
-            path.join(repositoryRoot, "Killeros.ts"),
-            "--extension",
-            observer.extension,
-          ],
-          cwd: family.project,
-          env: family.env,
-          cols: 120,
-          rows: 34,
-        });
-        await terminal.waitForScreen(
-          (screen) =>
-            screen.includes("KillerOS") && screen.includes("not trusted"),
-          { signal: t.signal },
-        );
-        const before = terminal.sequence;
-        terminal.write(`untrusted turn${enter}`);
-        const untrusted = await terminal.waitForScreen(
-          (screen) => screen.includes("Untrusted settlement."),
-          { signal: t.signal, after: before },
-        );
-        await waitForReceiptSettlement(observer.events, 1, t.signal);
-        assert.deepEqual(await terminal.close(), { code: 0, forced: false });
-        screens.untrusted = terminal.screen();
-        assert.doesNotMatch(
-          untrusted + terminal.screen(),
-          /Worked for|✓ Done|■ Stopped|× Failed/u,
-          "Untrusted projects must not render a receipt",
-        );
-        assert.equal(
-          workedForEntries(sessionFile).length,
-          0,
-          "Untrusted projects append no durable receipt",
-        );
-        assert.equal(provider.requests.length, 1);
-        assert.deepEqual(await terminal.close(), { code: 0, forced: false });
+        await provider.close();
       } catch (error) {
         failures.push(error);
-        diagnostics.push({
-          family: "untrusted",
-          error: error instanceof Error ? error.message : String(error),
-          providerRequests: provider.requests.length,
-          providerErrors: provider.errors,
-          terminal: terminal?.diagnostics(),
-          screens,
-        });
-      } finally {
-        if (terminal) {
-          try {
-            const result = await terminal.close();
-            if (result.code !== 0 || result.forced || result.failure)
-              failures.push(
-                new Error(
-                  `Untrusted terminal cleanup: ${JSON.stringify(result)}`,
-                ),
-              );
-          } catch (error) {
-            failures.push(error);
-          }
-        }
-        try {
-          await provider.close();
-        } catch (error) {
-          failures.push(error);
-        }
-        failures.push(...provider.errors);
       }
+      failures.push(...provider.errors);
     }
-
     if (failures.length > 0) {
       throwScenarioFailure({
         directory: directories[0] ?? repositoryRoot,
@@ -2885,110 +2810,117 @@ test(
 );
 
 test(
-  "real Pi print and JSON modes settle without appending receipts",
+  "real Pi omits receipts in untrusted TUI sessions",
   { timeout: 300_000 },
   async (t: TestContext) => {
     const failures: unknown[] = [];
     const diagnostics: RecordValue[] = [];
     const directories: string[] = [];
-
-    for (const mode of ["print", "json"] as const) {
-      const family = createFamily(mode);
-      directories.push(family.directory);
-      const provider = new ReceiptProvider();
-      try {
-        initCleanRepository(family.project);
-        const port = await provider.listen();
-        writeProviderConfig(family.agent, port);
-        const observer = receiptObserver(family.directory);
-        const sessionFile = path.join(
-          family.directory,
-          `session-${mode}.jsonl`,
-        );
-        provider.plan({
-          kind: "text",
-          content: `Receipt ${mode} completed.`,
-          outputTokens: 20,
-        });
-        const invocation = promisify(execFile)(
-          nodeExecutable(),
-          [
-            cliPath,
-            "--print",
-            ...(mode === "json" ? ["--mode", "json"] : []),
-            "--model",
-            "receipts-local/receipt-model",
-            "--thinking",
-            "off",
-            "--tools",
-            "bash",
-            "--session",
-            sessionFile,
-            "--offline",
-            "--approve",
-            "--no-context-files",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-mcp",
-            "--no-extensions",
-            "--extension",
-            path.join(repositoryRoot, "Killeros.ts"),
-            "--extension",
-            observer.extension,
-            `complete the ${mode} receipt boundary`,
-          ],
-          {
-            cwd: family.project,
-            env: shareLaunchCaches(family.env),
-            timeout: 30_000,
-            maxBuffer: 2_097_152,
-            signal: t.signal,
-          },
-        );
-        invocation.child.stdin?.end();
-        const [result] = await Promise.all([
-          invocation,
-          waitForReceiptSettlement(observer.events, 1, t.signal),
-        ]);
-        assert.equal(invocation.child.exitCode, 0, `${mode} exits naturally`);
-        assert.match(
-          result.stdout,
-          new RegExp(`Receipt ${mode} completed\\.`, "u"),
-        );
-        assert.equal(provider.requests.length, 1);
-        assert.deepEqual(
-          workedForEntries(sessionFile),
-          [],
-          `${mode} persists no worked-for receipt`,
-        );
-        if (mode === "json") {
-          const events = result.stdout
-            .trim()
-            .split(/\r?\n/u)
-            .map((line) => record(JSON.parse(line), "native JSON output"));
-          assert.equal(
-            events.filter((event) => event.type === "agent_settled").length,
-            1,
-          );
-        }
-      } catch (error) {
-        failures.push(error);
-        diagnostics.push({
-          family: mode,
-          directory: family.directory,
-          providerRequests: provider.requests.length,
-        });
-      } finally {
+    const family = createFamily("untrusted");
+    directories.push(family.directory);
+    initCleanRepository(family.project);
+    mkdirSync(path.join(family.project, ".pi"));
+    writeFileSync(path.join(family.project, ".pi/settings.json"), "{}");
+    const provider = new ReceiptProvider();
+    let terminal: PiTerminalProcess | undefined;
+    const screens: RecordValue = {};
+    try {
+      const port = await provider.listen();
+      writeProviderConfig(family.agent, port);
+      const observer = receiptObserver(family.directory);
+      const sessionFile = path.join(family.directory, "session-c.jsonl");
+      provider.plan({
+        kind: "text",
+        content: "Untrusted settlement.",
+        outputTokens: 20,
+      });
+      terminal = new PiTerminalProcess({
+        file: nodeExecutable(),
+        args: [
+          cliPath,
+          "--model",
+          "receipts-local/receipt-model",
+          "--thinking",
+          "off",
+          "--tools",
+          "bash",
+          "--session",
+          sessionFile,
+          "--offline",
+          "--no-approve",
+          "--no-context-files",
+          "--no-skills",
+          "--no-prompt-templates",
+          "--no-themes",
+          "--no-mcp",
+          "--no-extensions",
+          "--extension",
+          path.join(repositoryRoot, "Killeros.ts"),
+          "--extension",
+          observer.extension,
+        ],
+        cwd: family.project,
+        env: family.env,
+        cols: 120,
+        rows: 34,
+      });
+      await terminal.waitForScreen(
+        (screen) =>
+          screen.includes("KillerOS") && screen.includes("not trusted"),
+        { signal: t.signal },
+      );
+      const before = terminal.sequence;
+      terminal.write(`untrusted turn${enter}`);
+      const untrusted = await terminal.waitForScreen(
+        (screen) => screen.includes("Untrusted settlement."),
+        { signal: t.signal, after: before },
+      );
+      await waitForReceiptSettlement(observer.events, 1, t.signal);
+      assert.deepEqual(await terminal.close(), { code: 0, forced: false });
+      screens.untrusted = terminal.screen();
+      assert.doesNotMatch(
+        untrusted + terminal.screen(),
+        /Worked for|✓ Done|■ Stopped|× Failed/u,
+        "Untrusted projects must not render a receipt",
+      );
+      assert.equal(
+        workedForEntries(sessionFile).length,
+        0,
+        "Untrusted projects append no durable receipt",
+      );
+      assert.equal(provider.requests.length, 1);
+      assert.deepEqual(await terminal.close(), { code: 0, forced: false });
+    } catch (error) {
+      failures.push(error);
+      diagnostics.push({
+        family: "untrusted",
+        error: error instanceof Error ? error.message : String(error),
+        providerRequests: provider.requests.length,
+        providerErrors: provider.errors,
+        terminal: terminal?.diagnostics(),
+        screens,
+      });
+    } finally {
+      if (terminal) {
         try {
-          await provider.close();
+          const result = await terminal.close();
+          if (result.code !== 0 || result.forced || result.failure)
+            failures.push(
+              new Error(
+                `Untrusted terminal cleanup: ${JSON.stringify(result)}`,
+              ),
+            );
         } catch (error) {
           failures.push(error);
         }
-        failures.push(...provider.errors);
       }
+      try {
+        await provider.close();
+      } catch (error) {
+        failures.push(error);
+      }
+      failures.push(...provider.errors);
     }
-
     if (failures.length > 0) {
       throwScenarioFailure({
         directory: directories[0] ?? repositoryRoot,
@@ -3007,6 +2939,137 @@ test(
   },
 );
 
+async function printOrJsonModeSettlesWithoutReceipt(
+  mode: "print" | "json",
+  signal: AbortSignal,
+): Promise<void> {
+  const failures: unknown[] = [];
+  const diagnostics: RecordValue[] = [];
+  const directories: string[] = [];
+  const family = createFamily(mode);
+  directories.push(family.directory);
+  const provider = new ReceiptProvider();
+  try {
+    initCleanRepository(family.project);
+    const port = await provider.listen();
+    writeProviderConfig(family.agent, port);
+    const observer = receiptObserver(family.directory);
+    const sessionFile = path.join(family.directory, `session-${mode}.jsonl`);
+    provider.plan({
+      kind: "text",
+      content: `Receipt ${mode} completed.`,
+      outputTokens: 20,
+    });
+    const invocation = promisify(execFile)(
+      nodeExecutable(),
+      [
+        cliPath,
+        "--print",
+        ...(mode === "json" ? ["--mode", "json"] : []),
+        "--model",
+        "receipts-local/receipt-model",
+        "--thinking",
+        "off",
+        "--tools",
+        "bash",
+        "--session",
+        sessionFile,
+        "--offline",
+        "--approve",
+        "--no-context-files",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-mcp",
+        "--no-extensions",
+        "--extension",
+        path.join(repositoryRoot, "Killeros.ts"),
+        "--extension",
+        observer.extension,
+        `complete the ${mode} receipt boundary`,
+      ],
+      {
+        cwd: family.project,
+        env: shareLaunchCaches(family.env),
+        timeout: 30_000,
+        maxBuffer: 2_097_152,
+        signal,
+      },
+    );
+    invocation.child.stdin?.end();
+    const [result] = await Promise.all([
+      invocation,
+      waitForReceiptSettlement(observer.events, 1, signal),
+    ]);
+    assert.equal(invocation.child.exitCode, 0, `${mode} exits naturally`);
+    assert.match(
+      result.stdout,
+      new RegExp(`Receipt ${mode} completed\\.`, "u"),
+    );
+    assert.equal(provider.requests.length, 1);
+    assert.deepEqual(
+      workedForEntries(sessionFile),
+      [],
+      `${mode} persists no worked-for receipt`,
+    );
+    if (mode === "json") {
+      const events = result.stdout
+        .trim()
+        .split(/\r?\n/u)
+        .map((line) => record(JSON.parse(line), "native JSON output"));
+      assert.equal(
+        events.filter((event) => event.type === "agent_settled").length,
+        1,
+      );
+    }
+  } catch (error) {
+    failures.push(error);
+    diagnostics.push({
+      family: mode,
+      directory: family.directory,
+      providerRequests: provider.requests.length,
+    });
+  } finally {
+    try {
+      await provider.close();
+    } catch (error) {
+      failures.push(error);
+    }
+    failures.push(...provider.errors);
+  }
+  if (failures.length > 0) {
+    throwScenarioFailure({
+      directory: directories[0] ?? repositoryRoot,
+      message: "Receipt lifecycle scenario failed",
+      errors: failures,
+      diagnostics: JSON.stringify({
+        platform: process.platform,
+        node: process.version,
+        pi: piVersion,
+        diagnostics,
+      }),
+    });
+  }
+  for (const directory of directories)
+    await removeDirectoryEventually(directory);
+}
+
+test(
+  "real Pi print mode settles without appending receipts",
+  { timeout: 300_000 },
+  async (t: TestContext) => {
+    await printOrJsonModeSettlesWithoutReceipt("print", t.signal);
+  },
+);
+
+test(
+  "real Pi JSON mode settles without appending receipts",
+  { timeout: 300_000 },
+  async (t: TestContext) => {
+    await printOrJsonModeSettlesWithoutReceipt("json", t.signal);
+  },
+);
+
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -3022,65 +3085,64 @@ function stringField(value: RecordValue, key: string): string {
   return field;
 }
 
-for (const operation of ["new", "reload", "tree", "cancel-tree"]) {
-  test(
-    `native session boundaries discard receipts parked at settlement (${operation})`,
-    { timeout: 60_000 },
-    async (t) => {
-      const family = createFamily(`parked-${operation}`);
-      const provider = new ReceiptProvider();
-      let terminal: PiTerminalProcess | undefined;
-      const plan = path.join(family.directory, "plan.json");
-      const probe = path.join(family.directory, "boundary-probe.mjs");
-      const observer = path.join(family.directory, "boundary-observer.mjs");
-      const sessions = path.join(family.directory, "sessions");
-      const waitFile = async (file: string): Promise<void> => {
-        for (let attempt = 0; attempt < 1000; attempt++) {
-          if (existsSync(file)) return;
-          await new Promise<void>((resolve) => setTimeout(resolve, 10));
-          t.signal.throwIfAborted();
-        }
-        assert.fail(`Missing native boundary acknowledgement: ${file}`);
-      };
-      try {
-        initRepository(family.project);
-        mkdirSync(sessions);
-        const seed = SessionManager.create(family.project, sessions);
-        seed.appendMessage({
-          role: "user",
-          content: "Retained boundary history",
-          timestamp: 1,
-        });
-        seed.appendMessage({
-          role: "assistant",
-          content: [{ type: "text", text: "Retained branch" }],
-          api: "openai-completions",
-          provider: "receipts-local",
-          model: "receipt-model",
-          usage: {
-            input: 1,
-            output: 1,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 2,
-            cost: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              total: 0,
-            },
-          },
-          stopReason: "stop",
-          timestamp: 1,
-        });
-        const initial = seed.getSessionFile();
-        const target = seed.getLeafId();
-        assert.ok(initial && target);
-        writeFileSync(plan, JSON.stringify({ id: "startup", armed: false }));
-        writeFileSync(
-          probe,
-          `import fs from "node:fs";
+async function parkedBoundaryOperation(
+  t: TestContext,
+  operation: string,
+): Promise<void> {
+  const family = createFamily(`parked-${operation}`);
+  const provider = new ReceiptProvider();
+  let terminal: PiTerminalProcess | undefined;
+  const plan = path.join(family.directory, "plan.json");
+  const probe = path.join(family.directory, "boundary-probe.mjs");
+  const observer = path.join(family.directory, "boundary-observer.mjs");
+  const sessions = path.join(family.directory, "sessions");
+  const waitFile = async (file: string): Promise<void> => {
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      if (existsSync(file)) return;
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      t.signal.throwIfAborted();
+    }
+    assert.fail(`Missing native boundary acknowledgement: ${file}`);
+  };
+  try {
+    initRepository(family.project);
+    mkdirSync(sessions);
+    const seed = SessionManager.create(family.project, sessions);
+    seed.appendMessage({
+      role: "user",
+      content: "Retained boundary history",
+      timestamp: 1,
+    });
+    seed.appendMessage({
+      role: "assistant",
+      content: [{ type: "text", text: "Retained branch" }],
+      api: "openai-completions",
+      provider: "receipts-local",
+      model: "receipt-model",
+      usage: {
+        input: 1,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 2,
+        cost: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          total: 0,
+        },
+      },
+      stopReason: "stop",
+      timestamp: 1,
+    });
+    const initial = seed.getSessionFile();
+    const target = seed.getLeafId();
+    assert.ok(initial && target);
+    writeFileSync(plan, JSON.stringify({ id: "startup", armed: false }));
+    writeFileSync(
+      probe,
+      `import fs from "node:fs";
 import promises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 const directory=${JSON.stringify(family.directory)}, plan=${JSON.stringify(plan)}, operation=${JSON.stringify(operation)};
@@ -3122,240 +3184,257 @@ export default function(pi){
  }));
  pi.on("session_shutdown",event=>{if(event.reason==="quit"){promises.open=original;syncBuiltinESMExports();}});
 }`,
-        );
-        writeFileSync(
-          observer,
-          `import fs from "node:fs";
+    );
+    writeFileSync(
+      observer,
+      `import fs from "node:fs";
 const directory=${JSON.stringify(family.directory)}, plan=${JSON.stringify(plan)};
 export default function(pi){
  pi.on("agent_settled",()=>{const p=JSON.parse(fs.readFileSync(plan,"utf8"));fs.writeFileSync(directory+"/settled-"+p.id,"yes");});
  pi.on("session_start",(_event,ctx)=>{fs.writeFileSync(directory+"/selected.json",JSON.stringify({file:ctx.sessionManager.getSessionFile()}));});
 }`,
+    );
+    const port = await provider.listen();
+    writeProviderConfig(family.agent, port);
+    writeFileSync(
+      path.join(family.agent, "killeros.json"),
+      JSON.stringify({ completionSound: true }),
+    );
+    terminal = new PiTerminalProcess({
+      file: nodeExecutable(),
+      cwd: family.project,
+      env: family.env,
+      cols: 120,
+      rows: 40,
+      args: [
+        cliPath,
+        "--model",
+        "receipts-local/receipt-model",
+        "--thinking",
+        "off",
+        "--session",
+        initial,
+        "--session-dir",
+        sessions,
+        "--offline",
+        "--approve",
+        "--no-context-files",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-mcp",
+        "--no-extensions",
+        "--extension",
+        probe,
+        "--extension",
+        process.env.KILLEROS_RECEIPT_BOUNDARY_EXTENSION ?? repositoryRoot,
+        "--extension",
+        observer,
+      ],
+    });
+    await terminal.waitForScreen(
+      (screen) => screen.includes("KillerOS") && screen.includes("❯"),
+      { signal: t.signal },
+    );
+    const discard = operation !== "cancel-tree";
+    for (const failedScan of [false, true]) {
+      const id = failedScan ? "error" : "available";
+      await terminal.submitEditorText("/receipt-boundary-arm", {
+        signal: t.signal,
+      });
+      await terminal.waitForScreen(
+        (screen) => screen.includes("Boundary armed"),
+        { signal: t.signal },
+      );
+      const source = stringField(
+        record(
+          JSON.parse(
+            readFileSync(path.join(family.directory, "selected.json"), "utf8"),
+          ),
+          "selected",
+        ),
+        "file",
+      );
+      const before = workedForEntries(source);
+      const bellsBefore: number = terminal.bellCount;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      provider.plan({
+        kind: "text",
+        content: `Parked ${id} response.`,
+        holdUntil: held,
+        outputTokens: 50,
+      });
+      writeFileSync(plan, JSON.stringify({ id, armed: true }));
+      await terminal.submitEditorText(`Start parked ${id}`, {
+        signal: t.signal,
+      });
+      await terminal.waitForScreen(
+        (screen) => screen.includes(`Parked ${id} response.`),
+        { signal: t.signal },
+      );
+      writeFileSync(
+        path.join(family.project, `parked-${id}.txt`),
+        `changed ${id}\n`,
+      );
+      release();
+      await waitFile(path.join(family.directory, `entered-${id}`));
+      const entered = record(
+        JSON.parse(
+          readFileSync(path.join(family.directory, `entered-${id}`), "utf8"),
+        ),
+        "entered",
+      );
+      assert.match(
+        String(entered.stack),
+        /passive-git-status/u,
+        "Only the receipt scan opens untracked content; the footer reads untracked paths without opening them",
+      );
+      if (failedScan)
+        writeFileSync(path.join(family.project, ".git/config"), "[broken\n");
+      terminal.write("\x1b[23~");
+      await waitFile(path.join(family.directory, `action-${id}`));
+      const action = record(
+        JSON.parse(
+          readFileSync(path.join(family.directory, `action-${id}`), "utf8"),
+        ),
+        "action",
+      );
+      assert.equal(action.error, undefined, JSON.stringify(action));
+      writeFileSync(path.join(family.directory, `release-${id}`), "yes");
+      await waitFile(path.join(family.directory, `settled-${id}`));
+      const after = workedForEntries(source);
+      assert.equal(
+        after.length,
+        before.length + (discard ? 0 : 1),
+        `${operation}/${id}: discard only committed boundaries`,
+      );
+      if (!discard)
+        assert.equal(
+          record(after.at(-1)?.data.changes, "changes").state,
+          failedScan ? "unavailable" : "available",
         );
-        const port = await provider.listen();
-        writeProviderConfig(family.agent, port);
+      assert.doesNotMatch(
+        terminal.screen(),
+        /stale|Worked-for timing could not be saved/iu,
+      );
+      if (discard)
+        assert.doesNotMatch(terminal.screen(), /Change receipt unavailable/u);
+      if (failedScan)
         writeFileSync(
-          path.join(family.agent, "killeros.json"),
-          JSON.stringify({ completionSound: true }),
+          path.join(family.project, ".git/config"),
+          "[core]\nrepositoryformatversion = 0\nbare = false\n",
         );
-        terminal = new PiTerminalProcess({
-          file: nodeExecutable(),
-          cwd: family.project,
-          env: family.env,
-          cols: 120,
-          rows: 40,
-          args: [
-            cliPath,
-            "--model",
-            "receipts-local/receipt-model",
-            "--thinking",
-            "off",
-            "--session",
-            initial,
-            "--session-dir",
-            sessions,
-            "--offline",
-            "--approve",
-            "--no-context-files",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-mcp",
-            "--no-extensions",
-            "--extension",
-            probe,
-            "--extension",
-            process.env.KILLEROS_RECEIPT_BOUNDARY_EXTENSION ?? repositoryRoot,
-            "--extension",
-            observer,
-          ],
-        });
-        await terminal.waitForScreen(
-          (screen) => screen.includes("KillerOS") && screen.includes("❯"),
-          { signal: t.signal },
+      const recovery = `recovery-${id}`;
+      writeFileSync(plan, JSON.stringify({ id: recovery, armed: false }));
+      await terminal.submitEditorText(`/receipt-boundary-state ${recovery}`, {
+        signal: t.signal,
+      });
+      await waitFile(path.join(family.directory, `state-${recovery}`));
+      const state = record(
+        JSON.parse(
+          readFileSync(
+            path.join(family.directory, `state-${recovery}`),
+            "utf8",
+          ),
+        ),
+        "state",
+      );
+      assert.deepEqual([state.idle, state.pending], [true, false]);
+      await terminal.waitForScreen(
+        (screen) => screen.includes(`Boundary state ${recovery}`),
+        { signal: t.signal },
+      );
+      const expectedBells =
+        operation === "new" || operation === "reload" ? 0 : 1;
+      assert.equal(
+        terminal.bellCount - bellsBefore,
+        expectedBells,
+        `${operation}/${id}: native completion sound respects the boundary`,
+      );
+      if (failedScan && !discard)
+        assert.equal(
+          terminal.screen().split("Change receipt unavailable: error").length -
+            1,
+          1,
+          "A surviving failed receipt publishes exactly one native warning",
         );
-        const discard = operation !== "cancel-tree";
-        for (const failedScan of [false, true]) {
-          const id = failedScan ? "error" : "available";
-          await terminal.submitEditorText("/receipt-boundary-arm", {
-            signal: t.signal,
-          });
-          await terminal.waitForScreen(
-            (screen) => screen.includes("Boundary armed"),
-            { signal: t.signal },
-          );
-          const source = stringField(
-            record(
-              JSON.parse(
-                readFileSync(
-                  path.join(family.directory, "selected.json"),
-                  "utf8",
-                ),
-              ),
-              "selected",
-            ),
-            "file",
-          );
-          const before = workedForEntries(source);
-          const bellsBefore: number = terminal.bellCount;
-          let release = () => {};
-          const held = new Promise<void>((resolve) => {
-            release = resolve;
-          });
-          provider.plan({
-            kind: "text",
-            content: `Parked ${id} response.`,
-            holdUntil: held,
-            outputTokens: 50,
-          });
-          writeFileSync(plan, JSON.stringify({ id, armed: true }));
-          await terminal.submitEditorText(`Start parked ${id}`, {
-            signal: t.signal,
-          });
-          await terminal.waitForScreen(
-            (screen) => screen.includes(`Parked ${id} response.`),
-            { signal: t.signal },
-          );
-          writeFileSync(
-            path.join(family.project, `parked-${id}.txt`),
-            `changed ${id}\n`,
-          );
-          release();
-          await waitFile(path.join(family.directory, `entered-${id}`));
-          const entered = record(
-            JSON.parse(
-              readFileSync(
-                path.join(family.directory, `entered-${id}`),
-                "utf8",
-              ),
-            ),
-            "entered",
-          );
-          assert.match(
-            String(entered.stack),
-            /passive-git-status/u,
-            "Only the receipt scan opens untracked content; the footer reads untracked paths without opening them",
-          );
-          if (failedScan)
-            writeFileSync(
-              path.join(family.project, ".git/config"),
-              "[broken\n",
-            );
-          terminal.write("\x1b[23~");
-          await waitFile(path.join(family.directory, `action-${id}`));
-          const action = record(
-            JSON.parse(
-              readFileSync(path.join(family.directory, `action-${id}`), "utf8"),
-            ),
-            "action",
-          );
-          assert.equal(action.error, undefined, JSON.stringify(action));
-          writeFileSync(path.join(family.directory, `release-${id}`), "yes");
-          await waitFile(path.join(family.directory, `settled-${id}`));
-          const after = workedForEntries(source);
-          assert.equal(
-            after.length,
-            before.length + (discard ? 0 : 1),
-            `${operation}/${id}: discard only committed boundaries`,
-          );
-          if (!discard)
-            assert.equal(
-              record(after.at(-1)?.data.changes, "changes").state,
-              failedScan ? "unavailable" : "available",
-            );
-          assert.doesNotMatch(
-            terminal.screen(),
-            /stale|Worked-for timing could not be saved/iu,
-          );
-          if (discard)
-            assert.doesNotMatch(
-              terminal.screen(),
-              /Change receipt unavailable/u,
-            );
-          if (failedScan)
-            writeFileSync(
-              path.join(family.project, ".git/config"),
-              "[core]\nrepositoryformatversion = 0\nbare = false\n",
-            );
-          const recovery = `recovery-${id}`;
-          writeFileSync(plan, JSON.stringify({ id: recovery, armed: false }));
-          await terminal.submitEditorText(
-            `/receipt-boundary-state ${recovery}`,
-            { signal: t.signal },
-          );
-          await waitFile(path.join(family.directory, `state-${recovery}`));
-          const state = record(
-            JSON.parse(
-              readFileSync(
-                path.join(family.directory, `state-${recovery}`),
-                "utf8",
-              ),
-            ),
-            "state",
-          );
-          assert.deepEqual([state.idle, state.pending], [true, false]);
-          await terminal.waitForScreen(
-            (screen) => screen.includes(`Boundary state ${recovery}`),
-            { signal: t.signal },
-          );
-          const expectedBells =
-            operation === "new" || operation === "reload" ? 0 : 1;
-          assert.equal(
-            terminal.bellCount - bellsBefore,
-            expectedBells,
-            `${operation}/${id}: native completion sound respects the boundary`,
-          );
-          if (failedScan && !discard)
-            assert.equal(
-              terminal.screen().split("Change receipt unavailable: error")
-                .length - 1,
-              1,
-              "A surviving failed receipt publishes exactly one native warning",
-            );
-          const destination = stringField(state, "file");
-          const recoveredBefore = existsSync(destination)
-            ? workedForEntries(destination)
-            : [];
-          provider.plan({
-            kind: "text",
-            content: `Recovered ${id}.`,
-            outputTokens: 100,
-            holdMs: 100,
-          });
-          await terminal.submitEditorText(`Recover ${id}`, {
-            signal: t.signal,
-          });
-          await waitFile(path.join(family.directory, `settled-${recovery}`));
-          const recovered = workedForEntries(destination);
-          assert.equal(
-            recovered.length,
-            recoveredBefore.length + 1,
-            `${operation}/${id}: next native receipt recovers`,
-          );
-          assert.equal(recovered.at(-1)?.data.outcome, "done");
-        }
-        assert.equal(provider.requests.length, 4);
-        assert.deepEqual(await terminal.close(), { code: 0, forced: false });
-        terminal = undefined;
-        t.diagnostic(
-          JSON.stringify({
-            scenarioId: "runtime.receipt-parked-boundaries",
-            piLaunches: 1,
-            providerRequests: 4,
-            observation: {
-              operation,
-              requests: 4,
-              states: ["available", "error"],
-              discard,
-            },
-            cleanup: "natural",
-          }),
-        );
-      } finally {
-        if (terminal) await terminal.close();
-        await provider.close();
-        await removeDirectoryEventually(family.directory);
-      }
-    },
-  );
+      const destination = stringField(state, "file");
+      const recoveredBefore = existsSync(destination)
+        ? workedForEntries(destination)
+        : [];
+      provider.plan({
+        kind: "text",
+        content: `Recovered ${id}.`,
+        outputTokens: 100,
+        holdMs: 100,
+      });
+      await terminal.submitEditorText(`Recover ${id}`, {
+        signal: t.signal,
+      });
+      await waitFile(path.join(family.directory, `settled-${recovery}`));
+      const recovered = workedForEntries(destination);
+      assert.equal(
+        recovered.length,
+        recoveredBefore.length + 1,
+        `${operation}/${id}: next native receipt recovers`,
+      );
+      assert.equal(recovered.at(-1)?.data.outcome, "done");
+    }
+    assert.equal(provider.requests.length, 4);
+    assert.deepEqual(await terminal.close(), { code: 0, forced: false });
+    terminal = undefined;
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "runtime.receipt-parked-boundaries",
+        piLaunches: 1,
+        providerRequests: 4,
+        observation: {
+          operation,
+          requests: 4,
+          states: ["available", "error"],
+          discard,
+        },
+        cleanup: "natural",
+      }),
+    );
+  } finally {
+    if (terminal) await terminal.close();
+    await provider.close();
+    await removeDirectoryEventually(family.directory);
+  }
 }
+
+test(
+  "native session boundaries discard receipts parked at settlement (new)",
+  { timeout: 60_000 },
+  async (t: TestContext) => {
+    await parkedBoundaryOperation(t, "new");
+  },
+);
+
+test(
+  "native session boundaries discard receipts parked at settlement (reload)",
+  { timeout: 60_000 },
+  async (t: TestContext) => {
+    await parkedBoundaryOperation(t, "reload");
+  },
+);
+
+test(
+  "native session boundaries discard receipts parked at settlement (tree)",
+  { timeout: 60_000 },
+  async (t: TestContext) => {
+    await parkedBoundaryOperation(t, "tree");
+  },
+);
+
+test(
+  "native session boundaries discard receipts parked at settlement (cancel-tree)",
+  { timeout: 60_000 },
+  async (t: TestContext) => {
+    await parkedBoundaryOperation(t, "cancel-tree");
+  },
+);

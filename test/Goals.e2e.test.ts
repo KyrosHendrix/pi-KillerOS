@@ -1911,7 +1911,20 @@ test(
       completedMessages,
     );
     assert.equal(fixture.provider.requestCount, 9);
+  },
+);
 
+test(
+  "Pi RPC hosts without KillerOS do not register the goal command",
+  { timeout: 90_000 },
+  async (t) => {
+    const directory = await isolatedGoalRoot("killeros-goal-host-disabled-");
+    const fixtures: PiFixture[] = [];
+    t.after(async () => {
+      const cleanup = await Promise.all(fixtures.map(closeFixture));
+      await removeDirectoryEventually(directory);
+      assert.deepEqual(cleanup.flat(), []);
+    });
     const disabled = await createFixture(
       directory,
       "disabled",
@@ -2833,7 +2846,11 @@ const nearControlObjectives = [
   "resume now",
 ] as const;
 
-test(scenarioTitle, { timeout: 120_000 }, async (t: TestContext) => {
+async function runCommandGrammarScenario(
+  t: TestContext,
+  fixtureLabel: string,
+  run: (fixture: PiFixture) => Promise<void>,
+): Promise<void> {
   const artifactDirectory = mkdtempSync(
     path.join(os.tmpdir(), "killeros-goals-command-grammar-"),
   );
@@ -2852,80 +2869,15 @@ test(scenarioTitle, { timeout: 120_000 }, async (t: TestContext) => {
       );
       if (path.dirname(ancestor) === ancestor) break;
     }
-    const starts = await createFixture(
+    const fixture = await createFixture(
       artifactDirectory,
-      "start-replacement",
+      fixtureLabel,
       t.signal,
     );
-    fixtures.push(starts);
-    await initializeFixture(starts);
-    await runStartForms(starts);
-
-    const grammar = await createFixture(
-      artifactDirectory,
-      "objectives-controls-rejections",
-      t.signal,
-    );
-    fixtures.push(grammar);
-    await initializeFixture(grammar);
-    for (const [index, objective] of removedObjectives.entries()) {
-      const label = `removed command word ${index + 1}: ${objective}`;
-      await assertNormalObjective(grammar, objective, label);
-      await assertFreshSession(grammar, `${label} reset`);
-    }
-    for (const control of lifecycleControls)
-      await runLifecycleControl(grammar, control);
-    for (const [index, objective] of nearControlObjectives.entries()) {
-      const label = `near-control objective ${index + 1}: ${objective}`;
-      await assertNormalObjective(grammar, objective, label);
-      await assertFreshSession(grammar, `${label} reset`);
-    }
-
-    await assertRejectedObjective(
-      grammar,
-      "x".repeat(4_001),
-      "A goal objective may not exceed 4,000 characters",
-      "rejection: 4,001-character objective",
-    );
-    await assertFreshSession(grammar, "rejection: overlong objective reset");
-    await runUnsafeReplacement(grammar);
-
-    const unsupportedPath = path.join(
-      path.parse(process.cwd()).root,
-      "killeros-invalid\0report.md",
-    );
-    await assertRejectedObjective(
-      grammar,
-      `Write the Markdown file to \`${unsupportedPath}\``,
-      "A goal objective contains unsupported content",
-      "rejection: unsupported terminal path",
-      { requireSingleNotification: true },
-    );
-    await assertFreshSession(grammar, "rejection: unsupported path reset");
-
-    const vectorCount =
-      2 +
-      removedObjectives.length +
-      lifecycleControls.length +
-      nearControlObjectives.length +
-      3;
-    assert.equal(
-      vectorCount,
-      24,
-      "the catalog input domain contains exactly 24 vectors",
-    );
-    assert.equal(
-      starts.provider.requestCount,
-      3,
-      "the two start forms issue one initial and two replacement-workflow requests",
-    );
-    assert.equal(
-      grammar.provider.requestCount,
-      21,
-      "the remaining 22 vectors issue exactly 21 provider requests",
-    );
-    assert.deepEqual(starts.provider.faults, []);
-    assert.deepEqual(grammar.provider.faults, []);
+    fixtures.push(fixture);
+    await initializeFixture(fixture);
+    await run(fixture);
+    assert.deepEqual(fixture.provider.faults, []);
   } catch (error) {
     primaryError = error;
   }
@@ -3026,7 +2978,180 @@ test(scenarioTitle, { timeout: 120_000 }, async (t: TestContext) => {
       "goals.command-grammar failed or did not clean up naturally",
     );
   }
+}
+
+test(scenarioTitle, { timeout: 120_000 }, async (t: TestContext) => {
+  await runCommandGrammarScenario(t, "start-replacement", async (fixture) => {
+    await runStartForms(fixture);
+    assert.equal(
+      fixture.provider.requestCount,
+      3,
+      "the two start forms issue one initial and two replacement-workflow requests",
+    );
+  });
 });
+
+test(
+  `${scenarioTitle}: catalog contains exactly 24 vectors`,
+  { timeout: 30_000 },
+  async () => {
+    const vectorCount =
+      2 +
+      removedObjectives.length +
+      lifecycleControls.length +
+      nearControlObjectives.length +
+      3;
+    assert.equal(
+      vectorCount,
+      24,
+      "the catalog input domain contains exactly 24 vectors",
+    );
+  },
+);
+
+for (const [index, objective] of removedObjectives.entries()) {
+  test(
+    `${scenarioTitle}: removed command word ${index + 1} (${objective})`,
+    { timeout: 90_000 },
+    async (t) => {
+      await runCommandGrammarScenario(
+        t,
+        "objectives-controls-rejections",
+        async (fixture) => {
+          const label = `removed command word ${index + 1}: ${objective}`;
+          await assertNormalObjective(fixture, objective, label);
+          await assertFreshSession(fixture, `${label} reset`);
+          assert.equal(
+            fixture.provider.requestCount,
+            1,
+            `${label}: exactly one provider request`,
+          );
+        },
+      );
+    },
+  );
+}
+
+for (const control of lifecycleControls) {
+  test(
+    `${scenarioTitle}: lifecycle control ${control.label}`,
+    { timeout: 90_000 },
+    async (t) => {
+      await runCommandGrammarScenario(
+        t,
+        "objectives-controls-rejections",
+        async (fixture) => {
+          await runLifecycleControl(fixture, control);
+          assert.equal(
+            fixture.provider.requestCount,
+            control.kind === "resume" ? 2 : 1,
+            `control: ${control.spelling}: expected provider requests`,
+          );
+        },
+      );
+    },
+  );
+}
+
+for (const [index, objective] of nearControlObjectives.entries()) {
+  test(
+    `${scenarioTitle}: near-control objective ${index + 1} (${objective})`,
+    { timeout: 90_000 },
+    async (t) => {
+      await runCommandGrammarScenario(
+        t,
+        "objectives-controls-rejections",
+        async (fixture) => {
+          const label = `near-control objective ${index + 1}: ${objective}`;
+          await assertNormalObjective(fixture, objective, label);
+          await assertFreshSession(fixture, `${label} reset`);
+          assert.equal(
+            fixture.provider.requestCount,
+            1,
+            `${label}: exactly one provider request`,
+          );
+        },
+      );
+    },
+  );
+}
+
+test(
+  `${scenarioTitle}: rejection: 4,001-character objective`,
+  { timeout: 90_000 },
+  async (t) => {
+    await runCommandGrammarScenario(
+      t,
+      "objectives-controls-rejections",
+      async (fixture) => {
+        await assertRejectedObjective(
+          fixture,
+          "x".repeat(4_001),
+          "A goal objective may not exceed 4,000 characters",
+          "rejection: 4,001-character objective",
+        );
+        await assertFreshSession(
+          fixture,
+          "rejection: overlong objective reset",
+        );
+        assert.equal(
+          fixture.provider.requestCount,
+          0,
+          "rejection: 4,001-character objective: no provider request",
+        );
+      },
+    );
+  },
+);
+
+test(
+  `${scenarioTitle}: rejection: unsafe replacement`,
+  { timeout: 90_000 },
+  async (t) => {
+    await runCommandGrammarScenario(
+      t,
+      "objectives-controls-rejections",
+      async (fixture) => {
+        await runUnsafeReplacement(fixture);
+        assert.equal(
+          fixture.provider.requestCount,
+          1,
+          "rejection: unsafe replacement: exactly one provider request",
+        );
+      },
+    );
+  },
+);
+
+test(
+  `${scenarioTitle}: rejection: unsupported terminal path`,
+  { timeout: 90_000 },
+  async (t) => {
+    await runCommandGrammarScenario(
+      t,
+      "objectives-controls-rejections",
+      async (fixture) => {
+        const unsupportedPath = path.join(
+          path.parse(process.cwd()).root,
+          "killeros-invalid\0report.md",
+        );
+        await assertRejectedObjective(
+          fixture,
+          `Write the Markdown file to \`${unsupportedPath}\``,
+          "A goal objective contains unsupported content",
+          "rejection: unsupported terminal path",
+          { requireSingleNotification: true },
+        );
+        await assertFreshSession(fixture, "rejection: unsupported path reset");
+        assert.equal(
+          fixture.provider.requestCount,
+          0,
+          "rejection: unsupported terminal path: no provider request",
+        );
+      },
+    );
+  },
+);
 
 function savedLimitedGoal(
   objective: string,
@@ -3047,6 +3172,274 @@ function savedLimitedGoal(
     baselineTokens: 0,
     maxTurns,
   };
+}
+
+type BudgetVector = {
+  label: string;
+  turns: number;
+  maxTurns: number;
+  expectedBudget: number;
+};
+
+function assertNoGitAncestor(directory: string): void {
+  for (
+    let ancestor = realpathSync(directory);
+    ;
+    ancestor = path.dirname(ancestor)
+  ) {
+    assert.equal(
+      existsSync(path.join(ancestor, ".git")),
+      false,
+      `fixture must not discover Git at ${ancestor}`,
+    );
+    if (path.dirname(ancestor) === ancestor) break;
+  }
+}
+
+async function runBudgetVector(
+  t: TestContext,
+  vector: BudgetVector,
+): Promise<void> {
+  const directory = mkdtempSync(
+    path.join(os.tmpdir(), "killeros-goal-budgets-"),
+  );
+  const fixtures: PiFixture[] = [];
+  const observations: RecordValue[] = [];
+  const errors: unknown[] = [];
+  try {
+    assertNoGitAncestor(directory);
+    const saved = savedLimitedGoal(
+      `Budget history ${vector.label}`,
+      vector.turns,
+      vector.maxTurns,
+    );
+    if (vector.label === "complete-on-last-turn") {
+      saved.revision = 60;
+      saved.turnPhase = "ready";
+    }
+    const fixture = await createFixture(
+      directory,
+      vector.label,
+      t.signal,
+      saved,
+      vector.label === "complete-on-last-turn" ? "pause" : "limit",
+    );
+    fixtures.push(fixture);
+    assertIdle(await getState(fixture), `${vector.label} startup`);
+    const before = goalEntries(await getEntries(fixture));
+    assert.equal(
+      goalState(lastGoal(before, vector.label), vector.label).turns,
+      vector.turns,
+    );
+    assert.equal(
+      fixture.provider.requestCount,
+      0,
+      "Restoring a paused goal cannot grant a turn",
+    );
+    acknowledgeBatch(fixture, `${vector.label} startup`);
+    const barrier = fixture.provider.queueGoalDecision({
+      status: "complete",
+      evidence: "Verified all requested work",
+    });
+    const after = fixture.rpc.currentSequence;
+    await submitCommand(fixture, "/goal resume", vector.label);
+    await fixture.provider.waitForRequest(1, t.signal);
+    const active = goalState(
+      lastGoal(goalEntries(await getEntries(fixture)), vector.label),
+      vector.label,
+    );
+    assert.equal(active.status, "active");
+    assert.equal(active.maxTurns, vector.expectedBudget);
+    assert.equal(active.turns, vector.turns + 1);
+    assert.equal(active.createdAt, saved.createdAt);
+    assert.equal(active.objective, saved.objective);
+    barrier.release();
+    await waitForSettled(fixture, after, vector.label);
+    const entries = goalEntries(await getEntries(fixture));
+    const completed = goalState(lastGoal(entries, vector.label), vector.label);
+    assert.equal(completed.status, "complete");
+    assert.equal(completed.turns, vector.turns + 1);
+    assert.equal(completed.maxTurns, vector.expectedBudget);
+    assert.equal(
+      entries.slice(before.length).some((entry) => entry.event === "limit"),
+      false,
+      "Accepted completion wins even on the last authorized turn",
+    );
+    assert.equal(
+      fixture.provider.requestCount,
+      2,
+      "Completion makes only its decision and native tool follow-up requests",
+    );
+    observations.push({
+      history: vector.label,
+      logicalTurns: 1,
+      providerRequests: 2,
+      maxTurns: completed.maxTurns,
+      turns: completed.turns,
+    });
+    acknowledgeBatch(fixture, vector.label);
+    assert.equal(fixtures.length, 1);
+    assert.deepEqual(
+      fixtures.map((fixture) => fixture.provider.requestCount),
+      [2],
+    );
+  } catch (error) {
+    errors.push(error);
+  }
+  for (const fixture of fixtures) errors.push(...(await closeFixture(fixture)));
+  const diagnostics = JSON.stringify({
+    observations,
+    fixtures: fixtureDiagnostics(fixtures),
+  });
+  let report: unknown;
+  if (errors.length) {
+    const failureDirectory = mkdtempSync(
+      path.join(
+        repositoryRoot,
+        "node_modules",
+        ".killeros-goal-budgets-failure-",
+      ),
+    );
+    try {
+      throwScenarioFailure({
+        directory: failureDirectory,
+        message: "goals.turn-limits failed",
+        errors,
+        diagnostics,
+      });
+    } catch (error) {
+      report = error;
+    }
+  }
+  try {
+    await removeDirectoryEventually(directory);
+    assert.equal(existsSync(directory), false);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length)
+    throw new AggregateError(
+      [...errors, ...(report === undefined ? [] : [report])],
+      "goals.turn-limits failed",
+    );
+  t.diagnostic(
+    JSON.stringify({
+      scenarioId: "goals.turn-limits",
+      history: vector.label,
+      piLaunches: 1,
+      providerRequests: 2,
+      naturalExits: 1,
+      observations,
+      ownedScratchRemoved: true,
+    }),
+  );
+}
+
+async function runLifetimeCeiling(t: TestContext): Promise<void> {
+  const directory = mkdtempSync(
+    path.join(os.tmpdir(), "killeros-goal-budgets-"),
+  );
+  const fixtures: PiFixture[] = [];
+  const observations: RecordValue[] = [];
+  const errors: unknown[] = [];
+  try {
+    assertNoGitAncestor(directory);
+    const saved = savedLimitedGoal("At the lifetime ceiling", 10_000, 10_000);
+    const ceiling = await createFixture(
+      directory,
+      "lifetime-ceiling",
+      t.signal,
+      saved,
+    );
+    fixtures.push(ceiling);
+    assertIdle(await getState(ceiling), "lifetime ceiling startup");
+    const before = goalEntries(await getEntries(ceiling));
+    acknowledgeBatch(ceiling, "lifetime ceiling startup");
+    const after = ceiling.rpc.currentSequence;
+    await submitCommand(ceiling, "/goal resume", "lifetime ceiling");
+    const notification = await ceiling.rpc.waitFor(
+      (entry) =>
+        entry.type === "extension_ui_request" && entry.method === "notify",
+      { after, signal: t.signal },
+    );
+    assert.match(
+      stringField(notification, "message"),
+      /lifetime limit.*Set a new objective/u,
+    );
+    assert.equal(notification.notifyType, "warning");
+    const finalEntries = goalEntries(await getEntries(ceiling));
+    const final = goalState(lastGoal(finalEntries, "ceiling"), "ceiling");
+    assert.equal(final.status, "paused");
+    assert.equal(final.turns, 10_000);
+    assert.equal(final.maxTurns, 10_000);
+    assert.deepEqual(
+      finalEntries,
+      before,
+      "Rejected lifetime renewal changes no durable goal entry",
+    );
+    assert.equal(ceiling.provider.requestCount, 0);
+    assertIdle(await getState(ceiling), "lifetime ceiling command completion");
+    observations.push({
+      history: "lifetime ceiling",
+      providerRequests: 0,
+      turns: final.turns,
+    });
+    acknowledgeBatch(ceiling, "lifetime ceiling command");
+    assert.equal(fixtures.length, 1);
+    assert.deepEqual(
+      fixtures.map((fixture) => fixture.provider.requestCount),
+      [0],
+    );
+  } catch (error) {
+    errors.push(error);
+  }
+  for (const fixture of fixtures) errors.push(...(await closeFixture(fixture)));
+  const diagnostics = JSON.stringify({
+    observations,
+    fixtures: fixtureDiagnostics(fixtures),
+  });
+  let report: unknown;
+  if (errors.length) {
+    const failureDirectory = mkdtempSync(
+      path.join(
+        repositoryRoot,
+        "node_modules",
+        ".killeros-goal-budgets-failure-",
+      ),
+    );
+    try {
+      throwScenarioFailure({
+        directory: failureDirectory,
+        message: "goals.turn-limits failed",
+        errors,
+        diagnostics,
+      });
+    } catch (error) {
+      report = error;
+    }
+  }
+  try {
+    await removeDirectoryEventually(directory);
+    assert.equal(existsSync(directory), false);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length)
+    throw new AggregateError(
+      [...errors, ...(report === undefined ? [] : [report])],
+      "goals.turn-limits failed",
+    );
+  t.diagnostic(
+    JSON.stringify({
+      scenarioId: "goals.turn-limits",
+      history: "lifetime ceiling",
+      piLaunches: 1,
+      providerRequests: 0,
+      naturalExits: 1,
+      observations,
+      ownedScratchRemoved: true,
+    }),
+  );
 }
 
 test(
@@ -3194,140 +3587,6 @@ test(
         createdAtPreserved: true,
       });
       acknowledgeBatch(exhaustion, "renewed goal settlement");
-
-      for (const vector of [
-        {
-          label: "lowered-old-limit",
-          turns: 50,
-          maxTurns: 20,
-          expectedBudget: 70,
-        },
-        {
-          label: "complete-on-last-turn",
-          turns: 19,
-          maxTurns: 20,
-          expectedBudget: 20,
-        },
-      ]) {
-        const saved = savedLimitedGoal(
-          `Budget history ${vector.label}`,
-          vector.turns,
-          vector.maxTurns,
-        );
-        if (vector.label === "complete-on-last-turn") {
-          saved.revision = 60;
-          saved.turnPhase = "ready";
-        }
-        const fixture = await createFixture(
-          directory,
-          vector.label,
-          t.signal,
-          saved,
-          vector.label === "complete-on-last-turn" ? "pause" : "limit",
-        );
-        fixtures.push(fixture);
-        assertIdle(await getState(fixture), `${vector.label} startup`);
-        const before = goalEntries(await getEntries(fixture));
-        assert.equal(
-          goalState(lastGoal(before, vector.label), vector.label).turns,
-          vector.turns,
-        );
-        assert.equal(
-          fixture.provider.requestCount,
-          0,
-          "Restoring a paused goal cannot grant a turn",
-        );
-        acknowledgeBatch(fixture, `${vector.label} startup`);
-        const barrier = fixture.provider.queueGoalDecision({
-          status: "complete",
-          evidence: "Verified all requested work",
-        });
-        const after = fixture.rpc.currentSequence;
-        await submitCommand(fixture, "/goal resume", vector.label);
-        await fixture.provider.waitForRequest(1, t.signal);
-        const active = goalState(
-          lastGoal(goalEntries(await getEntries(fixture)), vector.label),
-          vector.label,
-        );
-        assert.equal(active.status, "active");
-        assert.equal(active.maxTurns, vector.expectedBudget);
-        assert.equal(active.turns, vector.turns + 1);
-        assert.equal(active.createdAt, saved.createdAt);
-        assert.equal(active.objective, saved.objective);
-        barrier.release();
-        await waitForSettled(fixture, after, vector.label);
-        const entries = goalEntries(await getEntries(fixture));
-        const completed = goalState(
-          lastGoal(entries, vector.label),
-          vector.label,
-        );
-        assert.equal(completed.status, "complete");
-        assert.equal(completed.turns, vector.turns + 1);
-        assert.equal(completed.maxTurns, vector.expectedBudget);
-        assert.equal(
-          entries.slice(before.length).some((entry) => entry.event === "limit"),
-          false,
-          "Accepted completion wins even on the last authorized turn",
-        );
-        assert.equal(
-          fixture.provider.requestCount,
-          2,
-          "Completion makes only its decision and native tool follow-up requests",
-        );
-        observations.push({
-          history: vector.label,
-          logicalTurns: 1,
-          providerRequests: 2,
-          maxTurns: completed.maxTurns,
-          turns: completed.turns,
-        });
-        acknowledgeBatch(fixture, vector.label);
-      }
-
-      const saved = savedLimitedGoal("At the lifetime ceiling", 10_000, 10_000);
-      const ceiling = await createFixture(
-        directory,
-        "lifetime-ceiling",
-        t.signal,
-        saved,
-      );
-      fixtures.push(ceiling);
-      assertIdle(await getState(ceiling), "lifetime ceiling startup");
-      const before = goalEntries(await getEntries(ceiling));
-      acknowledgeBatch(ceiling, "lifetime ceiling startup");
-      const after = ceiling.rpc.currentSequence;
-      await submitCommand(ceiling, "/goal resume", "lifetime ceiling");
-      const notification = await ceiling.rpc.waitFor(
-        (entry) =>
-          entry.type === "extension_ui_request" && entry.method === "notify",
-        { after, signal: t.signal },
-      );
-      assert.match(
-        stringField(notification, "message"),
-        /lifetime limit.*Set a new objective/u,
-      );
-      assert.equal(notification.notifyType, "warning");
-      const finalEntries = goalEntries(await getEntries(ceiling));
-      const final = goalState(lastGoal(finalEntries, "ceiling"), "ceiling");
-      assert.equal(final.status, "paused");
-      assert.equal(final.turns, 10_000);
-      assert.equal(final.maxTurns, 10_000);
-      assert.deepEqual(
-        finalEntries,
-        before,
-        "Rejected lifetime renewal changes no durable goal entry",
-      );
-      assert.equal(ceiling.provider.requestCount, 0);
-      assertIdle(
-        await getState(ceiling),
-        "lifetime ceiling command completion",
-      );
-      observations.push({
-        history: "lifetime ceiling",
-        providerRequests: 0,
-        turns: final.turns,
-      });
-      acknowledgeBatch(ceiling, "lifetime ceiling command");
     } catch (error) {
       errors.push(error);
     }
@@ -3368,21 +3627,47 @@ test(
         [...errors, ...(report === undefined ? [] : [report])],
         "goals.turn-limits failed",
       );
-    assert.equal(fixtures.length, 4);
+    assert.equal(fixtures.length, 1);
     assert.deepEqual(
       fixtures.map((fixture) => fixture.provider.requestCount),
-      [41, 2, 2, 0],
+      [41],
     );
     t.diagnostic(
       JSON.stringify({
         scenarioId: "goals.turn-limits",
-        piLaunches: 4,
-        providerRequests: 45,
-        naturalExits: 4,
+        piLaunches: 1,
+        providerRequests: 41,
+        naturalExits: 1,
         observations,
         ownedScratchRemoved: true,
       }),
     );
+  },
+);
+
+for (const vector of [
+  { label: "lowered-old-limit", turns: 50, maxTurns: 20, expectedBudget: 70 },
+  {
+    label: "complete-on-last-turn",
+    turns: 19,
+    maxTurns: 20,
+    expectedBudget: 20,
+  },
+] satisfies readonly BudgetVector[]) {
+  test(
+    `turn budgets: ${vector.label} completes on resume`,
+    { timeout: 90_000 },
+    async (t) => {
+      await runBudgetVector(t, vector);
+    },
+  );
+}
+
+test(
+  "turn budgets: lifetime ceiling rejects renewal",
+  { timeout: 90_000 },
+  async (t) => {
+    await runLifetimeCeiling(t);
   },
 );
 
@@ -3412,6 +3697,320 @@ function providerGoalTool(
 
 function codemodeScriptCall(code: string): ProviderToolCall {
   return { name: "codemode", arguments: { code } };
+}
+
+async function runInvalidStatus(
+  t: TestContext,
+  index: number,
+  status: readonly unknown[],
+): Promise<void> {
+  const directory = mkdtempSync(
+    path.join(os.tmpdir(), "killeros-goal-tool-contract-"),
+  );
+  const fixtures: PiFixture[] = [];
+  const observations: RecordValue[] = [];
+  const errors: unknown[] = [];
+  try {
+    for (
+      let ancestor = realpathSync(directory);
+      ;
+      ancestor = path.dirname(ancestor)
+    ) {
+      assert.equal(
+        existsSync(path.join(ancestor, ".git")),
+        false,
+        `fixture must not discover Git at ${ancestor}`,
+      );
+      if (path.dirname(ancestor) === ancestor) break;
+    }
+    const fixture = await createFixture(directory, "invalid-status", t.signal);
+    fixtures.push(fixture);
+    await initializeFixture(fixture);
+    const label = `invalid status ${index + 1}: ${String(status)}`;
+    await assertFreshSession(fixture, label);
+    const beforeRequests: number = fixture.provider.requestCount;
+    const barrier = fixture.provider.holdToolCalls([
+      {
+        name: "killeros_goal_update",
+        arguments: {
+          status: status[0],
+          evidence: "Invalid shape evidence",
+        },
+      },
+    ]);
+    const invalidCursor = fixture.rpc.currentSequence;
+    await submitCommand(
+      fixture,
+      "/goal Reject the invalid status shape",
+      label,
+    );
+    await fixture.provider.waitForRequest(beforeRequests + 1, t.signal);
+    barrier.release();
+    const rejected = await fixture.provider.waitForRequest(
+      beforeRequests + 2,
+      t.signal,
+    );
+    assert.match(
+      JSON.stringify(rejected.body.messages),
+      /Validation failed for tool/u,
+      `${label}: the schema must reject the shape before execution`,
+    );
+    await waitForSettled(fixture, invalidCursor, label);
+    const entries = goalEntries(await getEntries(fixture));
+    assert.equal(
+      entries.some((entry) =>
+        ["continue", "blocker-audit", "blocked", "complete"].includes(
+          entry.event,
+        ),
+      ),
+      false,
+      `${label}: no decision may be recorded`,
+    );
+    assert.equal(
+      goalState(lastGoal(entries, label), label).status,
+      "paused",
+      `${label}: the turn settles paused without a decision`,
+    );
+    assert.equal(
+      fixture.provider.requestCount,
+      beforeRequests + 2,
+      `${label}: exactly one goal request and one follow-up`,
+    );
+    acknowledgeBatch(fixture, label);
+    await assertFreshSession(fixture, `${label} reset`);
+    assert.equal(fixtures.length, 1);
+    assert.deepEqual(
+      fixtures.map((fixture) => fixture.provider.requestCount),
+      [2],
+    );
+  } catch (error) {
+    errors.push(error);
+  }
+  const diagnostics = JSON.stringify({
+    observations,
+    fixtures: fixtureDiagnostics(fixtures),
+  });
+  for (const fixture of fixtures) errors.push(...(await closeFixture(fixture)));
+  let report: unknown;
+  if (errors.length) {
+    const failureDirectory = mkdtempSync(
+      path.join(
+        repositoryRoot,
+        "node_modules",
+        ".killeros-goal-tool-contract-failure-",
+      ),
+    );
+    try {
+      throwScenarioFailure({
+        directory: failureDirectory,
+        message: "goals.tool-contract failed",
+        errors,
+        diagnostics,
+      });
+    } catch (error) {
+      report = error;
+    }
+  }
+  try {
+    if (errors.length === 0) {
+      await removeDirectoryEventually(directory);
+      assert.equal(existsSync(directory), false);
+    }
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length)
+    throw new AggregateError(
+      [...errors, ...(report === undefined ? [] : [report])],
+      "goals.tool-contract failed",
+    );
+  t.diagnostic(
+    JSON.stringify({
+      scenarioId: "goals.tool-contract",
+      history: "invalid status",
+      status: String(status[0]),
+      piLaunches: 1,
+      providerRequests: 2,
+      naturalExits: 1,
+      observations,
+      ownedScratchRemoved: true,
+    }),
+  );
+}
+
+async function runCodemodeExposure(t: TestContext): Promise<void> {
+  const directory = mkdtempSync(
+    path.join(os.tmpdir(), "killeros-goal-tool-contract-"),
+  );
+  const fixtures: PiFixture[] = [];
+  const observations: RecordValue[] = [];
+  const errors: unknown[] = [];
+  try {
+    for (
+      let ancestor = realpathSync(directory);
+      ;
+      ancestor = path.dirname(ancestor)
+    ) {
+      assert.equal(
+        existsSync(path.join(ancestor, ".git")),
+        false,
+        `fixture must not discover Git at ${ancestor}`,
+      );
+      if (path.dirname(ancestor) === ancestor) break;
+    }
+    const codemode = await createFixture(
+      directory,
+      "codemode",
+      t.signal,
+      undefined,
+      "limit",
+      "read,killeros_goal_update,codemode",
+      { extensions: ["builtin:codemode"] },
+    );
+    fixtures.push(codemode);
+    await initializeFixture(codemode);
+    const script = [
+      "let outcome;",
+      "try {",
+      '  await tools.killeros_goal_update({ status: "complete", evidence: "script attempted completion" });',
+      "  outcome = JSON.stringify({ callable: true });",
+      "} catch (error) {",
+      "  outcome = JSON.stringify({ callable: false, error: String(error && error.message) });",
+      "}",
+      "return outcome;",
+    ].join("\n");
+    const scriptBarrier = codemode.provider.holdToolCalls([
+      codemodeScriptCall(script),
+    ]);
+    const scriptCursor = codemode.rpc.currentSequence;
+    await submitCommand(
+      codemode,
+      "/goal Keep the goal tool out of codemode scripts",
+      "codemode exposure",
+    );
+    const scriptRequest = await codemode.provider.waitForRequest(1, t.signal);
+    const scriptDeclaration = providerGoalTool(
+      scriptRequest,
+      "codemode exposure",
+    );
+    assert.deepEqual(
+      record(
+        record(scriptDeclaration.parameters, "codemode schema parameters")
+          .properties,
+        "codemode schema properties",
+      ).status,
+      goalUpdateStatusSchema,
+      "the goal tool remains model-visible with its documented schema beside codemode",
+    );
+    assert.ok(
+      records(scriptRequest.body.tools, "codemode tools").some(
+        (tool) =>
+          stringField(record(tool.function, "codemode tool entry"), "name") ===
+          "codemode",
+      ),
+      `the codemode tool must be declared in the same request: ${JSON.stringify(records(scriptRequest.body.tools, "codemode tools").map((tool) => stringField(record(tool.function, "codemode tool entry"), "name")))}`,
+    );
+    scriptBarrier.release();
+    const scriptFollowUp = await codemode.provider.waitForRequest(2, t.signal);
+    const scriptMessages = JSON.stringify(scriptFollowUp.body.messages);
+    assert.match(
+      scriptMessages,
+      /Script completed/u,
+      "the codemode script must run through the real codemode tool",
+    );
+    assert.match(
+      scriptMessages,
+      /\\"callable\\":false/u,
+      "the script must not reach the goal tool",
+    );
+    assert.doesNotMatch(
+      scriptMessages,
+      /\\"callable\\":true/u,
+      "the goal tool must stay unavailable to scripts",
+    );
+    await waitForSettled(codemode, scriptCursor, "codemode exposure");
+    const codemodeEntries = goalEntries(await getEntries(codemode));
+    assert.equal(
+      codemodeEntries.some((entry) =>
+        ["continue", "blocker-audit", "blocked", "complete"].includes(
+          entry.event,
+        ),
+      ),
+      false,
+      "the script must not record a goal decision",
+    );
+    assert.equal(
+      goalState(
+        lastGoal(codemodeEntries, "codemode exposure"),
+        "codemode exposure",
+      ).status,
+      "paused",
+    );
+    assert.equal(codemode.provider.requestCount, 2);
+    observations.push({
+      history: "codemode exposure",
+      providerRequests: 2,
+      scriptCallable: false,
+    });
+    acknowledgeBatch(codemode, "codemode exposure");
+    assert.equal(fixtures.length, 1);
+    assert.deepEqual(
+      fixtures.map((fixture) => fixture.provider.requestCount),
+      [2],
+    );
+    assert.deepEqual(codemode.provider.faults, []);
+  } catch (error) {
+    errors.push(error);
+  }
+  const diagnostics = JSON.stringify({
+    observations,
+    fixtures: fixtureDiagnostics(fixtures),
+  });
+  for (const fixture of fixtures) errors.push(...(await closeFixture(fixture)));
+  let report: unknown;
+  if (errors.length) {
+    const failureDirectory = mkdtempSync(
+      path.join(
+        repositoryRoot,
+        "node_modules",
+        ".killeros-goal-tool-contract-failure-",
+      ),
+    );
+    try {
+      throwScenarioFailure({
+        directory: failureDirectory,
+        message: "goals.tool-contract failed",
+        errors,
+        diagnostics,
+      });
+    } catch (error) {
+      report = error;
+    }
+  }
+  try {
+    if (errors.length === 0) {
+      await removeDirectoryEventually(directory);
+      assert.equal(existsSync(directory), false);
+    }
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length)
+    throw new AggregateError(
+      [...errors, ...(report === undefined ? [] : [report])],
+      "goals.tool-contract failed",
+    );
+  t.diagnostic(
+    JSON.stringify({
+      scenarioId: "goals.tool-contract",
+      history: "codemode exposure",
+      piLaunches: 1,
+      providerRequests: 2,
+      naturalExits: 1,
+      observations,
+      ownedScratchRemoved: true,
+    }),
+  );
 }
 
 test(
@@ -3620,73 +4219,6 @@ test(
       observations.push({ history: "valid shapes", providerRequests: 6 });
       acknowledgeBatch(ordinary, "valid shapes");
 
-      for (const [index, status] of [
-        ["active"],
-        ["paused"],
-        ["Complete"],
-        [""],
-        [null],
-        [0],
-      ].entries()) {
-        const label = `invalid status ${index + 1}: ${String(status)}`;
-        await assertFreshSession(ordinary, label);
-        const beforeRequests: number = ordinary.provider.requestCount;
-        const barrier = ordinary.provider.holdToolCalls([
-          {
-            name: "killeros_goal_update",
-            arguments: {
-              status: status[0],
-              evidence: "Invalid shape evidence",
-            },
-          },
-        ]);
-        const invalidCursor = ordinary.rpc.currentSequence;
-        await submitCommand(
-          ordinary,
-          "/goal Reject the invalid status shape",
-          label,
-        );
-        await ordinary.provider.waitForRequest(beforeRequests + 1, t.signal);
-        barrier.release();
-        const rejected = await ordinary.provider.waitForRequest(
-          beforeRequests + 2,
-          t.signal,
-        );
-        assert.match(
-          JSON.stringify(rejected.body.messages),
-          /Validation failed for tool/u,
-          `${label}: the schema must reject the shape before execution`,
-        );
-        await waitForSettled(ordinary, invalidCursor, label);
-        const entries = goalEntries(await getEntries(ordinary));
-        assert.equal(
-          entries.some((entry) =>
-            ["continue", "blocker-audit", "blocked", "complete"].includes(
-              entry.event,
-            ),
-          ),
-          false,
-          `${label}: no decision may be recorded`,
-        );
-        assert.equal(
-          goalState(lastGoal(entries, label), label).status,
-          "paused",
-          `${label}: the turn settles paused without a decision`,
-        );
-        assert.equal(
-          ordinary.provider.requestCount,
-          beforeRequests + 2,
-          `${label}: exactly one goal request and one follow-up`,
-        );
-        acknowledgeBatch(ordinary, label);
-        await assertFreshSession(ordinary, `${label} reset`);
-      }
-      observations.push({
-        history: "invalid statuses",
-        vectors: 6,
-        providerRequests: 12,
-      });
-
       const invalidBlockerKeys = [
         undefined,
         "",
@@ -3694,6 +4226,7 @@ test(
         "contains whitespace",
         `x${"y".repeat(120)}`,
       ];
+      await assertFreshSession(ordinary, "invalid blocker keys fresh session");
       const blockersBefore = ordinary.provider.requestCount;
       const blockersCursor = ordinary.rpc.currentSequence;
       const invalidBlockers = ordinary.provider.holdToolCalls(
@@ -3859,120 +4392,18 @@ test(
         secondEnteredAfterRelease: true,
       });
 
-      const codemode = await createFixture(
-        directory,
-        "codemode",
-        t.signal,
-        undefined,
-        "limit",
-        "read,killeros_goal_update,codemode",
-        { extensions: ["builtin:codemode"] },
-      );
-      fixtures.push(codemode);
-      await initializeFixture(codemode);
-      const script = [
-        "let outcome;",
-        "try {",
-        '  await tools.killeros_goal_update({ status: "complete", evidence: "script attempted completion" });',
-        "  outcome = JSON.stringify({ callable: true });",
-        "} catch (error) {",
-        "  outcome = JSON.stringify({ callable: false, error: String(error && error.message) });",
-        "}",
-        "return outcome;",
-      ].join("\n");
-      const scriptBarrier = codemode.provider.holdToolCalls([
-        codemodeScriptCall(script),
-      ]);
-      const scriptCursor = codemode.rpc.currentSequence;
-      await submitCommand(
-        codemode,
-        "/goal Keep the goal tool out of codemode scripts",
-        "codemode exposure",
-      );
-      const scriptRequest = await codemode.provider.waitForRequest(1, t.signal);
-      const scriptDeclaration = providerGoalTool(
-        scriptRequest,
-        "codemode exposure",
-      );
-      assert.deepEqual(
-        record(
-          record(scriptDeclaration.parameters, "codemode schema parameters")
-            .properties,
-          "codemode schema properties",
-        ).status,
-        goalUpdateStatusSchema,
-        "the goal tool remains model-visible with its documented schema beside codemode",
-      );
-      assert.ok(
-        records(scriptRequest.body.tools, "codemode tools").some(
-          (tool) =>
-            stringField(
-              record(tool.function, "codemode tool entry"),
-              "name",
-            ) === "codemode",
-        ),
-        `the codemode tool must be declared in the same request: ${JSON.stringify(records(scriptRequest.body.tools, "codemode tools").map((tool) => stringField(record(tool.function, "codemode tool entry"), "name")))}`,
-      );
-      scriptBarrier.release();
-      const scriptFollowUp = await codemode.provider.waitForRequest(
-        2,
-        t.signal,
-      );
-      const scriptMessages = JSON.stringify(scriptFollowUp.body.messages);
-      assert.match(
-        scriptMessages,
-        /Script completed/u,
-        "the codemode script must run through the real codemode tool",
-      );
-      assert.match(
-        scriptMessages,
-        /\\"callable\\":false/u,
-        "the script must not reach the goal tool",
-      );
-      assert.doesNotMatch(
-        scriptMessages,
-        /\\"callable\\":true/u,
-        "the goal tool must stay unavailable to scripts",
-      );
-      await waitForSettled(codemode, scriptCursor, "codemode exposure");
-      const codemodeEntries = goalEntries(await getEntries(codemode));
-      assert.equal(
-        codemodeEntries.some((entry) =>
-          ["continue", "blocker-audit", "blocked", "complete"].includes(
-            entry.event,
-          ),
-        ),
-        false,
-        "the script must not record a goal decision",
-      );
-      assert.equal(
-        goalState(
-          lastGoal(codemodeEntries, "codemode exposure"),
-          "codemode exposure",
-        ).status,
-        "paused",
-      );
-      assert.equal(codemode.provider.requestCount, 2);
-      observations.push({
-        history: "codemode exposure",
-        providerRequests: 2,
-        scriptCallable: false,
-      });
-      acknowledgeBatch(codemode, "codemode exposure");
-
-      assert.equal(fixtures.length, 2);
+      assert.equal(fixtures.length, 1);
       assert.deepEqual(
         fixtures.map((fixture) => fixture.provider.requestCount),
-        [23, 2],
+        [11],
       );
       assert.deepEqual(ordinary.provider.faults, []);
-      assert.deepEqual(codemode.provider.faults, []);
       t.diagnostic(
         JSON.stringify({
           scenarioId: "goals.tool-contract",
-          piLaunches: 2,
-          providerRequests: 25,
-          naturalExits: 2,
+          piLaunches: 1,
+          providerRequests: 11,
+          naturalExits: 1,
           observations,
           ownedScratchRemoved: true,
         }),
@@ -4019,6 +4450,31 @@ test(
         [...errors, ...(report === undefined ? [] : [report])],
         "goals.tool-contract failed",
       );
+  },
+);
+
+for (const [index, status] of [
+  ["active"],
+  ["paused"],
+  ["Complete"],
+  [""],
+  [null],
+  [0],
+].entries()) {
+  test(
+    `the goal tool rejects invalid status ${index + 1} (${String(status[0])})`,
+    { timeout: 90_000 },
+    async (t) => {
+      await runInvalidStatus(t, index, status);
+    },
+  );
+}
+
+test(
+  "the goal tool is not callable from codemode scripts",
+  { timeout: 120_000 },
+  async (t) => {
+    await runCodemodeExposure(t);
   },
 );
 
@@ -4477,661 +4933,761 @@ function providerToolNames(request: ProviderRequest, label: string): string[] {
   );
 }
 
+type TurnAuthorityContext = {
+  directory: string;
+  fixtures: PiFixture[];
+  terminalFixtures: TerminalFixture[];
+  observations: RecordValue[];
+};
+
+async function runTurnAuthorityHistory(
+  t: TestContext,
+  run: (context: TurnAuthorityContext) => Promise<void>,
+): Promise<void> {
+  const directory = await isolatedGoalRoot("killeros-goal-turn-authority-");
+  const fixtures: PiFixture[] = [];
+  const terminalFixtures: TerminalFixture[] = [];
+  const observations: RecordValue[] = [];
+  const errors: unknown[] = [];
+  try {
+    await run({ directory, fixtures, terminalFixtures, observations });
+  } catch (error) {
+    errors.push(error);
+  }
+  const runtimeDiagnostics = JSON.stringify({
+    observations,
+    fixtures: fixtureDiagnostics(fixtures),
+  }).slice(0, 40_000);
+  for (const fixture of fixtures) errors.push(...(await closeFixture(fixture)));
+  for (const terminal of terminalFixtures)
+    errors.push(...(await closeTerminalFixture(terminal)));
+  let report: unknown;
+  if (errors.length) {
+    const failureDirectory = mkdtempSync(
+      path.join(
+        repositoryRoot,
+        "node_modules",
+        ".killeros-goal-turn-authority-failure-",
+      ),
+    );
+    try {
+      throwScenarioFailure({
+        directory: failureDirectory,
+        message: "goals.turn-authority failed",
+        errors,
+        diagnostics: runtimeDiagnostics,
+      });
+    } catch (error) {
+      report = error;
+    }
+  }
+  try {
+    if (errors.length === 0) {
+      await removeDirectoryEventually(directory);
+      assert.equal(existsSync(directory), false);
+    }
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length)
+    throw new AggregateError(
+      [...errors, ...(report === undefined ? [] : [report])],
+      "goals.turn-authority failed",
+    );
+  t.diagnostic(
+    JSON.stringify({
+      scenarioId: "goals.turn-authority",
+      piLaunches: fixtures.length + terminalFixtures.length,
+      providerRequests: [
+        ...fixtures.map((fixture) => fixture.provider.requestCount),
+        ...terminalFixtures.map((fixture) => fixture.provider.requestCount),
+      ].reduce((total, count) => total + count, 0),
+      naturalExits: fixtures.length + terminalFixtures.length,
+      observations,
+      ownedScratchRemoved: true,
+    }),
+  );
+}
+
 test(
   "only an accepted goal decision advances or finishes a turn",
-  { timeout: 300_000 },
+  { timeout: 180_000 },
   async (t) => {
-    const directory = await isolatedGoalRoot("killeros-goal-turn-authority-");
-    const fixtures: PiFixture[] = [];
-    const terminalFixtures: TerminalFixture[] = [];
-    const observations: RecordValue[] = [];
-    const errors: unknown[] = [];
-    try {
-      const live = await createFixture(directory, "rpc-live", t.signal);
-      fixtures.push(live);
-      await initializeFixture(live);
-      const objective = "Ship only after every release check passes";
-      const turn1Barrier = live.provider.holdNextRequest();
-      live.provider.queueStop();
-      const continueBarrier = live.provider.holdToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "continue",
-            evidence: "The release checks ran",
-            nextAction: "Record the duplicate check",
-          },
-        },
-      ]);
-      live.provider.queueToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "complete",
-            evidence: "Duplicate decision attempt",
-          },
-        },
-      ]);
-      live.provider.queueStop();
-      const completeBarrier = live.provider.holdToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "complete",
-            evidence: "npm test and npm run check passed",
-          },
-        },
-      ]);
-      live.provider.queueStop();
-      live.provider.queueStop();
-
-      let cursor = live.rpc.currentSequence;
-      await submitCommand(live, `/goal ${objective}`, "live start");
-      await waitForNotification(
-        live,
-        cursor,
-        startNotice,
-        "info",
-        "live start",
-      );
-      const turn1 = await live.provider.waitForRequest(1, t.signal);
-      assert.ok(
-        providerToolNames(turn1, "turn 1").includes("killeros_goal_update"),
-        "the goal tool is active for an active goal",
-      );
-      const turn1Messages = JSON.stringify(turn1.body.messages);
-      assert.match(
-        turn1Messages,
-        /Status: active · Turn: 1/u,
-        "the continuation enters turn 1",
-      );
-      assert.match(
-        turn1Messages,
-        new RegExp(objective, "u"),
-        "the goal turn carries the exact objective",
-      );
-      assert.match(
-        turn1Messages,
-        /Active KillerOS goal/u,
-        "before_agent_start injects the goal system prompt",
-      );
-      turn1Barrier.release();
-      const pauseNotify = await live.rpc.waitFor(
-        (entry) =>
-          entry.type === "extension_ui_request" &&
-          entry.method === "notify" &&
-          typeof entry.message === "string" &&
-          entry.message.includes("Goal paused: no turn decision"),
-        { after: cursor, timeoutMs: 20_000, signal: t.signal },
-      );
-      assert.equal(
-        stringField(pauseNotify, "notifyType"),
-        "error",
-        "a no-decision stop pauses with an error notification",
-      );
-      assert.match(
-        stringField(pauseNotify, "message"),
-        /Goal paused: no turn decision/u,
-      );
-      assert.match(
-        stringField(pauseNotify, "message"),
-        /ended without choosing continue, complete, or blocked/u,
-      );
-      await waitForSettled(live, cursor, "turn 1 no-decision settlement");
-      const turn1Entries = goalEntries(await getEntries(live));
-      const turn1State = goalState(lastGoal(turn1Entries, "turn 1"), "turn 1");
-      assert.equal(turn1State.status, "paused");
-      assert.equal(turn1State.stopReason, "no turn decision");
-      assert.equal(turn1State.turns, 1);
-      acknowledgeBatch(live, "turn 1 no-decision settlement");
-
-      cursor = live.rpc.currentSequence;
-      await submitPrompt(
-        live,
-        "Summarize the release checks",
-        "ordinary while paused",
-      );
-      const ordinary1 = await live.provider.waitForRequest(2, t.signal);
-      assert.equal(
-        providerToolNames(ordinary1, "ordinary while paused").includes(
-          "killeros_goal_update",
-        ),
-        false,
-        "settlement removes the goal tool from the model-visible set",
-      );
-      await waitForSettled(live, cursor, "ordinary while paused");
-      acknowledgeBatch(live, "ordinary while paused");
-
-      cursor = live.rpc.currentSequence;
-      await submitCommand(live, "/goal resume", "live resume");
-      await waitForNotification(
-        live,
-        cursor,
-        "Goal resumed",
-        "info",
-        "live resume",
-      );
-      const turn2 = await live.provider.waitForRequest(3, t.signal);
-      assert.ok(
-        providerToolNames(turn2, "turn 2").includes("killeros_goal_update"),
-        "resume reactivates the goal tool",
-      );
-      assert.match(
-        JSON.stringify(turn2.body.messages),
-        /Status: active · Turn: 2/u,
-        "each later turn increments exactly once",
-      );
-      continueBarrier.release();
-      const duplicateRequest = await live.provider.waitForRequest(5, t.signal);
-      const duplicateMessages = JSON.stringify(duplicateRequest.body.messages);
-      const acceptedResult = duplicateMessages.indexOf(
-        "Model-reported progress recorded; the goal remains active: The release checks ran",
-      );
-      const duplicateResult = duplicateMessages.indexOf(
-        "Only one goal decision may be accepted per logical goal turn",
-      );
-      assert.ok(
-        acceptedResult >= 0,
-        "the accepted continue decision records exactly one next turn",
-      );
-      assert.ok(
-        duplicateResult >= 0,
-        "a duplicate decision in the same logical turn is rejected",
-      );
-      assert.ok(
-        acceptedResult < duplicateResult,
-        "the accepted decision precedes the duplicate rejection",
-      );
-      const turn3 = await live.provider.waitForRequest(6, t.signal);
-      assert.match(
-        JSON.stringify(turn3.body.messages),
-        /Status: active · Turn: 3/u,
-        "the accepted decision authorized exactly one next turn",
-      );
-      assert.match(
-        JSON.stringify(turn3.body.messages),
-        /Record the duplicate check/u,
-        "the accepted next action reaches the next goal turn",
-      );
-      const duplicateEntries = goalEntries(await getEntries(live));
-      const duplicateState = goalState(
-        lastGoal(duplicateEntries, "duplicate decision"),
-        "duplicate decision",
-      );
-      assert.equal(
-        duplicateState.status,
-        "active",
-        "the rejected duplicate leaves the accepted turn authorized",
-      );
-      assert.equal(duplicateState.turnPhase, "in-flight");
-      const continueResult = (await getEntries(live))
-        .filter((entry) => entry.type === "message")
-        .map((entry) => record(entry.message, "persisted message"))
-        .find(
-          (message) =>
-            message.role === "toolResult" &&
-            isRecordValue(message.details) &&
-            message.details.status === "continue",
-        );
-      assert.ok(
-        continueResult,
-        "the actual accepted tool result retains status continue",
-      );
-      assert.ok(
-        duplicateEntries.every((entry) => entry.event !== "complete"),
-        "the duplicate complete must not record",
-      );
-      assert.equal(
-        duplicateEntries.filter((entry) => entry.event === "continue").length,
-        1,
-        "exactly one continue decision was accepted across the duplicate attempt",
-      );
-      acknowledgeBatch(live, "duplicate decision settlement");
-
-      cursor = live.rpc.currentSequence;
-      completeBarrier.release();
-      await waitForSettled(live, cursor, "completion settlement");
-      const completedEntries = goalEntries(await getEntries(live));
-      const completedState = goalState(
-        lastGoal(completedEntries, "completion"),
-        "completion",
-      );
-      assert.equal(completedState.status, "complete");
-      assert.equal(completedState.turns, 3);
-      acknowledgeBatch(live, "completion settlement");
-
-      cursor = live.rpc.currentSequence;
-      await submitPrompt(
-        live,
-        "Confirm the goal is finished",
-        "ordinary after completion",
-      );
-      const ordinary2 = await live.provider.waitForRequest(8, t.signal);
-      assert.equal(
-        providerToolNames(ordinary2, "ordinary after completion").includes(
-          "killeros_goal_update",
-        ),
-        false,
-        "completion removes the goal tool",
-      );
-      await waitForSettled(live, cursor, "ordinary after completion");
-      assert.equal(
-        live.provider.requestCount,
-        8,
-        "the RPC live history issues exactly eight provider requests",
-      );
-      observations.push({ history: "rpc-live", providerRequests: 8 });
-      acknowledgeBatch(live, "ordinary after completion");
-
-      const tui = await createTerminalFixture({
-        directory,
-        label: "tui-live",
-        signal: t.signal,
-      });
-      terminalFixtures.push(tui);
-      const tuiContinueBarrier = tui.provider.holdToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "continue",
-            evidence: "The terminal check passed",
-            nextAction: "Finish the terminal objective",
-          },
-        },
-      ]);
-      tui.provider.queueStop();
-      const tuiTurn2Barrier = tui.provider.holdNextRequest();
-      const tuiObjective = "Finish the terminal migration";
-      cursor = submitTerminalLine(tui, `/goal ${tuiObjective}`);
-      await tui.terminal.waitForScreen(
-        (screen) =>
-          screen.includes("/goal active") &&
-          screen.includes(`Goal started · ${tuiObjective}`),
-        { signal: t.signal, after: cursor, timeoutMs: 20_000 },
-      );
-      const tuiTurn1 = await tui.provider.waitForRequest(1, t.signal);
-      assert.ok(
-        providerToolNames(tuiTurn1, "tui turn 1").includes(
-          "killeros_goal_update",
-        ),
-      );
-      assert.match(
-        JSON.stringify(tuiTurn1.body.messages),
-        /Status: active · Turn: 1/u,
-      );
-      tuiContinueBarrier.release();
-      const tuiTurn2 = await tui.provider.waitForRequest(3, t.signal);
-      assert.match(
-        JSON.stringify(tuiTurn2.body.messages),
-        /Status: active · Turn: 2/u,
-      );
-      tuiTurn2Barrier.release();
-      await tui.terminal.waitForScreen(
-        (screen) =>
-          screen.includes("/goal paused") &&
-          screen.includes("Goal paused · no turn decision"),
-        { signal: t.signal, after: cursor, timeoutMs: 30_000 },
-      );
-      assert.equal(
-        tui.provider.requestCount,
-        3,
-        "the TUI history issues exactly three provider requests",
-      );
-      observations.push({ history: "tui-live", providerRequests: 3 });
-      const tuiSessionEntries = await readSessionGoalEntries(tui.sessionFile);
-      const tuiFinalState = tuiSessionEntries.at(-1);
-      assert.ok(tuiFinalState, "the TUI session saved goal entries");
-      assert.equal(
-        tuiFinalState.state?.status,
-        "paused",
-        "the TUI goal settles paused without a decision",
-      );
-      assert.ok(
-        tuiSessionEntries.some((entry) => entry.event === "continue"),
-        "the TUI continue decision was accepted",
-      );
-
-      const excluded = await createTerminalFixture({
-        directory,
-        label: "excluded-tool",
-        signal: t.signal,
-        excludeTools: "killeros_goal_update",
-      });
-      terminalFixtures.push(excluded);
-      const excludedObjective = "Do not dispatch without the goal tool";
-      cursor = submitTerminalLine(excluded, `/goal ${excludedObjective}`);
-      await excluded.terminal.waitForScreen(
-        (screen) =>
-          screen.includes("/goal paused") &&
-          screen.includes("killeros_goal_update is unavailable"),
-        { signal: t.signal, after: cursor, timeoutMs: 20_000 },
-      );
-      assert.equal(
-        excluded.provider.requestCount,
-        0,
-        "an unavailable goal tool must not start any request",
-      );
-      const excludedEntries = await waitForSessionGoalEntries(
-        excluded.sessionFile,
-        (entries) =>
-          entries.at(-1)?.event === "error" &&
-          entries.at(-1)?.state?.status === "paused",
-        t.signal,
-        "excluded tool pause durability",
-      );
-      const excludedState = excludedEntries.at(-1)?.state;
-      assert.equal(
-        excludedState?.stopReason,
-        "killeros_goal_update is unavailable",
-        "the failure names the unavailable tool before turn 1",
-      );
-      assert.equal(excludedState?.turns, 0);
-      observations.push({ history: "excluded-tool", providerRequests: 0 });
-
-      const restored = await createFixture(
-        directory,
-        "restored-authorization",
-        t.signal,
-        authorizedContinueGoalState("Restore the authorized objective"),
-        "continue",
-      );
-      fixtures.push(restored);
-      restored.provider.holdNextRequest();
-      await getState(restored);
-      cursor = restored.rpc.currentSequence;
-      const restoredTurn = await restored.provider.waitForRequest(1, t.signal);
-      const restoredMessages = JSON.stringify(restoredTurn.body.messages);
-      assert.match(
-        restoredMessages,
-        /Status: active · Turn: 2/u,
-        "the restored authorization starts the authorized next turn",
-      );
-      assert.match(
-        restoredMessages,
-        new RegExp("Restore the authorized objective", "u"),
-      );
-      const consumedAuthorization = goalState(
-        lastGoal(
-          goalEntries(await getEntries(restored)),
-          "consumed authorization",
-        ),
-        "consumed authorization",
-      );
-      assert.equal(consumedAuthorization.turns, 2);
-      assert.equal(consumedAuthorization.turnPhase, "in-flight");
-      restored.provider.releaseAll();
-      await waitForSettled(
-        restored,
-        cursor,
-        "restored authorization settlement",
-      );
-      const restoredEntries = goalEntries(await getEntries(restored));
-      const restoredState = goalState(
-        lastGoal(restoredEntries, "restored"),
-        "restored",
-      );
-      assert.equal(
-        restoredState.status,
-        "paused",
-        "the consumed authorization leaves the turn paused without a new decision",
-      );
-      assert.equal(restoredState.turns, 2);
-      assert.equal(
-        restored.provider.requestCount,
-        1,
-        "the restored authorization is consumed exactly once",
-      );
-      acknowledgeBatch(restored, "restored authorization settlement");
-      observations.push({
-        history: "restored-authorization",
-        providerRequests: 1,
-      });
-
-      const consumed = await createFixture(
-        directory,
-        "restored-consumed-authorization",
-        t.signal,
-        consumedAuthorization,
-        "turn",
-      );
-      fixtures.push(consumed);
-      assertIdle(await getState(consumed), "consumed authorization reopen");
-      const consumedState = goalState(
-        lastGoal(goalEntries(await getEntries(consumed)), "consumed reopen"),
-        "consumed reopen",
-      );
-      assert.equal(consumedState.status, "paused");
-      assert.equal(consumedState.stopReason, "no turn decision");
-      assert.equal(consumedState.turns, 2);
-      await waitForNotification(
-        consumed,
-        0,
-        "Goal paused: no turn decision\nThe agent ended without choosing continue, complete, or blocked. Run /goal resume only after choosing to continue.",
-        "error",
-        "consumed reopen",
-      );
-      assert.equal(
-        consumed.provider.requestCount,
-        0,
-        "a consumed saved authorization grants no second request",
-      );
-      observations.push({
-        history: "restored-consumed-authorization",
-        providerRequests: 0,
-      });
-      acknowledgeBatch(consumed, "consumed authorization reopen");
-
-      const unresolved = await createFixture(
-        directory,
-        "restored-unresolved-blocked",
-        t.signal,
-        unresolvedGoalTurnState("Restore the unresolved objective"),
-        "turn",
-      );
-      fixtures.push(unresolved);
-      assertIdle(await getState(unresolved), "unresolved startup");
-      assert.equal(
-        unresolved.provider.requestCount,
-        0,
-        "an unresolved restore grants no request",
-      );
-      const unresolvedNotify = await unresolved.rpc.waitFor(
-        (entry) =>
-          entry.type === "extension_ui_request" && entry.method === "notify",
-        { after: 0, timeoutMs: 20_000, signal: t.signal },
-      );
-      assert.equal(stringField(unresolvedNotify, "notifyType"), "error");
-      assert.match(
-        stringField(unresolvedNotify, "message"),
-        /no turn decision/u,
-      );
-      acknowledgeBatch(unresolved, "unresolved startup");
-
-      const blockedDecisions: ProviderBarrier[] = [];
-      for (let index = 0; index < 3; index += 1) {
-        blockedDecisions.push(
-          unresolved.provider.holdToolCalls([
-            {
-              name: "killeros_goal_update",
-              arguments: {
-                status: "blocked",
-                evidence: "The restored blocker remains",
-                blockerKey: "restored-blocker",
-              },
+    await runTurnAuthorityHistory(
+      t,
+      async ({ directory, fixtures, observations }) => {
+        const live = await createFixture(directory, "rpc-live", t.signal);
+        fixtures.push(live);
+        await initializeFixture(live);
+        const objective = "Ship only after every release check passes";
+        const turn1Barrier = live.provider.holdNextRequest();
+        live.provider.queueStop();
+        const continueBarrier = live.provider.holdToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "continue",
+              evidence: "The release checks ran",
+              nextAction: "Record the duplicate check",
             },
-          ]),
-        );
-        unresolved.provider.queueStop();
-      }
-      const blockedCompleteBarrier = unresolved.provider.holdToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "complete",
-            evidence: "The blocked deliverable is verified complete",
           },
-        },
-      ]);
-      unresolved.provider.queueStop();
-      unresolved.provider.queueStop();
+        ]);
+        live.provider.queueToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "complete",
+              evidence: "Duplicate decision attempt",
+            },
+          },
+        ]);
+        live.provider.queueStop();
+        const completeBarrier = live.provider.holdToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "complete",
+              evidence: "npm test and npm run check passed",
+            },
+          },
+        ]);
+        live.provider.queueStop();
+        live.provider.queueStop();
 
-      cursor = unresolved.rpc.currentSequence;
-      await submitCommand(unresolved, "/goal resume", "unresolved resume");
-      for (const turn of [2, 3, 4]) {
-        await unresolved.provider.waitForRequest((turn - 2) * 2 + 1, t.signal);
-        blockedDecisions[turn - 2].release();
-        await unresolved.provider.waitForRequest((turn - 2) * 2 + 2, t.signal);
-        await unresolved.rpc.waitFor(
-          (entry) => entry.type === "agent_settled",
-          { after: cursor, signal: t.signal },
+        let cursor = live.rpc.currentSequence;
+        await submitCommand(live, `/goal ${objective}`, "live start");
+        await waitForNotification(
+          live,
+          cursor,
+          startNotice,
+          "info",
+          "live start",
         );
-        acknowledgeBatch(unresolved, `blocked turn ${turn}`);
-        cursor = unresolved.rpc.currentSequence;
-      }
-      const blockedEntries = goalEntries(await getEntries(unresolved));
-      const blockedState = goalState(
-        lastGoal(blockedEntries, "blocked"),
-        "blocked",
-      );
-      assert.equal(
-        blockedState.status,
-        "blocked",
-        "three consecutive blocker audits mark the goal blocked",
-      );
-      const audit =
-        blockedState.blockerAudit === undefined
-          ? undefined
-          : record(blockedState.blockerAudit, "blocked audit");
-      assert.equal(audit?.streak, 3);
-      acknowledgeBatch(unresolved, "blocked status");
+        const turn1 = await live.provider.waitForRequest(1, t.signal);
+        assert.ok(
+          providerToolNames(turn1, "turn 1").includes("killeros_goal_update"),
+          "the goal tool is active for an active goal",
+        );
+        const turn1Messages = JSON.stringify(turn1.body.messages);
+        assert.match(
+          turn1Messages,
+          /Status: active · Turn: 1/u,
+          "the continuation enters turn 1",
+        );
+        assert.match(
+          turn1Messages,
+          new RegExp(objective, "u"),
+          "the goal turn carries the exact objective",
+        );
+        assert.match(
+          turn1Messages,
+          /Active KillerOS goal/u,
+          "before_agent_start injects the goal system prompt",
+        );
+        turn1Barrier.release();
+        const pauseNotify = await live.rpc.waitFor(
+          (entry) =>
+            entry.type === "extension_ui_request" &&
+            entry.method === "notify" &&
+            typeof entry.message === "string" &&
+            entry.message.includes("Goal paused: no turn decision"),
+          { after: cursor, timeoutMs: 20_000, signal: t.signal },
+        );
+        assert.equal(
+          stringField(pauseNotify, "notifyType"),
+          "error",
+          "a no-decision stop pauses with an error notification",
+        );
+        assert.match(
+          stringField(pauseNotify, "message"),
+          /Goal paused: no turn decision/u,
+        );
+        assert.match(
+          stringField(pauseNotify, "message"),
+          /ended without choosing continue, complete, or blocked/u,
+        );
+        await waitForSettled(live, cursor, "turn 1 no-decision settlement");
+        const turn1Entries = goalEntries(await getEntries(live));
+        const turn1State = goalState(
+          lastGoal(turn1Entries, "turn 1"),
+          "turn 1",
+        );
+        assert.equal(turn1State.status, "paused");
+        assert.equal(turn1State.stopReason, "no turn decision");
+        assert.equal(turn1State.turns, 1);
+        acknowledgeBatch(live, "turn 1 no-decision settlement");
 
-      cursor = unresolved.rpc.currentSequence;
-      await submitPrompt(
-        unresolved,
-        "Check the blocked deliverable",
-        "eligible blocked request",
-      );
-      const eligible = await unresolved.provider.waitForRequest(7, t.signal);
-      assert.ok(
-        providerToolNames(eligible, "eligible blocked request").includes(
-          "killeros_goal_update",
-        ),
-        "an eligible blocked goal reactivates the goal tool",
-      );
-      assert.match(
-        JSON.stringify(eligible.body.messages),
-        /Blocked KillerOS goal/u,
-        "the blocked system prompt reaches the model",
-      );
-      blockedCompleteBarrier.release();
-      await unresolved.provider.waitForRequest(8, t.signal);
-      await waitForSettled(unresolved, cursor, "blocked completion settlement");
-      const finishedEntries = goalEntries(await getEntries(unresolved));
-      const finishedState = goalState(
-        lastGoal(finishedEntries, "blocked completion"),
-        "blocked completion",
-      );
-      assert.equal(
-        finishedState.status,
-        "complete",
-        "an eligible blocked goal completes through the goal tool",
-      );
-      assert.equal(
-        finishedState.turns,
-        4,
-        "the eligible completion grants no additional turn",
-      );
-      acknowledgeBatch(unresolved, "blocked completion settlement");
+        cursor = live.rpc.currentSequence;
+        await submitPrompt(
+          live,
+          "Summarize the release checks",
+          "ordinary while paused",
+        );
+        const ordinary1 = await live.provider.waitForRequest(2, t.signal);
+        assert.equal(
+          providerToolNames(ordinary1, "ordinary while paused").includes(
+            "killeros_goal_update",
+          ),
+          false,
+          "settlement removes the goal tool from the model-visible set",
+        );
+        await waitForSettled(live, cursor, "ordinary while paused");
+        acknowledgeBatch(live, "ordinary while paused");
 
-      cursor = unresolved.rpc.currentSequence;
-      await submitPrompt(
-        unresolved,
-        "Confirm completion",
-        "ordinary after blocked completion",
-      );
-      const ordinary3 = await unresolved.provider.waitForRequest(9, t.signal);
-      assert.equal(
-        providerToolNames(
-          ordinary3,
-          "ordinary after blocked completion",
-        ).includes("killeros_goal_update"),
-        false,
-      );
-      await waitForSettled(
-        unresolved,
-        cursor,
-        "ordinary after blocked completion",
-      );
-      assert.equal(
-        unresolved.provider.requestCount,
-        9,
-        "the blocked history issues exactly nine provider requests",
-      );
-      observations.push({
-        history: "restored-unresolved-blocked",
-        providerRequests: 9,
-      });
-      acknowledgeBatch(unresolved, "ordinary after blocked completion");
+        cursor = live.rpc.currentSequence;
+        await submitCommand(live, "/goal resume", "live resume");
+        await waitForNotification(
+          live,
+          cursor,
+          "Goal resumed",
+          "info",
+          "live resume",
+        );
+        const turn2 = await live.provider.waitForRequest(3, t.signal);
+        assert.ok(
+          providerToolNames(turn2, "turn 2").includes("killeros_goal_update"),
+          "resume reactivates the goal tool",
+        );
+        assert.match(
+          JSON.stringify(turn2.body.messages),
+          /Status: active · Turn: 2/u,
+          "each later turn increments exactly once",
+        );
+        continueBarrier.release();
+        const duplicateRequest = await live.provider.waitForRequest(
+          5,
+          t.signal,
+        );
+        const duplicateMessages = JSON.stringify(
+          duplicateRequest.body.messages,
+        );
+        const acceptedResult = duplicateMessages.indexOf(
+          "Model-reported progress recorded; the goal remains active: The release checks ran",
+        );
+        const duplicateResult = duplicateMessages.indexOf(
+          "Only one goal decision may be accepted per logical goal turn",
+        );
+        assert.ok(
+          acceptedResult >= 0,
+          "the accepted continue decision records exactly one next turn",
+        );
+        assert.ok(
+          duplicateResult >= 0,
+          "a duplicate decision in the same logical turn is rejected",
+        );
+        assert.ok(
+          acceptedResult < duplicateResult,
+          "the accepted decision precedes the duplicate rejection",
+        );
+        const turn3 = await live.provider.waitForRequest(6, t.signal);
+        assert.match(
+          JSON.stringify(turn3.body.messages),
+          /Status: active · Turn: 3/u,
+          "the accepted decision authorized exactly one next turn",
+        );
+        assert.match(
+          JSON.stringify(turn3.body.messages),
+          /Record the duplicate check/u,
+          "the accepted next action reaches the next goal turn",
+        );
+        const duplicateEntries = goalEntries(await getEntries(live));
+        const duplicateState = goalState(
+          lastGoal(duplicateEntries, "duplicate decision"),
+          "duplicate decision",
+        );
+        assert.equal(
+          duplicateState.status,
+          "active",
+          "the rejected duplicate leaves the accepted turn authorized",
+        );
+        assert.equal(duplicateState.turnPhase, "in-flight");
+        const continueResult = (await getEntries(live))
+          .filter((entry) => entry.type === "message")
+          .map((entry) => record(entry.message, "persisted message"))
+          .find(
+            (message) =>
+              message.role === "toolResult" &&
+              isRecordValue(message.details) &&
+              message.details.status === "continue",
+          );
+        assert.ok(
+          continueResult,
+          "the actual accepted tool result retains status continue",
+        );
+        assert.ok(
+          duplicateEntries.every((entry) => entry.event !== "complete"),
+          "the duplicate complete must not record",
+        );
+        assert.equal(
+          duplicateEntries.filter((entry) => entry.event === "continue").length,
+          1,
+          "exactly one continue decision was accepted across the duplicate attempt",
+        );
+        acknowledgeBatch(live, "duplicate decision settlement");
 
-      assert.equal(fixtures.length, 4);
-      assert.deepEqual(
-        fixtures.map((fixture) => fixture.provider.requestCount),
-        [8, 1, 0, 9],
-      );
-      assert.equal(terminalFixtures.length, 2);
-    } catch (error) {
-      errors.push(error);
-    }
-    const runtimeDiagnostics = JSON.stringify({
-      observations,
-      fixtures: fixtureDiagnostics(fixtures),
-    }).slice(0, 40_000);
-    for (const fixture of fixtures)
-      errors.push(...(await closeFixture(fixture)));
-    for (const terminal of terminalFixtures)
-      errors.push(...(await closeTerminalFixture(terminal)));
-    let report: unknown;
-    if (errors.length) {
-      const failureDirectory = mkdtempSync(
-        path.join(
-          repositoryRoot,
-          "node_modules",
-          ".killeros-goal-turn-authority-failure-",
-        ),
-      );
-      try {
-        throwScenarioFailure({
-          directory: failureDirectory,
-          message: "goals.turn-authority failed",
-          errors,
-          diagnostics: runtimeDiagnostics,
+        cursor = live.rpc.currentSequence;
+        completeBarrier.release();
+        await waitForSettled(live, cursor, "completion settlement");
+        const completedEntries = goalEntries(await getEntries(live));
+        const completedState = goalState(
+          lastGoal(completedEntries, "completion"),
+          "completion",
+        );
+        assert.equal(completedState.status, "complete");
+        assert.equal(completedState.turns, 3);
+        acknowledgeBatch(live, "completion settlement");
+
+        cursor = live.rpc.currentSequence;
+        await submitPrompt(
+          live,
+          "Confirm the goal is finished",
+          "ordinary after completion",
+        );
+        const ordinary2 = await live.provider.waitForRequest(8, t.signal);
+        assert.equal(
+          providerToolNames(ordinary2, "ordinary after completion").includes(
+            "killeros_goal_update",
+          ),
+          false,
+          "completion removes the goal tool",
+        );
+        await waitForSettled(live, cursor, "ordinary after completion");
+        assert.equal(
+          live.provider.requestCount,
+          8,
+          "the RPC live history issues exactly eight provider requests",
+        );
+        observations.push({ history: "rpc-live", providerRequests: 8 });
+        acknowledgeBatch(live, "ordinary after completion");
+        assert.equal(fixtures.length, 1);
+        assert.deepEqual(
+          fixtures.map((fixture) => fixture.provider.requestCount),
+          [8],
+        );
+      },
+    );
+  },
+);
+
+test(
+  "only an accepted goal decision advances or finishes a turn in the TUI",
+  { timeout: 120_000 },
+  async (t) => {
+    await runTurnAuthorityHistory(
+      t,
+      async ({ directory, terminalFixtures, observations }) => {
+        let cursor = 0;
+        const tui = await createTerminalFixture({
+          directory,
+          label: "tui-live",
+          signal: t.signal,
         });
-      } catch (error) {
-        report = error;
-      }
-    }
-    try {
-      if (errors.length === 0) {
-        await removeDirectoryEventually(directory);
-        assert.equal(existsSync(directory), false);
-      }
-    } catch (error) {
-      errors.push(error);
-    }
-    if (errors.length)
-      throw new AggregateError(
-        [...errors, ...(report === undefined ? [] : [report])],
-        "goals.turn-authority failed",
-      );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.turn-authority",
-        piLaunches: fixtures.length + terminalFixtures.length,
-        providerRequests: 21,
-        naturalExits: fixtures.length + terminalFixtures.length,
-        observations,
-        ownedScratchRemoved: true,
-      }),
+        terminalFixtures.push(tui);
+        const tuiContinueBarrier = tui.provider.holdToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "continue",
+              evidence: "The terminal check passed",
+              nextAction: "Finish the terminal objective",
+            },
+          },
+        ]);
+        tui.provider.queueStop();
+        const tuiTurn2Barrier = tui.provider.holdNextRequest();
+        const tuiObjective = "Finish the terminal migration";
+        cursor = submitTerminalLine(tui, `/goal ${tuiObjective}`);
+        await tui.terminal.waitForScreen(
+          (screen) =>
+            screen.includes("/goal active") &&
+            screen.includes(`Goal started · ${tuiObjective}`),
+          { signal: t.signal, after: cursor, timeoutMs: 20_000 },
+        );
+        const tuiTurn1 = await tui.provider.waitForRequest(1, t.signal);
+        assert.ok(
+          providerToolNames(tuiTurn1, "tui turn 1").includes(
+            "killeros_goal_update",
+          ),
+        );
+        assert.match(
+          JSON.stringify(tuiTurn1.body.messages),
+          /Status: active · Turn: 1/u,
+        );
+        tuiContinueBarrier.release();
+        const tuiTurn2 = await tui.provider.waitForRequest(3, t.signal);
+        assert.match(
+          JSON.stringify(tuiTurn2.body.messages),
+          /Status: active · Turn: 2/u,
+        );
+        tuiTurn2Barrier.release();
+        await tui.terminal.waitForScreen(
+          (screen) =>
+            screen.includes("/goal paused") &&
+            screen.includes("Goal paused · no turn decision"),
+          { signal: t.signal, after: cursor, timeoutMs: 30_000 },
+        );
+        assert.equal(
+          tui.provider.requestCount,
+          3,
+          "the TUI history issues exactly three provider requests",
+        );
+        observations.push({ history: "tui-live", providerRequests: 3 });
+        const tuiSessionEntries = await readSessionGoalEntries(tui.sessionFile);
+        const tuiFinalState = tuiSessionEntries.at(-1);
+        assert.ok(tuiFinalState, "the TUI session saved goal entries");
+        assert.equal(
+          tuiFinalState.state?.status,
+          "paused",
+          "the TUI goal settles paused without a decision",
+        );
+        assert.ok(
+          tuiSessionEntries.some((entry) => entry.event === "continue"),
+          "the TUI continue decision was accepted",
+        );
+        assert.equal(terminalFixtures.length, 1);
+      },
+    );
+  },
+);
+
+test(
+  "only an accepted goal decision advances or finishes a turn when the goal tool is unavailable",
+  { timeout: 120_000 },
+  async (t) => {
+    await runTurnAuthorityHistory(
+      t,
+      async ({ directory, terminalFixtures, observations }) => {
+        let cursor = 0;
+        const excluded = await createTerminalFixture({
+          directory,
+          label: "excluded-tool",
+          signal: t.signal,
+          excludeTools: "killeros_goal_update",
+        });
+        terminalFixtures.push(excluded);
+        const excludedObjective = "Do not dispatch without the goal tool";
+        cursor = submitTerminalLine(excluded, `/goal ${excludedObjective}`);
+        await excluded.terminal.waitForScreen(
+          (screen) =>
+            screen.includes("/goal paused") &&
+            screen.includes("killeros_goal_update is unavailable"),
+          { signal: t.signal, after: cursor, timeoutMs: 20_000 },
+        );
+        assert.equal(
+          excluded.provider.requestCount,
+          0,
+          "an unavailable goal tool must not start any request",
+        );
+        const excludedEntries = await waitForSessionGoalEntries(
+          excluded.sessionFile,
+          (entries) =>
+            entries.at(-1)?.event === "error" &&
+            entries.at(-1)?.state?.status === "paused",
+          t.signal,
+          "excluded tool pause durability",
+        );
+        const excludedState = excludedEntries.at(-1)?.state;
+        assert.equal(
+          excludedState?.stopReason,
+          "killeros_goal_update is unavailable",
+          "the failure names the unavailable tool before turn 1",
+        );
+        assert.equal(excludedState?.turns, 0);
+        observations.push({ history: "excluded-tool", providerRequests: 0 });
+        assert.equal(terminalFixtures.length, 1);
+      },
+    );
+  },
+);
+
+test(
+  "only an accepted goal decision advances or finishes a turn after restored authorization is consumed",
+  { timeout: 120_000 },
+  async (t) => {
+    await runTurnAuthorityHistory(
+      t,
+      async ({ directory, fixtures, observations }) => {
+        let cursor = 0;
+        const restored = await createFixture(
+          directory,
+          "restored-authorization",
+          t.signal,
+          authorizedContinueGoalState("Restore the authorized objective"),
+          "continue",
+        );
+        fixtures.push(restored);
+        restored.provider.holdNextRequest();
+        await getState(restored);
+        cursor = restored.rpc.currentSequence;
+        const restoredTurn = await restored.provider.waitForRequest(
+          1,
+          t.signal,
+        );
+        const restoredMessages = JSON.stringify(restoredTurn.body.messages);
+        assert.match(
+          restoredMessages,
+          /Status: active · Turn: 2/u,
+          "the restored authorization starts the authorized next turn",
+        );
+        assert.match(
+          restoredMessages,
+          new RegExp("Restore the authorized objective", "u"),
+        );
+        const consumedAuthorization = goalState(
+          lastGoal(
+            goalEntries(await getEntries(restored)),
+            "consumed authorization",
+          ),
+          "consumed authorization",
+        );
+        assert.equal(consumedAuthorization.turns, 2);
+        assert.equal(consumedAuthorization.turnPhase, "in-flight");
+        restored.provider.releaseAll();
+        await waitForSettled(
+          restored,
+          cursor,
+          "restored authorization settlement",
+        );
+        const restoredEntries = goalEntries(await getEntries(restored));
+        const restoredState = goalState(
+          lastGoal(restoredEntries, "restored"),
+          "restored",
+        );
+        assert.equal(
+          restoredState.status,
+          "paused",
+          "the consumed authorization leaves the turn paused without a new decision",
+        );
+        assert.equal(restoredState.turns, 2);
+        assert.equal(
+          restored.provider.requestCount,
+          1,
+          "the restored authorization is consumed exactly once",
+        );
+        acknowledgeBatch(restored, "restored authorization settlement");
+        observations.push({
+          history: "restored-authorization",
+          providerRequests: 1,
+        });
+
+        const consumed = await createFixture(
+          directory,
+          "restored-consumed-authorization",
+          t.signal,
+          consumedAuthorization,
+          "turn",
+        );
+        fixtures.push(consumed);
+        assertIdle(await getState(consumed), "consumed authorization reopen");
+        const consumedState = goalState(
+          lastGoal(goalEntries(await getEntries(consumed)), "consumed reopen"),
+          "consumed reopen",
+        );
+        assert.equal(consumedState.status, "paused");
+        assert.equal(consumedState.stopReason, "no turn decision");
+        assert.equal(consumedState.turns, 2);
+        await waitForNotification(
+          consumed,
+          0,
+          "Goal paused: no turn decision\nThe agent ended without choosing continue, complete, or blocked. Run /goal resume only after choosing to continue.",
+          "error",
+          "consumed reopen",
+        );
+        assert.equal(
+          consumed.provider.requestCount,
+          0,
+          "a consumed saved authorization grants no second request",
+        );
+        observations.push({
+          history: "restored-consumed-authorization",
+          providerRequests: 0,
+        });
+        acknowledgeBatch(consumed, "consumed authorization reopen");
+        assert.equal(fixtures.length, 2);
+        assert.deepEqual(
+          fixtures.map((fixture) => fixture.provider.requestCount),
+          [1, 0],
+        );
+      },
+    );
+  },
+);
+
+test(
+  "only an accepted goal decision advances or finishes a turn through restored blocked audits",
+  { timeout: 180_000 },
+  async (t) => {
+    await runTurnAuthorityHistory(
+      t,
+      async ({ directory, fixtures, observations }) => {
+        let cursor = 0;
+        const unresolved = await createFixture(
+          directory,
+          "restored-unresolved-blocked",
+          t.signal,
+          unresolvedGoalTurnState("Restore the unresolved objective"),
+          "turn",
+        );
+        fixtures.push(unresolved);
+        assertIdle(await getState(unresolved), "unresolved startup");
+        assert.equal(
+          unresolved.provider.requestCount,
+          0,
+          "an unresolved restore grants no request",
+        );
+        const unresolvedNotify = await unresolved.rpc.waitFor(
+          (entry) =>
+            entry.type === "extension_ui_request" && entry.method === "notify",
+          { after: 0, timeoutMs: 20_000, signal: t.signal },
+        );
+        assert.equal(stringField(unresolvedNotify, "notifyType"), "error");
+        assert.match(
+          stringField(unresolvedNotify, "message"),
+          /no turn decision/u,
+        );
+        acknowledgeBatch(unresolved, "unresolved startup");
+
+        const blockedDecisions: ProviderBarrier[] = [];
+        for (let index = 0; index < 3; index += 1) {
+          blockedDecisions.push(
+            unresolved.provider.holdToolCalls([
+              {
+                name: "killeros_goal_update",
+                arguments: {
+                  status: "blocked",
+                  evidence: "The restored blocker remains",
+                  blockerKey: "restored-blocker",
+                },
+              },
+            ]),
+          );
+          unresolved.provider.queueStop();
+        }
+        const blockedCompleteBarrier = unresolved.provider.holdToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "complete",
+              evidence: "The blocked deliverable is verified complete",
+            },
+          },
+        ]);
+        unresolved.provider.queueStop();
+        unresolved.provider.queueStop();
+
+        cursor = unresolved.rpc.currentSequence;
+        await submitCommand(unresolved, "/goal resume", "unresolved resume");
+        for (const turn of [2, 3, 4]) {
+          await unresolved.provider.waitForRequest(
+            (turn - 2) * 2 + 1,
+            t.signal,
+          );
+          blockedDecisions[turn - 2].release();
+          await unresolved.provider.waitForRequest(
+            (turn - 2) * 2 + 2,
+            t.signal,
+          );
+          await unresolved.rpc.waitFor(
+            (entry) => entry.type === "agent_settled",
+            { after: cursor, signal: t.signal },
+          );
+          acknowledgeBatch(unresolved, `blocked turn ${turn}`);
+          cursor = unresolved.rpc.currentSequence;
+        }
+        const blockedEntries = goalEntries(await getEntries(unresolved));
+        const blockedState = goalState(
+          lastGoal(blockedEntries, "blocked"),
+          "blocked",
+        );
+        assert.equal(
+          blockedState.status,
+          "blocked",
+          "three consecutive blocker audits mark the goal blocked",
+        );
+        const audit =
+          blockedState.blockerAudit === undefined
+            ? undefined
+            : record(blockedState.blockerAudit, "blocked audit");
+        assert.equal(audit?.streak, 3);
+        acknowledgeBatch(unresolved, "blocked status");
+
+        cursor = unresolved.rpc.currentSequence;
+        await submitPrompt(
+          unresolved,
+          "Check the blocked deliverable",
+          "eligible blocked request",
+        );
+        const eligible = await unresolved.provider.waitForRequest(7, t.signal);
+        assert.ok(
+          providerToolNames(eligible, "eligible blocked request").includes(
+            "killeros_goal_update",
+          ),
+          "an eligible blocked goal reactivates the goal tool",
+        );
+        assert.match(
+          JSON.stringify(eligible.body.messages),
+          /Blocked KillerOS goal/u,
+          "the blocked system prompt reaches the model",
+        );
+        blockedCompleteBarrier.release();
+        await unresolved.provider.waitForRequest(8, t.signal);
+        await waitForSettled(
+          unresolved,
+          cursor,
+          "blocked completion settlement",
+        );
+        const finishedEntries = goalEntries(await getEntries(unresolved));
+        const finishedState = goalState(
+          lastGoal(finishedEntries, "blocked completion"),
+          "blocked completion",
+        );
+        assert.equal(
+          finishedState.status,
+          "complete",
+          "an eligible blocked goal completes through the goal tool",
+        );
+        assert.equal(
+          finishedState.turns,
+          4,
+          "the eligible completion grants no additional turn",
+        );
+        acknowledgeBatch(unresolved, "blocked completion settlement");
+
+        cursor = unresolved.rpc.currentSequence;
+        await submitPrompt(
+          unresolved,
+          "Confirm completion",
+          "ordinary after blocked completion",
+        );
+        const ordinary3 = await unresolved.provider.waitForRequest(9, t.signal);
+        assert.equal(
+          providerToolNames(
+            ordinary3,
+            "ordinary after blocked completion",
+          ).includes("killeros_goal_update"),
+          false,
+        );
+        await waitForSettled(
+          unresolved,
+          cursor,
+          "ordinary after blocked completion",
+        );
+        assert.equal(
+          unresolved.provider.requestCount,
+          9,
+          "the blocked history issues exactly nine provider requests",
+        );
+        observations.push({
+          history: "restored-unresolved-blocked",
+          providerRequests: 9,
+        });
+        acknowledgeBatch(unresolved, "ordinary after blocked completion");
+        assert.equal(fixtures.length, 1);
+        assert.deepEqual(
+          fixtures.map((fixture) => fixture.provider.requestCount),
+          [9],
+        );
+      },
     );
   },
 );
@@ -6669,192 +7225,237 @@ export default function(pi) {
   },
 );
 
+type HeldReplacementContext = {
+  directory: string;
+  rpc: PiFixture | undefined;
+  tui: TerminalFixture | undefined;
+};
+
+async function runHeldReplacement(
+  t: TestContext,
+  diagnostic: RecordValue,
+  run: (context: HeldReplacementContext) => Promise<void>,
+): Promise<void> {
+  const directory = mkdtempSync(
+    path.join(repositoryRoot, "node_modules", ".killeros-stale-held-"),
+  );
+  const errors: unknown[] = [];
+  const context: HeldReplacementContext = {
+    directory,
+    rpc: undefined,
+    tui: undefined,
+  };
+  try {
+    await run(context);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (context.rpc) errors.push(...(await closeFixture(context.rpc)));
+  if (context.tui) errors.push(...(await closeTerminalFixture(context.tui)));
+  await removeDirectoryEventually(directory);
+  if (errors.length)
+    throw new AggregateError(
+      errors,
+      "Confirmed replacement during a held turn failed",
+    );
+  t.diagnostic(JSON.stringify({ ...diagnostic, cleanup: "natural" }));
+}
+
 test(
   "a confirmed replacement survives the running turn's accepted decision",
-  { timeout: 60_000 },
+  { timeout: 90_000 },
   async (t) => {
-    const directory = mkdtempSync(
-      path.join(repositoryRoot, "node_modules", ".killeros-stale-held-"),
-    );
-    const errors: unknown[] = [];
-    let rpc: PiFixture | undefined;
-    let tui: TerminalFixture | undefined;
-    try {
-      rpc = await createFixture(
-        directory,
-        "held-rpc",
-        t.signal,
-        undefined,
-        "limit",
-        "killeros_goal_update",
-      );
-      await initializeFixture(rpc);
-      const first = rpc.provider.holdToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "continue",
-            evidence: "First check passed",
-            nextAction: "Run the second check",
-          },
-        },
-      ]);
-      rpc.provider.queueStop();
-      const next = rpc.provider.holdToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "complete",
-            evidence: "Both checks passed",
-          },
-        },
-      ]);
-      rpc.provider.queueStop();
-      await submitCommand(rpc, "/goal Original objective", "held original");
-      await rpc.provider.waitForRequest(1, t.signal);
-      const cursor = rpc.rpc.currentSequence;
-      const replacement = outcome(
-        rpcCommand(rpc, "prompt", { message: "/goal Replacement objective" }),
-      );
-      const confirmation = await rpc.rpc.waitFor(
-        (event) =>
-          event.type === "extension_ui_request" && event.method === "confirm",
-        { after: cursor, signal: t.signal },
-      );
-      await rpc.rpc.send({
-        type: "extension_ui_response",
-        id: stringField(confirmation, "id"),
-        confirmed: true,
-      });
-      assert.equal(
-        (await getState(rpc)).isStreaming,
-        true,
-        "The confirmed replacement waits while the real turn is held",
-      );
-      first.release();
-      const replaced = await replacement;
-      if (replaced.kind === "rejected") throw replaced.error;
-      const secondTurn = await rpc.provider.waitForRequest(3, t.signal);
-      assert.match(
-        JSON.stringify(secondTurn.body.messages),
-        /Replacement objective/u,
-      );
-      const replacedEntries = goalEntries(await getEntries(rpc));
-      assert.ok(
-        replacedEntries.some((entry) => entry.event === "replace"),
-        "The confirmed replacement is saved as a replace entry",
-      );
-      const active = goalState(
-        lastGoal(replacedEntries, "held replacement"),
-        "held replacement",
-      );
-      assert.equal(active.objective, "Replacement objective");
-      assert.equal(active.turns, 1);
-      assert.equal(rpc.provider.requestCount, 3);
-      const finalCursor = rpc.rpc.currentSequence;
-      next.release();
-      await rpc.provider.waitForRequest(4, t.signal);
-      await waitForSettled(rpc, finalCursor, "held RPC final");
-      const final = goalState(
-        lastGoal(goalEntries(await getEntries(rpc)), "held final"),
-        "held final",
-      );
-      assert.deepEqual(
-        [final.objective, final.status, final.turns],
-        ["Replacement objective", "complete", 1],
-      );
-      assertIdle(await getState(rpc), "held RPC complete");
-      assert.equal(rpc.provider.requestCount, 4);
-
-      tui = await createTerminalFixture({
-        directory,
-        label: "held-tui",
-        signal: t.signal,
-      });
-      const tuiFirst = tui.provider.holdToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "continue",
-            evidence: "First check passed",
-            nextAction: "Run the second check",
-          },
-        },
-      ]);
-      tui.provider.queueStop();
-      const tuiNext = tui.provider.holdToolCalls([
-        {
-          name: "killeros_goal_update",
-          arguments: {
-            status: "complete",
-            evidence: "Both checks passed",
-          },
-        },
-      ]);
-      tui.provider.queueStop();
-      submitTerminalLine(tui, "/goal Original objective");
-      await tui.provider.waitForRequest(1, t.signal);
-      const replaceCursor = submitTerminalLine(
-        tui,
-        "/goal Replacement objective",
-      );
-      await tui.terminal.waitForScreen(
-        (screen) => screen.includes("Replace active goal"),
-        { signal: t.signal, after: replaceCursor },
-      );
-      tui.terminal.write("\x1b[13u");
-      await tui.terminal.waitForScreen(
-        (screen) =>
-          !screen.includes("Replace active goal") &&
-          screen.includes("/goal active"),
-        { signal: t.signal },
-      );
-      tuiFirst.release();
-      await tui.provider.waitForRequest(3, t.signal);
-      const tuiActive = (await readSessionGoalEntries(tui.sessionFile)).at(
-        -1,
-      )?.state;
-      assert.ok(tuiActive);
-      assert.deepEqual(
-        [tuiActive.objective, tuiActive.turns],
-        ["Replacement objective", 1],
-      );
-      tuiNext.release();
-      await tui.provider.waitForRequest(4, t.signal);
-      await tui.terminal.waitForScreen(
-        (screen) =>
-          screen.includes("Goal completed") && !screen.includes("/goal active"),
-        { signal: t.signal },
-      );
-      const tuiFinal = (await readSessionGoalEntries(tui.sessionFile)).at(
-        -1,
-      )?.state;
-      assert.ok(tuiFinal);
-      assert.deepEqual(
-        [tuiFinal.objective, tuiFinal.status, tuiFinal.turns],
-        ["Replacement objective", "complete", 1],
-      );
-      assert.equal(tui.provider.requestCount, 4);
-    } catch (error) {
-      errors.push(error);
-    }
-    if (rpc) errors.push(...(await closeFixture(rpc)));
-    if (tui) errors.push(...(await closeTerminalFixture(tui)));
-    await removeDirectoryEventually(directory);
-    if (errors.length)
-      throw new AggregateError(
-        errors,
-        "Confirmed replacement during a held turn failed",
-      );
-    t.diagnostic(
-      JSON.stringify({
+    await runHeldReplacement(
+      t,
+      {
         scenarioId: "goals.stale-held-continuation",
-        piLaunches: 2,
-        providerRequests: 8,
-        modes: ["rpc", "tui"],
+        piLaunches: 1,
+        providerRequests: 4,
+        modes: ["rpc"],
         exactGoalTurns: 2,
-        cleanup: "natural",
-      }),
+      },
+      async (context) => {
+        const { directory } = context;
+        context.rpc = await createFixture(
+          directory,
+          "held-rpc",
+          t.signal,
+          undefined,
+          "limit",
+          "killeros_goal_update",
+        );
+        const rpc = context.rpc;
+        assert.ok(rpc);
+        await initializeFixture(rpc);
+        const first = rpc.provider.holdToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "continue",
+              evidence: "First check passed",
+              nextAction: "Run the second check",
+            },
+          },
+        ]);
+        rpc.provider.queueStop();
+        const next = rpc.provider.holdToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "complete",
+              evidence: "Both checks passed",
+            },
+          },
+        ]);
+        rpc.provider.queueStop();
+        await submitCommand(rpc, "/goal Original objective", "held original");
+        await rpc.provider.waitForRequest(1, t.signal);
+        const cursor = rpc.rpc.currentSequence;
+        const replacement = outcome(
+          rpcCommand(rpc, "prompt", { message: "/goal Replacement objective" }),
+        );
+        const confirmation = await rpc.rpc.waitFor(
+          (event) =>
+            event.type === "extension_ui_request" && event.method === "confirm",
+          { after: cursor, signal: t.signal },
+        );
+        await rpc.rpc.send({
+          type: "extension_ui_response",
+          id: stringField(confirmation, "id"),
+          confirmed: true,
+        });
+        assert.equal(
+          (await getState(rpc)).isStreaming,
+          true,
+          "The confirmed replacement waits while the real turn is held",
+        );
+        first.release();
+        const replaced = await replacement;
+        if (replaced.kind === "rejected") throw replaced.error;
+        const secondTurn = await rpc.provider.waitForRequest(3, t.signal);
+        assert.match(
+          JSON.stringify(secondTurn.body.messages),
+          /Replacement objective/u,
+        );
+        const replacedEntries = goalEntries(await getEntries(rpc));
+        assert.ok(
+          replacedEntries.some((entry) => entry.event === "replace"),
+          "The confirmed replacement is saved as a replace entry",
+        );
+        const active = goalState(
+          lastGoal(replacedEntries, "held replacement"),
+          "held replacement",
+        );
+        assert.equal(active.objective, "Replacement objective");
+        assert.equal(active.turns, 1);
+        assert.equal(rpc.provider.requestCount, 3);
+        const finalCursor = rpc.rpc.currentSequence;
+        next.release();
+        await rpc.provider.waitForRequest(4, t.signal);
+        await waitForSettled(rpc, finalCursor, "held RPC final");
+        const final = goalState(
+          lastGoal(goalEntries(await getEntries(rpc)), "held final"),
+          "held final",
+        );
+        assert.deepEqual(
+          [final.objective, final.status, final.turns],
+          ["Replacement objective", "complete", 1],
+        );
+        assertIdle(await getState(rpc), "held RPC complete");
+        assert.equal(rpc.provider.requestCount, 4);
+      },
+    );
+  },
+);
+
+test(
+  "a confirmed replacement survives the running turn's accepted decision in the TUI",
+  { timeout: 90_000 },
+  async (t) => {
+    await runHeldReplacement(
+      t,
+      {
+        scenarioId: "goals.stale-held-continuation",
+        piLaunches: 1,
+        providerRequests: 4,
+        modes: ["tui"],
+        exactGoalTurns: 2,
+      },
+      async (context) => {
+        const { directory } = context;
+        context.tui = await createTerminalFixture({
+          directory,
+          label: "held-tui",
+          signal: t.signal,
+        });
+        const tui = context.tui;
+        assert.ok(tui);
+        const tuiFirst = tui.provider.holdToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "continue",
+              evidence: "First check passed",
+              nextAction: "Run the second check",
+            },
+          },
+        ]);
+        tui.provider.queueStop();
+        const tuiNext = tui.provider.holdToolCalls([
+          {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "complete",
+              evidence: "Both checks passed",
+            },
+          },
+        ]);
+        tui.provider.queueStop();
+        submitTerminalLine(tui, "/goal Original objective");
+        await tui.provider.waitForRequest(1, t.signal);
+        const replaceCursor = submitTerminalLine(
+          tui,
+          "/goal Replacement objective",
+        );
+        await tui.terminal.waitForScreen(
+          (screen) => screen.includes("Replace active goal"),
+          { signal: t.signal, after: replaceCursor },
+        );
+        tui.terminal.write("\x1b[13u");
+        await tui.terminal.waitForScreen(
+          (screen) =>
+            !screen.includes("Replace active goal") &&
+            screen.includes("/goal active"),
+          { signal: t.signal },
+        );
+        tuiFirst.release();
+        await tui.provider.waitForRequest(3, t.signal);
+        const tuiActive = (await readSessionGoalEntries(tui.sessionFile)).at(
+          -1,
+        )?.state;
+        assert.ok(tuiActive);
+        assert.deepEqual(
+          [tuiActive.objective, tuiActive.turns],
+          ["Replacement objective", 1],
+        );
+        tuiNext.release();
+        await tui.provider.waitForRequest(4, t.signal);
+        await tui.terminal.waitForScreen(
+          (screen) =>
+            screen.includes("Goal completed") &&
+            !screen.includes("/goal active"),
+          { signal: t.signal },
+        );
+        const tuiFinal = (await readSessionGoalEntries(tui.sessionFile)).at(
+          -1,
+        )?.state;
+        assert.ok(tuiFinal);
+        assert.deepEqual(
+          [tuiFinal.objective, tuiFinal.status, tuiFinal.turns],
+          ["Replacement objective", "complete", 1],
+        );
+        assert.equal(tui.provider.requestCount, 4);
+      },
     );
   },
 );

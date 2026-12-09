@@ -413,7 +413,7 @@ test(
 );
 
 test(
-  "real Pi receipts handle inherited Git selectors, unborn branches, and restored mtimes",
+  "real Pi receipts ignore inherited Git selectors",
   { timeout: 420_000 },
   async (t: TestContext) => {
     const failures: unknown[] = [];
@@ -525,6 +525,32 @@ test(
       }
     }
 
+    if (failures.length > 0) {
+      throwScenarioFailure({
+        directory: directories[0] ?? repositoryRoot,
+        message: "Receipt-git delta scenario failed",
+        errors: failures,
+        diagnostics: JSON.stringify({
+          platform: process.platform,
+          node: process.version,
+          pi: piVersion,
+          diagnostics,
+        }),
+      });
+    }
+    for (const directory of directories)
+      await removeDirectoryEventually(directory);
+  },
+);
+
+test(
+  "real Pi receipts handle unborn branches",
+  { timeout: 420_000 },
+  async (t: TestContext) => {
+    const failures: unknown[] = [];
+    const diagnostics: RecordValue[] = [];
+    const directories: string[] = [];
+
     {
       const family = createFamily(repositoryRoot, "unborn");
       directories.push(family.directory);
@@ -584,6 +610,32 @@ test(
         }
       }
     }
+
+    if (failures.length > 0) {
+      throwScenarioFailure({
+        directory: directories[0] ?? repositoryRoot,
+        message: "Receipt-git delta scenario failed",
+        errors: failures,
+        diagnostics: JSON.stringify({
+          platform: process.platform,
+          node: process.version,
+          pi: piVersion,
+          diagnostics,
+        }),
+      });
+    }
+    for (const directory of directories)
+      await removeDirectoryEventually(directory);
+  },
+);
+
+test(
+  "real Pi receipts report same-size rewrites with restored mtimes",
+  { timeout: 420_000 },
+  async (t: TestContext) => {
+    const failures: unknown[] = [];
+    const diagnostics: RecordValue[] = [];
+    const directories: string[] = [];
 
     {
       const family = createFamily(repositoryRoot, "mtime");
@@ -681,7 +733,7 @@ test(
 );
 
 test(
-  "real Pi receipts follow nested repositories and reject replaced Git metadata",
+  "real Pi receipts follow nested repositories",
   { timeout: 420_000 },
   async (t: TestContext) => {
     const failures: unknown[] = [];
@@ -769,6 +821,32 @@ test(
         }
       }
     }
+
+    if (failures.length > 0) {
+      throwScenarioFailure({
+        directory: directories[0] ?? repositoryRoot,
+        message: "Receipt-git delta scenario failed",
+        errors: failures,
+        diagnostics: JSON.stringify({
+          platform: process.platform,
+          node: process.version,
+          pi: piVersion,
+          diagnostics,
+        }),
+      });
+    }
+    for (const directory of directories)
+      await removeDirectoryEventually(directory);
+  },
+);
+
+test(
+  "real Pi receipts reject replaced Git metadata",
+  { timeout: 420_000 },
+  async (t: TestContext) => {
+    const failures: unknown[] = [];
+    const diagnostics: RecordValue[] = [];
+    const directories: string[] = [];
 
     {
       const family = createFamily(repositoryRoot, "metadata-replacement");
@@ -1433,46 +1511,41 @@ test(
   },
 );
 
-test(
-  "real Pi receipts reject unsafe Git executables",
-  { timeout: 420_000 },
-  async (t: TestContext) => {
-    const failures: unknown[] = [];
-    const diagnostics: RecordValue[] = [];
-    const directories: string[] = [];
-    const writeShims = (directory: string, sentinel: string): void => {
-      const portable = sentinel.replaceAll("\\", "/").replaceAll('"', '\\"');
-      const batch = `@echo off\r\necho executed> "${portable}"\r\n`;
-      for (const name of [
-        "where",
-        "which",
-        "git",
-        "where.cmd",
-        "where.bat",
-        "which.cmd",
-        "which.bat",
-        "git.cmd",
-        "git.bat",
-      ]) {
-        writeFileSync(path.join(directory, name), batch);
-      }
-    };
+for (const variant of [
+  { label: "repo-shims", pathKind: "repo-shims", expectAvailable: true },
+  {
+    label: "external-shims",
+    pathKind: "external-shims",
+    expectAvailable: false,
+  },
+  { label: "junction", pathKind: "junction", expectAvailable: false },
+  { label: "none", pathKind: "none", expectAvailable: false },
+] as const) {
+  test(
+    `real Pi receipts reject unsafe Git executables (${variant.label})`,
+    { timeout: 420_000 },
+    async (t: TestContext) => {
+      const failures: unknown[] = [];
+      const diagnostics: RecordValue[] = [];
+      const directories: string[] = [];
+      const writeShims = (directory: string, sentinel: string): void => {
+        const portable = sentinel.replaceAll("\\", "/").replaceAll('"', '\\"');
+        const batch = `@echo off\r\necho executed> "${portable}"\r\n`;
+        for (const name of [
+          "where",
+          "which",
+          "git",
+          "where.cmd",
+          "where.bat",
+          "which.cmd",
+          "which.bat",
+          "git.cmd",
+          "git.bat",
+        ]) {
+          writeFileSync(path.join(directory, name), batch);
+        }
+      };
 
-    const variants: Array<{
-      label: string;
-      pathKind: "repo-shims" | "external-shims" | "junction" | "none";
-      expectAvailable: boolean;
-    }> = [
-      { label: "repo-shims", pathKind: "repo-shims", expectAvailable: true },
-      {
-        label: "external-shims",
-        pathKind: "external-shims",
-        expectAvailable: false,
-      },
-      { label: "junction", pathKind: "junction", expectAvailable: false },
-      { label: "none", pathKind: "none", expectAvailable: false },
-    ];
-    for (const variant of variants) {
       const family = createFamily(
         repositoryRoot,
         `safety-exec-${variant.label}`,
@@ -1570,25 +1643,25 @@ test(
           failures.push(error);
         }
       }
-    }
 
-    if (failures.length > 0) {
-      throwScenarioFailure({
-        directory: directories[0] ?? repositoryRoot,
-        message: "Receipt-git safety scenario failed",
-        errors: failures,
-        diagnostics: JSON.stringify({
-          platform: process.platform,
-          node: process.version,
-          pi: piVersion,
-          diagnostics,
-        }),
-      });
-    }
-    for (const directory of directories)
-      await removeDirectoryEventually(directory);
-  },
-);
+      if (failures.length > 0) {
+        throwScenarioFailure({
+          directory: directories[0] ?? repositoryRoot,
+          message: "Receipt-git safety scenario failed",
+          errors: failures,
+          diagnostics: JSON.stringify({
+            platform: process.platform,
+            node: process.version,
+            pi: piVersion,
+            diagnostics,
+          }),
+        });
+      }
+      for (const directory of directories)
+        await removeDirectoryEventually(directory);
+    },
+  );
+}
 
 test(
   "real Pi receipts handle reftable repositories and truncated blobs",
@@ -2427,12 +2500,12 @@ export default function(pi) {
   },
 );
 
-test(
-  "native receipts preserve Windows alias and symlink safety",
-  { timeout: 60_000 },
-  async (t) => {
-    const outcomes: RecordValue[] = [];
-    for (const kind of ["alias", "symlink"] as const) {
+for (const kind of ["alias", "symlink"] as const) {
+  test(
+    `native receipts preserve Windows alias and symlink safety (${kind})`,
+    { timeout: 60_000 },
+    async (t) => {
+      const outcomes: RecordValue[] = [];
       const family = createFamily(repositoryRoot, `native-${kind}`);
       const provider = new ReceiptGitProvider();
       try {
@@ -2461,7 +2534,7 @@ test(
               capability: "Filesystem does not provide an 8.3 alias",
               piLaunches: 0,
             });
-            continue;
+            return;
           }
           const sentinel = path.join(family.directory, "shim-executed");
           for (const name of [
@@ -2531,7 +2604,7 @@ test(
                 capability: "Filesystem does not permit the original symlink",
                 piLaunches: 0,
               });
-              continue;
+              return;
             }
             throw error;
           }
@@ -2595,17 +2668,19 @@ test(
       } finally {
         await provider.close();
         await removeDirectoryEventually(family.directory);
+        if (outcomes.length > 0) {
+          t.diagnostic(
+            JSON.stringify({
+              scenarioId: "runtime.receipt-windows-paths",
+              outcomes,
+              cleanup: "natural",
+            }),
+          );
+        }
       }
-    }
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "runtime.receipt-windows-paths",
-        outcomes,
-        cleanup: "natural",
-      }),
-    );
-  },
-);
+    },
+  );
+}
 
 test(
   "native receipt timeouts stay quiet and denied timing saves recover",

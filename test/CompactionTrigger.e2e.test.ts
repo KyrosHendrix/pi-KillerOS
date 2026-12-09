@@ -1581,14 +1581,14 @@ function assertOnlySettledReceipts(
 }
 
 test(
-  "Threshold and reserve gating use the live context window, Pi enablement, and command changes",
+  "Percentage threshold gates compaction until /auto-compact changes the next eligibility check",
   { timeout: 240_000 },
   async (t: TestContext) => {
     assert.equal(process.platform, "win32", "KillerOS supports Windows only");
     const environmentBefore = captureEnvironment();
     const fixtures: RpcFixture[] = [];
     let primaryError: unknown;
-    let observations: JsonObject = {};
+    const observations: JsonObject = {};
 
     try {
       const percentage = await startRpcFixture({
@@ -1685,7 +1685,7 @@ test(
         2,
         "changed percentage compaction and continuation",
       );
-      let entries = await getRpcEntries(percentage);
+      const entries = await getRpcEntries(percentage);
       assert.equal(
         compactionEntries(entries).length,
         1,
@@ -1702,7 +1702,72 @@ test(
       );
       assert.equal(probeCount(percentage, "session_before_compact"), 1);
       acknowledgeRpcBatch(percentage, "percentage and changed command");
+      assert.equal(
+        captureEnvironment(),
+        environmentBefore,
+        "Fixture setup must not mutate the runner environment",
+      );
+    } catch (error) {
+      primaryError = error;
+    }
 
+    const evidence = captureFailureEvidence(fixtures);
+    const cleanupErrors: unknown[] = [];
+    for (const fixture of [...fixtures].reverse()) {
+      cleanupErrors.push(...(await closeFixture(fixture)));
+      cleanupErrors.push(...(await removeFixture(fixture)));
+    }
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      await reportFailure({
+        scenarioId: "compaction-threshold-reserve-gating-percentage",
+        message:
+          "Threshold and reserve gating E2E scenario failed or did not clean up naturally",
+        errors: [
+          ...(primaryError === undefined ? [] : [primaryError]),
+          ...cleanupErrors,
+        ],
+        evidence,
+        details: observations,
+      });
+    }
+    assert.equal(
+      fixtures.length,
+      1,
+      "the percentage scenario uses exactly one independent RPC history",
+    );
+    assert.equal(
+      fixtures.reduce(
+        (count, fixture) => count + fixture.provider.requests.length,
+        0,
+      ),
+      3,
+    );
+    assert.ok(
+      fixtures.every((fixture) => fixture.rpc.currentSequence <= 256),
+      "all RPC evidence stays within the bounded record limit",
+    );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "compaction-threshold-reserve-gating-percentage",
+        piLaunches: fixtures.length,
+        providerRequests: 3,
+        ...observations,
+      }),
+    );
+  },
+);
+
+test(
+  "Native reserve triggers compaction when remaining context falls below reserveTokens",
+  { timeout: 240_000 },
+  async (t: TestContext) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const environmentBefore = captureEnvironment();
+    const fixtures: RpcFixture[] = [];
+    let primaryError: unknown;
+    const observations: JsonObject = {};
+
+    try {
       const reserve = await startRpcFixture({
         label: "threshold-reserve",
         percentRemaining: 1,
@@ -1722,7 +1787,7 @@ test(
         content: "The reserve-triggered continuation finished.",
         usageTokens: 20_000,
       });
-      cursor = await submitRpcPrompt(
+      const cursor = await submitRpcPrompt(
         reserve,
         "Check the 10000-token native reserve.",
       );
@@ -1733,7 +1798,7 @@ test(
         2,
         "reserve-triggered compaction and continuation",
       );
-      entries = await getRpcEntries(reserve);
+      const entries = await getRpcEntries(reserve);
       assert.equal(
         compactionEntries(entries).length,
         1,
@@ -1746,7 +1811,72 @@ test(
       assert.equal(reserve.provider.requests.length, 2);
       assert.equal(probeCount(reserve, "session_before_compact"), 1);
       acknowledgeRpcBatch(reserve, "reserve trigger");
+      assert.equal(
+        captureEnvironment(),
+        environmentBefore,
+        "Fixture setup must not mutate the runner environment",
+      );
+    } catch (error) {
+      primaryError = error;
+    }
 
+    const evidence = captureFailureEvidence(fixtures);
+    const cleanupErrors: unknown[] = [];
+    for (const fixture of [...fixtures].reverse()) {
+      cleanupErrors.push(...(await closeFixture(fixture)));
+      cleanupErrors.push(...(await removeFixture(fixture)));
+    }
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      await reportFailure({
+        scenarioId: "compaction-threshold-reserve-gating-reserve",
+        message:
+          "Threshold and reserve gating E2E scenario failed or did not clean up naturally",
+        errors: [
+          ...(primaryError === undefined ? [] : [primaryError]),
+          ...cleanupErrors,
+        ],
+        evidence,
+        details: observations,
+      });
+    }
+    assert.equal(
+      fixtures.length,
+      1,
+      "the reserve scenario uses exactly one independent RPC history",
+    );
+    assert.equal(
+      fixtures.reduce(
+        (count, fixture) => count + fixture.provider.requests.length,
+        0,
+      ),
+      2,
+    );
+    assert.ok(
+      fixtures.every((fixture) => fixture.rpc.currentSequence <= 256),
+      "all RPC evidence stays within the bounded record limit",
+    );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "compaction-threshold-reserve-gating-reserve",
+        piLaunches: fixtures.length,
+        providerRequests: 2,
+        ...observations,
+      }),
+    );
+  },
+);
+
+test(
+  "Threshold and reserve gating use the live context window, Pi enablement, and command changes",
+  { timeout: 240_000 },
+  async (t: TestContext) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const environmentBefore = captureEnvironment();
+    const fixtures: RpcFixture[] = [];
+    let primaryError: unknown;
+    let observations: JsonObject = {};
+
+    try {
       const liveWindow = await startRpcFixture({
         label: "threshold-live-window",
         percentRemaining: 15,
@@ -1770,7 +1900,7 @@ test(
         content: "100k of 128k remains above the threshold.",
         usageTokens: 100_000,
       });
-      cursor = await submitRpcPrompt(
+      let cursor = await submitRpcPrompt(
         liveWindow,
         "Check the original 100000-of-128000 idle boundary.",
       );
@@ -1832,7 +1962,7 @@ test(
         2,
         "large-model percentage compaction",
       );
-      entries = await getRpcEntries(liveWindow);
+      const entries = await getRpcEntries(liveWindow);
       assert.equal(
         compactionEntries(entries).length,
         1,
@@ -2029,15 +2159,15 @@ test(
     }
     assert.equal(
       fixtures.length,
-      3,
-      "the catalog workflow uses exactly three independent RPC histories",
+      1,
+      "the live-window scenario uses exactly one independent RPC history",
     );
     assert.equal(
       fixtures.reduce(
         (count, fixture) => count + fixture.provider.requests.length,
         0,
       ),
-      11,
+      6,
     );
     assert.ok(
       fixtures.every((fixture) => fixture.rpc.currentSequence <= 256),
@@ -2047,7 +2177,7 @@ test(
       JSON.stringify({
         scenarioId: "compaction-threshold-reserve-gating",
         piLaunches: fixtures.length,
-        providerRequests: 11,
+        providerRequests: 6,
         ...observations,
       }),
     );
@@ -2299,7 +2429,63 @@ test(
         providerRequests: always.provider.requests.length,
       };
       acknowledgeRpcBatch(always, "100 percent rearm and ordering");
+    } catch (error) {
+      primaryError = error;
+    }
 
+    const evidence = captureFailureEvidence(fixtures);
+    const cleanupErrors: unknown[] = [];
+    for (const fixture of [...fixtures].reverse()) {
+      fixture.provider.releaseAll();
+      cleanupErrors.push(...(await closeFixture(fixture)));
+      cleanupErrors.push(...(await removeFixture(fixture)));
+    }
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      await reportFailure({
+        scenarioId: "compaction-ordinary-continuation-rearm",
+        message:
+          "Ordinary compaction continuation E2E scenario failed or did not clean up naturally",
+        errors: [
+          ...(primaryError === undefined ? [] : [primaryError]),
+          ...cleanupErrors,
+        ],
+        evidence,
+        details: orderEvidence,
+      });
+    }
+    assert.equal(
+      fixtures.length,
+      1,
+      "the 100 percent scenario uses exactly one independent RPC history",
+    );
+    assert.equal(
+      fixtures.reduce(
+        (count, fixture) => count + fixture.provider.requests.length,
+        0,
+      ),
+      6,
+    );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "compaction-ordinary-continuation-rearm",
+        piLaunches: fixtures.length,
+        providerRequests: 6,
+        orderEvidence,
+      }),
+    );
+  },
+);
+
+test(
+  "15 percent compaction rearms after a below-threshold reading and retriggers once",
+  { timeout: 240_000 },
+  async (t: TestContext) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const fixtures: Fixture[] = [];
+    let primaryError: unknown;
+    const orderEvidence: JsonObject = {};
+
+    try {
       const fifteen = await startRpcFixture({
         label: "continuation-15-percent",
         percentRemaining: 15,
@@ -2336,7 +2522,7 @@ test(
         usageTokens: 70_000,
       });
 
-      cursor = await submitRpcPrompt(
+      let cursor = await submitRpcPrompt(
         fifteen,
         "Start the first 15 percent threshold request.",
       );
@@ -2385,7 +2571,7 @@ test(
         2,
         "later 90k retrigger and continuation",
       );
-      entries = await getRpcEntries(fifteen);
+      const entries = await getRpcEntries(fifteen);
       assert.equal(compactionEntries(entries).length, 2);
       assert.equal(
         customMessageStarts(fifteen, "killeros-auto-compaction").length,
@@ -2397,7 +2583,63 @@ test(
       assertHiddenContinuationEntries(entries, 2);
       assertIdle(await getRpcState(fifteen), "later 15 percent retrigger");
       acknowledgeRpcBatch(fifteen, "15 percent rearm");
+    } catch (error) {
+      primaryError = error;
+    }
 
+    const evidence = captureFailureEvidence(fixtures);
+    const cleanupErrors: unknown[] = [];
+    for (const fixture of [...fixtures].reverse()) {
+      fixture.provider.releaseAll();
+      cleanupErrors.push(...(await closeFixture(fixture)));
+      cleanupErrors.push(...(await removeFixture(fixture)));
+    }
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      await reportFailure({
+        scenarioId: "compaction-ordinary-continuation-rearm-15-percent",
+        message:
+          "Ordinary compaction continuation E2E scenario failed or did not clean up naturally",
+        errors: [
+          ...(primaryError === undefined ? [] : [primaryError]),
+          ...cleanupErrors,
+        ],
+        evidence,
+        details: orderEvidence,
+      });
+    }
+    assert.equal(
+      fixtures.length,
+      1,
+      "the 15 percent scenario uses exactly one independent RPC history",
+    );
+    assert.equal(
+      fixtures.reduce(
+        (count, fixture) => count + fixture.provider.requests.length,
+        0,
+      ),
+      5,
+    );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "compaction-ordinary-continuation-rearm-15-percent",
+        piLaunches: fixtures.length,
+        providerRequests: 5,
+        orderEvidence,
+      }),
+    );
+  },
+);
+
+test(
+  "TUI hidden ordinary continuations settle before compaction and complete twice",
+  { timeout: 240_000 },
+  async (t: TestContext) => {
+    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+    const fixtures: Fixture[] = [];
+    let primaryError: unknown;
+    const orderEvidence: JsonObject = {};
+
+    try {
       const tui = await startTuiFixture({
         label: "continuation-tui-100-percent",
         percentRemaining: 100,
@@ -2508,7 +2750,7 @@ test(
     }
     if (primaryError !== undefined || cleanupErrors.length > 0) {
       await reportFailure({
-        scenarioId: "compaction-ordinary-continuation-rearm",
+        scenarioId: "compaction-ordinary-continuation-rearm-tui",
         message:
           "Ordinary compaction continuation E2E scenario failed or did not clean up naturally",
         errors: [
@@ -2521,21 +2763,21 @@ test(
     }
     assert.equal(
       fixtures.length,
-      3,
-      "the catalog workflow uses two independent RPC histories and one native TUI history",
+      1,
+      "the TUI scenario uses exactly one independent TUI history",
     );
     assert.equal(
       fixtures.reduce(
         (count, fixture) => count + fixture.provider.requests.length,
         0,
       ),
-      15,
+      4,
     );
     t.diagnostic(
       JSON.stringify({
-        scenarioId: "compaction-ordinary-continuation-rearm",
+        scenarioId: "compaction-ordinary-continuation-rearm-tui",
         piLaunches: fixtures.length,
-        providerRequests: 15,
+        providerRequests: 4,
         orderEvidence,
       }),
     );
