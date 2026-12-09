@@ -4351,6 +4351,7 @@ test(
           id: confirmation.id,
           confirmed: true,
         });
+        await rpc.command("get_state", {}, { signal });
         const settleAfter = rpc.currentSequence;
         followup.release.release();
         await scenarioRpcSettled(fixture, settleAfter, signal);
