@@ -447,7 +447,14 @@ test("Oxlint lint enforces repository rules and ignores", () => {
     const lint = (file: string) => {
       const result = spawnSync(
         process.execPath,
-        [oxlintBin, "--type-aware", "--max-warnings=0", "clean.ts", file],
+        [
+          oxlintBin,
+          "--format=default",
+          "--type-aware",
+          "--max-warnings=0",
+          "clean.ts",
+          file,
+        ],
         {
           cwd: fixture,
           encoding: "utf8",
