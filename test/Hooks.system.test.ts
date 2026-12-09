@@ -430,7 +430,7 @@ async function startTree(t: TestContext, directory: string) {
 }
 
 test(
-  "Windows hook cleanup terminates descendants or reports bounded uncertainty",
+  "Windows hook cleanup terminates descendants with empty PATH",
   { timeout: 30_000 },
   async (t) => {
     const root = mkdtempSync(
@@ -500,7 +500,38 @@ test(
           "callerPath" in emptyPathResult &&
           emptyPathResult.callerPath === "",
       );
-      let childLaunches = 3;
+      const childLaunches = 3;
+      assert.equal(childLaunches, 3);
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "HK-04",
+          piLaunches: 0,
+          primaryChildLaunches: childLaunches,
+          termination:
+            "absolute Windows taskkill; natural shell tree and explicit shell-close/PID-withholding adapters",
+          negativeBarrier:
+            "natural confirmed cleanup checks every PID before release or manual stop; disabled cleanup writes after release",
+          cleanup: "all owned PIDs reaped",
+        }),
+      );
+    } finally {
+      t.after(async () => {
+        await removeDirectoryEventually(root);
+        assert.equal(existsSync(root), false);
+      });
+    }
+  },
+);
+
+test(
+  "Windows hook cleanup terminates natural shell tree descendants",
+  { timeout: 30_000 },
+  async (t) => {
+    const root = mkdtempSync(
+      path.join(import.meta.dirname, "../node_modules/.killeros-hook-trees-"),
+    );
+    try {
+      let childLaunches = 0;
       const naturalTree = await startTree(t, path.join(root, "natural-shell"));
       childLaunches += 3;
       assert.ok(naturalTree.shell.pid, "the natural hook has a real shell PID");
@@ -551,11 +582,42 @@ test(
       for (const pid of naturalTree.pids)
         await stopProcess(pid, naturalTree.exitedPids);
       await naturalTree.closed;
-      for (const variant of [
-        "shell-close",
-        "shell-close-cancel",
-        "disabled-cleanup",
-      ] as const) {
+      assert.equal(childLaunches, 3);
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "HK-04",
+          piLaunches: 0,
+          primaryChildLaunches: childLaunches,
+          termination:
+            "absolute Windows taskkill; natural shell tree and explicit shell-close/PID-withholding adapters",
+          negativeBarrier:
+            "natural confirmed cleanup checks every PID before release or manual stop; disabled cleanup writes after release",
+          cleanup: "all owned PIDs reaped",
+        }),
+      );
+    } finally {
+      t.after(async () => {
+        await removeDirectoryEventually(root);
+        assert.equal(existsSync(root), false);
+      });
+    }
+  },
+);
+
+for (const variant of [
+  "shell-close",
+  "shell-close-cancel",
+  "disabled-cleanup",
+] as const) {
+  test(
+    `Windows hook cleanup terminates descendants (${variant})`,
+    { timeout: 30_000 },
+    async (t) => {
+      const root = mkdtempSync(
+        path.join(import.meta.dirname, "../node_modules/.killeros-hook-trees-"),
+      );
+      try {
+        let childLaunches = 0;
         const tree = await startTree(t, path.join(root, variant));
         childLaunches += 3;
         const controller = new AbortController();
@@ -648,25 +710,25 @@ test(
         await stopProcess(tree.descendantPid, tree.exitedPids);
         for (const pid of tree.pids) await stopProcess(pid, tree.exitedPids);
         await tree.closed;
+        assert.equal(childLaunches, 3);
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "HK-04",
+            piLaunches: 0,
+            primaryChildLaunches: childLaunches,
+            termination:
+              "absolute Windows taskkill; natural shell tree and explicit shell-close/PID-withholding adapters",
+            negativeBarrier:
+              "natural confirmed cleanup checks every PID before release or manual stop; disabled cleanup writes after release",
+            cleanup: "all owned PIDs reaped",
+          }),
+        );
+      } finally {
+        t.after(async () => {
+          await removeDirectoryEventually(root);
+          assert.equal(existsSync(root), false);
+        });
       }
-      assert.equal(childLaunches, 15);
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: "HK-04",
-          piLaunches: 0,
-          primaryChildLaunches: childLaunches,
-          termination:
-            "absolute Windows taskkill; natural shell tree and explicit shell-close/PID-withholding adapters",
-          negativeBarrier:
-            "natural confirmed cleanup checks every PID before release or manual stop; disabled cleanup writes after release",
-          cleanup: "all owned PIDs reaped",
-        }),
-      );
-    } finally {
-      t.after(async () => {
-        await removeDirectoryEventually(root);
-        assert.equal(existsSync(root), false);
-      });
-    }
-  },
-);
+    },
+  );
+}

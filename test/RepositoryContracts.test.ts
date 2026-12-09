@@ -157,6 +157,10 @@ const release = readFileSync(
   new URL("../.github/workflows/release.yml", import.meta.url),
   "utf8",
 );
+const setupRuntime = readFileSync(
+  new URL("../.github/actions/setup-runtime/action.yml", import.meta.url),
+  "utf8",
+);
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
 test("peer ranges require the pinned Pi minimums and reject older and next-major versions", () => {
@@ -444,7 +448,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       repositoryRoot,
       "node_modules/oxlint/bin/oxlint",
     );
-    const lint = (file: string) => {
+    const lintBatch = (files: string[]) => {
       const result = spawnSync(
         process.execPath,
         [
@@ -452,8 +456,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
           "--format=default",
           "--type-aware",
           "--max-warnings=0",
-          "clean.ts",
-          file,
+          ...files,
         ],
         {
           cwd: fixture,
@@ -464,6 +467,16 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       assert.ifError(result.error);
       return { status: result.status, output: result.stdout + result.stderr };
     };
+    const lint = (file: string) => lintBatch(["clean.ts", file]);
+    const diagnosticsByFile = (output: string): Map<string, string> => {
+      const grouped = new Map<string, string>();
+      for (const block of output.split(/\n\n(?=  x )/u)) {
+        const location = /,-\[([^\]]+?):\d+:\d+\]/u.exec(block)?.[1];
+        if (location === undefined) continue;
+        grouped.set(location, `${grouped.get(location) ?? ""}\n${block}`);
+      }
+      return grouped;
+    };
     const guard = () => {
       const result = spawnSync(
         process.execPath,
@@ -473,9 +486,23 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       assert.ifError(result.error);
       return { status: result.status, output: result.stdout + result.stderr };
     };
-    for (const file of [".pi/verification/probe.ts", "docs/probe.ts"]) {
-      const { status, output } = lint(file);
-      assert.equal(status, 0, output);
+    const batch = lintBatch([
+      "clean.ts",
+      ".pi/verification/probe.ts",
+      "docs/probe.ts",
+      "Killeros.ts",
+      "killeros/probe.ts",
+      "scripts/probe.ts",
+      "test/probe.ts",
+    ]);
+    assert.equal(batch.status, 1, batch.output);
+    const batchByFile = diagnosticsByFile(batch.output);
+    for (const file of [
+      "clean.ts",
+      ".pi/verification/probe.ts",
+      "docs/probe.ts",
+    ]) {
+      assert.equal(batchByFile.get(file) ?? "", "", batch.output);
     }
     for (const file of [
       "Killeros.ts",
@@ -483,22 +510,23 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       "scripts/probe.ts",
       "test/probe.ts",
     ]) {
-      const { status, output } = lint(file);
-      assert.equal(status, 1, output);
-      assert.match(output, /no-var/u);
-      assert.match(output, /killeros\(no-comments\)/u);
-      assert.match(output, /no-async-promise-executor/u);
-      assert.match(output, /no-floating-promises/u);
+      const output = batchByFile.get(file) ?? "";
+      assert.notEqual(output, "", batch.output);
+      assert.match(output, /no-var/u, batch.output);
+      assert.match(output, /killeros\(no-comments\)/u, batch.output);
+      assert.match(output, /no-async-promise-executor/u, batch.output);
+      assert.match(output, /no-floating-promises/u, batch.output);
       assert.equal(
         [...output.matchAll(/typescript\(switch-exhaustiveness-check\)/gu)]
           .length,
         2,
-        output,
+        batch.output,
       );
       if (file === "Killeros.ts" || file.startsWith("killeros/")) {
         assert.match(
           output,
           /no-restricted-imports[\s\S]*?spawnSync[\s\S]*?Start child processes asynchronously; a synchronous call freezes Pi's terminal\./u,
+          batch.output,
         );
         assert.deepEqual(
           [
@@ -513,28 +541,47 @@ test("Oxlint lint enforces repository rules and ignores", () => {
             "Use toLowerCase or toUpperCase; locale-aware casing changes identifiers in some locales.",
           ).length,
           3,
+          batch.output,
         );
       } else {
-        assert.doesNotMatch(output, /no-restricted-(?:imports|properties)/u);
+        assert.doesNotMatch(
+          output,
+          /no-restricted-(?:imports|properties)/u,
+          batch.output,
+        );
       }
       if (file.startsWith("test/")) {
-        assert.doesNotMatch(output, /no-unsafe-type-assertion/u);
-        assert.doesNotMatch(output, /no-non-null-assertion/u);
+        assert.doesNotMatch(output, /no-unsafe-type-assertion/u, batch.output);
+        assert.doesNotMatch(output, /no-non-null-assertion/u, batch.output);
       } else {
-        assert.match(output, /no-unsafe-type-assertion/u);
-        assert.match(output, /no-non-null-assertion/u);
+        assert.match(output, /no-unsafe-type-assertion/u, batch.output);
+        assert.match(output, /no-non-null-assertion/u, batch.output);
       }
     }
 
     const testRegistration =
       'import test from "node:test";\ntest("registered", () => {});\n';
     writeFileSync(path.join(fixture, "test/probe.ts"), testRegistration);
-    const testCall = lint("test/probe.ts");
-    assert.equal(testCall.status, 0, testCall.output);
     writeFileSync(path.join(fixture, "scripts/probe.ts"), testRegistration);
-    const scriptCall = lint("scripts/probe.ts");
-    assert.equal(scriptCall.status, 1, scriptCall.output);
-    assert.match(scriptCall.output, /no-floating-promises/u);
+    const registrationBatch = lintBatch([
+      "clean.ts",
+      "test/probe.ts",
+      "scripts/probe.ts",
+    ]);
+    assert.equal(registrationBatch.status, 1, registrationBatch.output);
+    const registrationByFile = diagnosticsByFile(registrationBatch.output);
+    assert.equal(
+      registrationByFile.get("test/probe.ts") ?? "",
+      "",
+      registrationBatch.output,
+    );
+    const scriptOutput = registrationByFile.get("scripts/probe.ts") ?? "";
+    assert.notEqual(scriptOutput, "", registrationBatch.output);
+    assert.match(
+      scriptOutput,
+      /no-floating-promises/u,
+      registrationBatch.output,
+    );
 
     const accepted = [
       allowed,
@@ -668,10 +715,7 @@ const testedTree = readFileSync(
   "utf8",
 );
 const parallelJobs = [
-  "typecheck",
-  "lint",
-  "format",
-  "audit-and-release",
+  "static-checks",
   "publication-lifecycle",
   "quality-tests",
   "pi-latest-check",
@@ -721,6 +765,57 @@ test("CI, CodeQL, and releases pin remote actions and Node.js", () => {
         assert.match(checkout[0], /persist-credentials: false/u);
     }
   }
+  const setupRuntimeActions = [
+    ...setupRuntime.matchAll(/^\s+uses: (\S+)/gmu),
+  ].map((match) => match[1]);
+  assert.ok(setupRuntimeActions.length > 0);
+  for (const action of setupRuntimeActions) {
+    if (!action.startsWith("./"))
+      assert.match(action, /^[\w./-]+@[a-f0-9]{40}$/u);
+  }
+  assert.match(setupRuntime, /uses: actions\/cache@[a-f0-9]{40}/u);
+  const setupNodeVersion = /^        NODE_VERSION='([^']+)'$/mu.exec(
+    setupRuntime,
+  )?.[1];
+  assert.equal(setupNodeVersion, nodeVersion);
+  assert.equal(setupNodeVersion, "26.13.0");
+  const setupPnpmVersion = /^        PNPM_VERSION='([^']+)'$/mu.exec(
+    setupRuntime,
+  )?.[1];
+  assert.equal(
+    setupPnpmVersion,
+    packageJson.packageManager.replace(/^pnpm@/u, ""),
+  );
+  assert.equal(setupPnpmVersion, "12.26.0");
+  const archiveDigests = [
+    ...setupRuntime.matchAll(
+      /^\s+(NODE_WIN_SHA256|NODE_LINUX_SHA256|PNPM_WIN_SHA256|PNPM_LINUX_SHA256)='([^']+)'$/gmu,
+    ),
+  ];
+  assert.deepEqual(
+    archiveDigests.map((match) => match[1]),
+    [
+      "NODE_WIN_SHA256",
+      "NODE_LINUX_SHA256",
+      "PNPM_WIN_SHA256",
+      "PNPM_LINUX_SHA256",
+    ],
+  );
+  for (const [, , digest] of archiveDigests)
+    assert.match(digest ?? "", /^[a-f0-9]{64}$/u);
+  assert.equal((setupRuntime.match(/sha256sum -c/gu) ?? []).length, 2);
+  const setupSteps = setupRuntime.split(/^    - name: /mu).slice(1);
+  assert.ok(setupSteps.length > 0);
+  let runSteps = 0;
+  for (const step of setupSteps) {
+    if (/^\s+run:/mu.test(step)) {
+      runSteps += 1;
+      assert.match(step, /^\s+shell: bash$/mu);
+    }
+  }
+  assert.ok(runSteps > 0);
+  assert.match(setupRuntime, /"\$actual_node_version" != "v\$NODE_VERSION"/u);
+  assert.match(setupRuntime, /"\$actual_pnpm_version" != "\$PNPM_VERSION"/u);
   const triggers = (workflow: string) =>
     /^on:\r?\n[\s\S]+?(?=^\S)/mu.exec(workflow)?.[0];
   assert.ok(triggers(ci));
@@ -771,7 +866,7 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
   );
   assert.doesNotMatch(
     ci,
-    /\bbun\b|bunfig|setup-bun|oven-sh|package-lock\.json/iu,
+    /\bbun\b|bunfig|setup-bun|oven-sh|package-lock\.json|\bnpm ci\b/iu,
   );
   const jobs = ci.slice(ci.search(/^jobs:\s*$/mu));
   assert.deepEqual(
@@ -812,29 +907,39 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
       assert.doesNotMatch(source, /npm install[^\n]*no-save/u, job);
     }
   }
+  for (const job of ["plan", "publication-lifecycle"]) {
+    const source = ciJob(job);
+    assert.match(source, /uses: \.\/\.github\/actions\/setup-runtime/u, job);
+    assert.match(source, /pnpm: 'false'/u, job);
+    assert.match(source, /store-cache: 'false'/u, job);
+    assert.doesNotMatch(source, /pnpm install/u, job);
+  }
   for (const job of [
-    "typecheck",
-    "lint",
-    "format",
+    "static-checks",
     "quality-tests",
     "pi-latest-check",
     "pi-latest-tests",
   ]) {
     const source = ciJob(job);
-    assert.match(source, /uses: pnpm\/action-setup@[a-f0-9]{40}/u, job);
-    assert.match(source, /cache: pnpm/u, job);
+    assert.match(source, /uses: \.\/\.github\/actions\/setup-runtime/u, job);
+    assert.doesNotMatch(source, /pnpm: 'false'/u, job);
+    assert.doesNotMatch(source, /store-cache: 'false'/u, job);
+    assert.doesNotMatch(
+      source,
+      /pnpm\/action-setup|actions\/setup-node|cache: pnpm/u,
+      job,
+    );
     assert.match(
       source,
       /pnpm install --frozen-lockfile --ignore-scripts/u,
       job,
     );
-    assert.doesNotMatch(source, /bun install|npm ci /u, job);
+    assert.doesNotMatch(source, /bun install|\bnpm ci\b/u, job);
   }
   for (const job of [
-    "typecheck",
-    "lint",
-    "format",
+    "static-checks",
     "quality-tests",
+    "pi-latest-check",
     "pi-latest-tests",
   ]) {
     assert.match(
@@ -845,9 +950,16 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
   }
   assert.match(ciJob("pi-latest-check"), /Restore package files/u);
   assert.match(ciJob("pi-latest-tests"), /Restore package files/u);
-  assert.ok(ciJob("typecheck").includes("run: pnpm run typecheck"));
-  assert.ok(ciJob("lint").includes("run: pnpm run lint"));
-  assert.ok(ciJob("format").includes("run: pnpm run fmt:check"));
+  const staticChecks = ciJob("static-checks");
+  for (const command of [
+    "pnpm run typecheck",
+    "pnpm run lint",
+    "pnpm run fmt:check",
+    "pnpm audit --prod --audit-level=high",
+    "node scripts/verify-release.ts",
+  ]) {
+    assert.ok(staticChecks.includes(command), command);
+  }
   const latest = ciJob("pi-latest-check").replaceAll("\r\n", "\n");
   assert.match(latest, /^    name: Pi compatibility \(latest\)$/mu);
   assert.match(latest, /^    if: needs\.plan\.outputs\.skip != 'true'$/mu);
@@ -856,8 +968,7 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
     /Verify resolved Pi packages match the lockfile\s+if: needs\.plan\.outputs\.pi-latest-full-suite == 'false'[\s\S]+pnpm-lock\.yaml/u,
   );
   for (const step of [
-    "Set up pnpm",
-    "Set up Node.js",
+    "Set up Node.js and pnpm",
     "Install locked dependencies",
     "Install matched Pi packages",
     "Verify matched Pi packages",
@@ -872,6 +983,7 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
   }
   assert.match(gate, /true\)\s+expected=skipped/u);
   assert.match(gate, /false\)\s+expected=success/u);
+  assert.match(gate, /test "\$STATIC_CHECKS_RESULT" = "\$expected"/u);
   assert.match(gate, /test "\$PI_LATEST_CHECK_RESULT" = "\$expected"/u);
   assert.match(gate, /test "\$PI_LATEST_TESTS_RESULT" = "\$latest"/u);
   assert.ok(latest.includes("pnpm run typecheck &"));
@@ -880,12 +992,7 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
     latest,
     /wait "\$check_pid" \|\| status=1\s+wait "\$lint_pid" \|\| status=1\s+exit "\$status"/u,
   );
-  assert.match(
-    ciJob("audit-and-release"),
-    /pnpm audit --audit-level=moderate/u,
-  );
-  assert.doesNotMatch(ciJob("audit-and-release"), /(?:^|\s)npm audit/u);
-  assert.doesNotMatch(ciJob("audit-and-release"), /pnpm install/u);
+  assert.doesNotMatch(staticChecks, /(?:^|\s)npm audit/u);
 });
 
 test("planned shards use reachable PR tests and repeat the full suite for matched newer Pi", () => {
@@ -900,8 +1007,8 @@ test("planned shards use reachable PR tests and repeat the full suite for matche
   assert.ok(caps);
   const lockedCap = Number(caps[1]);
   const compatibilityCap = Number(caps[2]);
-  assert.equal(lockedCap, 12);
-  assert.equal(compatibilityCap, 7);
+  assert.equal(lockedCap, 16);
+  assert.equal(compatibilityCap, 8);
   const nonMatrixJobs = parallelJobs.filter(
     (job) => !ciJob(job).includes("    strategy:"),
   ).length;
@@ -909,15 +1016,15 @@ test("planned shards use reachable PR tests and repeat the full suite for matche
   assert.ok(nonMatrixJobs + compatibilityCap * 2 <= 20);
   assert.match(
     plan,
-    /--ci-plan --diff-base HEAD\^1 --diff-head HEAD --max-shards "\$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2/u,
+    /--ci-plan --diff-base HEAD\^1 --diff-head HEAD --max-shards "\$max_shards" --target-shard-seconds 14 --concurrency 4 --lifecycle-repeats 2/u,
   );
   assert.match(
     plan,
-    /--ci-plan --full --max-shards "\$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2[^\n]+write_plan ""/u,
+    /--ci-plan --full --max-shards "\$max_shards" --target-shard-seconds 14 --concurrency 4 --lifecycle-repeats 2[^\n]+write_plan ""/u,
   );
   assert.match(
     plan,
-    /--ci-plan --full --max-shards "\$max_shards" --target-shard-seconds 22 --concurrency 2 --lifecycle-repeats 2[^\n]+write_plan pi-latest-/u,
+    /--ci-plan --full --max-shards "\$max_shards" --target-shard-seconds 14 --concurrency 4 --lifecycle-repeats 2[^\n]+write_plan pi-latest-/u,
   );
   const target = /^          PI_TARGET: '([^']+)'$/mu.exec(plan)?.[1];
   assert.equal(
@@ -954,7 +1061,7 @@ test("planned shards use reachable PR tests and repeat the full suite for matche
       source,
       /--files="\$TEST_FILES" --lifecycles="\$TEST_LIFECYCLES"/u,
     );
-    assert.match(source, /--target-shard-seconds 22/u);
+    assert.match(source, /--target-shard-seconds 14/u);
     assert.match(
       source,
       /if: failure\(\)\s+uses: actions\/upload-artifact@[a-f0-9]{40}/u,
@@ -1041,15 +1148,15 @@ test("main reuses only successful same-repository PR runs with a matching full c
 });
 
 test("quality checks validate current metadata and test the release-pinned npm lifecycle", () => {
-  const auditJob = ciJob("audit-and-release");
+  const staticChecks = ciJob("static-checks");
   const qualityJob = ciJob("publication-lifecycle");
   assert.match(
-    auditJob,
-    /- name: Validate release metadata\s+env:\s+KILLEROS_RELEASE: 'true'\s+run: node --experimental-strip-types scripts\/verify-release\.ts/u,
+    staticChecks,
+    /KILLEROS_RELEASE=true node scripts\/verify-release\.ts &/u,
   );
-  assert.equal((auditJob.match(/KILLEROS_RELEASE:/gu) ?? []).length, 1);
+  assert.equal((staticChecks.match(/KILLEROS_RELEASE/gu) ?? []).length, 1);
   assert.doesNotMatch(ci.split("jobs:")[0], /KILLEROS_RELEASE/u);
-  assert.doesNotMatch(auditJob.split("steps:")[0], /KILLEROS_RELEASE/u);
+  assert.doesNotMatch(staticChecks.split("steps:")[0], /KILLEROS_RELEASE/u);
   const publishingNpm = /npm install --global npm@(\d+\.\d+\.\d+)/u.exec(
     release,
   )?.[1];
@@ -1075,7 +1182,7 @@ test("quality checks validate current metadata and test the release-pinned npm l
   );
   assert.match(
     lifecycleTests,
-    /\btest\(\s*"publication lifecycle /u,
+    /\btest\(\s*"publication lifecycle:/u,
     "The pinned-npm entry point must select a retained test",
   );
 });

@@ -34,7 +34,6 @@ import {
   createFamily,
   git,
   initCleanRepository,
-  initRepository,
   writeProviderConfig,
   isRecord,
   sessionReceipts,
@@ -425,8 +424,8 @@ test(
       const requested = createFamily(repositoryRoot, "inherited-requested");
       const inherited = createFamily(repositoryRoot, "inherited-other");
       directories.push(requested.directory, inherited.directory);
-      initRepository(requested.project);
-      initRepository(inherited.project);
+      initCleanRepository(requested.project);
+      initCleanRepository(inherited.project);
       const provider = new ReceiptGitProvider();
       try {
         const port = await provider.listen();
@@ -693,8 +692,8 @@ test(
       const outer = createFamily(repositoryRoot, "nested");
       directories.push(outer.directory);
       const child = path.join(outer.project, "child");
+      initCleanRepository(outer.project);
       mkdirSync(child);
-      initRepository(outer.project);
       writeFileSync(path.join(child, "outer.txt"), "outer\n");
       git(outer.project, "add", "child/outer.txt");
       git(outer.project, "commit", "-q", "-m", "outer child");
@@ -774,7 +773,7 @@ test(
     {
       const family = createFamily(repositoryRoot, "metadata-replacement");
       directories.push(family.directory);
-      initRepository(family.project);
+      initCleanRepository(family.project);
       const trace = traceGit(family);
       const provider = new ReceiptGitProvider();
       try {
@@ -978,7 +977,7 @@ test(
         .sort();
     const family = createFamily(repositoryRoot, "safety-filters");
     directories.push(family.directory);
-    initRepository(family.project);
+    initCleanRepository(family.project);
     const probe = mkdtempSync(
       path.join(repositoryRoot, "node_modules", ".killeros-safety-probe-"),
     );
@@ -1479,7 +1478,7 @@ test(
         `safety-exec-${variant.label}`,
       );
       directories.push(family.directory);
-      initRepository(family.project);
+      initCleanRepository(family.project);
       const probe = mkdtempSync(
         path.join(
           repositoryRoot,
@@ -2228,7 +2227,7 @@ test(
   { timeout: 120_000 },
   async (t: TestContext) => {
     const family = createFamily(repositoryRoot, "precorrupt");
-    initRepository(family.project);
+    initCleanRepository(family.project);
     const provider = new ReceiptGitProvider();
     try {
       const id = git(family.project, "rev-parse", "HEAD:clean.txt")
@@ -2287,7 +2286,7 @@ test(
     let failure: unknown;
     const cleanup: unknown[] = [];
     try {
-      initRepository(family.project);
+      initCleanRepository(family.project);
       writeFileSync(
         tripwire,
         "require('node:fs').writeFileSync(process.argv[2], 'executed');process.stdin.pipe(process.stdout);\n",
@@ -2437,7 +2436,7 @@ test(
       const family = createFamily(repositoryRoot, `native-${kind}`);
       const provider = new ReceiptGitProvider();
       try {
-        initRepository(family.project);
+        initCleanRepository(family.project);
         const port = await provider.listen();
         writeProviderConfig(family.agent, port);
         if (kind === "alias") {
@@ -2645,7 +2644,7 @@ test(
       await closed;
     };
     try {
-      initRepository(family.project);
+      initCleanRepository(family.project);
       const config = path.join(family.project, ".git/config");
       const originalConfig = readFileSync(config, "utf8");
       await new Promise<void>((resolve, reject) => {

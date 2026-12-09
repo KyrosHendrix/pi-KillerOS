@@ -633,7 +633,7 @@ async function history(
 }
 
 test(
-  "valid saved goals restore and resume without losing identity",
+  "valid saved goals restore and resume without losing identity (active-current-branch)",
   { timeout: 180_000 },
   async (t) => {
     const now = Date.now();
@@ -692,7 +692,25 @@ test(
         );
       },
     );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.restore-valid",
+        histories: 1,
+        piLaunches: 1,
+        providerRequests: 1,
+        fixtureGitLaunches: 0,
+        nestedChildAccounting: "pending",
+      }),
+    );
+  },
+);
 
+test(
+  "valid saved goals restore and resume without losing identity (edited-active)",
+  { timeout: 180_000 },
+  async (t) => {
+    const now = Date.now();
+    const active = activeGoal("Finish the saved task", now);
     const oldObjective = "Finish the original saved task";
     const newObjective = "Finish the edited saved task";
     await history(
@@ -746,7 +764,23 @@ test(
         await f.settled(0);
       },
     );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.restore-valid",
+        histories: 1,
+        piLaunches: 1,
+        providerRequests: 1,
+        fixtureGitLaunches: 0,
+        nestedChildAccounting: "pending",
+      }),
+    );
+  },
+);
 
+test(
+  "valid saved goals restore and resume without losing identity (pause-reason-clearing)",
+  { timeout: 180_000 },
+  async (t) => {
     await history(
       t,
       "goals.restore-valid",
@@ -779,7 +813,23 @@ test(
         assert.equal(f.goals().at(-1)?.state.stopReason, undefined);
       },
     );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.restore-valid",
+        histories: 1,
+        piLaunches: 1,
+        providerRequests: 4,
+        fixtureGitLaunches: 0,
+        nestedChildAccounting: "pending",
+      }),
+    );
+  },
+);
 
+test(
+  "valid saved goals restore and resume without losing identity (truncated-provider-error)",
+  { timeout: 180_000 },
+  async (t) => {
     await history(
       t,
       "goals.restore-valid",
@@ -824,7 +874,24 @@ test(
         assert.equal(f.continuations().length, 1);
       },
     );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.restore-valid",
+        histories: 1,
+        piLaunches: 2,
+        providerRequests: 1,
+        fixtureGitLaunches: 0,
+        nestedChildAccounting: "pending",
+      }),
+    );
+  },
+);
 
+test(
+  "valid saved goals restore and resume without losing identity (exhausted)",
+  { timeout: 180_000 },
+  async (t) => {
+    const now = Date.now();
     await history(
       t,
       "goals.restore-valid",
@@ -846,7 +913,24 @@ test(
         assert.equal((await f.state()).pendingMessageCount, 0);
       },
     );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.restore-valid",
+        histories: 1,
+        piLaunches: 1,
+        providerRequests: 0,
+        fixtureGitLaunches: 0,
+        nestedChildAccounting: "pending",
+      }),
+    );
+  },
+);
 
+test(
+  "valid saved goals restore and resume without losing identity (legacy-checkpoint)",
+  { timeout: 180_000 },
+  async (t) => {
+    const now = Date.now();
     await history(
       t,
       "goals.restore-valid",
@@ -876,7 +960,23 @@ test(
         assert.equal((await f.state()).pendingMessageCount, 0);
       },
     );
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.restore-valid",
+        histories: 1,
+        piLaunches: 1,
+        providerRequests: 0,
+        fixtureGitLaunches: 0,
+        nestedChildAccounting: "pending",
+      }),
+    );
+  },
+);
 
+test(
+  "valid saved goals restore and resume without losing identity (completed-reopen)",
+  { timeout: 180_000 },
+  async (t) => {
     const objective =
       "Verify the installed CLI persists a model-issued goal decision";
     const evidence =
@@ -941,9 +1041,9 @@ test(
     t.diagnostic(
       JSON.stringify({
         scenarioId: "goals.restore-valid",
-        histories: 7,
-        piLaunches: 9,
-        providerRequests: 9,
+        histories: 1,
+        piLaunches: 2,
+        providerRequests: 2,
         fixtureGitLaunches: 0,
         nestedChildAccounting: "pending",
       }),
@@ -2922,31 +3022,57 @@ function statusGoal(
   };
 }
 
+function modesHistories(t: TestContext) {
+  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const run = async (
+    label: string,
+    options: GoalScenarioOptions,
+    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
+  ) => {
+    const summary = await runGoalScenarioHistory(
+      t,
+      "goals.modes",
+      label,
+      options,
+      exercise,
+    );
+    totals.piLaunches += summary.piLaunches;
+    totals.providerRequests += summary.providerRequests;
+    totals.naturalExits += summary.naturalExits;
+  };
+  const finish = (expected: { providerRequests: number }): void => {
+    assert.deepEqual(totals, {
+      piLaunches: 1,
+      providerRequests: expected.providerRequests,
+      naturalExits: 1,
+    });
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.modes",
+        histories: 1,
+        ...totals,
+        fixtureGitLaunches: 0,
+        activeButNotStartedGuard: "not covered by this catalog scenario",
+        commandRejectionChannel:
+          "unobservable in print and json stdout/stderr; catalog oracle needs re-tailoring (blocker)",
+      }),
+    );
+  };
+  return { run, finish };
+}
+
+function savedActiveGoal() {
+  const objective =
+    "Keep this saved active goal inactive outside an eligible session";
+  return { objective, active: activeGoal(objective, Date.now()) };
+}
+
 test(
-  "saved goals stay inactive outside TUI and RPC or without a saved session",
+  "saved goals stay inactive outside TUI and RPC or without a saved session (tui-saved-active)",
   { timeout: 300_000 },
   async (t) => {
-    const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-    const run = async (
-      label: string,
-      options: GoalScenarioOptions,
-      exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-    ) => {
-      const summary = await runGoalScenarioHistory(
-        t,
-        "goals.modes",
-        label,
-        options,
-        exercise,
-      );
-      totals.piLaunches += summary.piLaunches;
-      totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
-    };
-    const objective =
-      "Keep this saved active goal inactive outside an eligible session";
-    const active = activeGoal(objective, Date.now());
-
+    const { run, finish } = modesHistories(t);
+    const { objective, active } = savedActiveGoal();
     await run(
       "tui-saved-active",
       { session: { goal: { state: active, event: "set" } } },
@@ -2983,7 +3109,16 @@ test(
         void terminal;
       },
     );
+    finish({ providerRequests: 1 });
+  },
+);
 
+test(
+  "saved goals stay inactive outside TUI and RPC or without a saved session (rpc-saved-active)",
+  { timeout: 300_000 },
+  async (t) => {
+    const { run, finish } = modesHistories(t);
+    const { objective, active } = savedActiveGoal();
     await run(
       "rpc-saved-active",
       { session: { goal: { state: active, event: "set" } } },
@@ -3029,8 +3164,16 @@ test(
         assert.equal(fixture.provider.requests.length, 1);
       },
     );
+    finish({ providerRequests: 1 });
+  },
+);
 
-    for (const mode of ["tui", "rpc"] as const) {
+for (const mode of ["tui", "rpc"] as const) {
+  test(
+    `saved goals stay inactive outside TUI and RPC or without a saved session (${mode}-no-session)`,
+    { timeout: 300_000 },
+    async (t) => {
+      const { run, finish } = modesHistories(t);
       await run(`${mode}-no-session`, {}, async (fixture) => {
         const attempt = fixture.provider.enqueue(
           {
@@ -3115,9 +3258,17 @@ test(
         );
         assert.deepEqual(readdirSync(fixture.sessions), []);
       });
-    }
+      finish({ providerRequests: 2 });
+    },
+  );
+}
 
-    for (const status of ["paused", "complete", "absent"] as const) {
+for (const status of ["paused", "complete", "absent"] as const) {
+  test(
+    `saved goals stay inactive outside TUI and RPC or without a saved session (rpc-saved-${status}-blocked-completion)`,
+    { timeout: 300_000 },
+    async (t) => {
+      const { run, finish } = modesHistories(t);
       const options: GoalScenarioOptions =
         status === "absent"
           ? { session: {} }
@@ -3192,26 +3343,10 @@ test(
           assert.equal(rpc.currentSequence >= settledAfter, true);
         },
       );
-    }
-
-    assert.deepEqual(totals, {
-      piLaunches: 7,
-      providerRequests: 12,
-      naturalExits: 7,
-    });
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.modes",
-        histories: 7,
-        ...totals,
-        fixtureGitLaunches: 0,
-        activeButNotStartedGuard: "not covered by this catalog scenario",
-        commandRejectionChannel:
-          "unobservable in print and json stdout/stderr; catalog oracle needs re-tailoring (blocker)",
-      }),
-    );
-  },
-);
+      finish({ providerRequests: 2 });
+    },
+  );
+}
 
 test(
   "goal tool availability follows RPC start pause resume and completion",
@@ -3351,27 +3486,49 @@ test(
   },
 );
 
+function legacyModesHistories(t: TestContext) {
+  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const run = async (
+    label: string,
+    options: GoalScenarioOptions,
+    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
+  ) => {
+    const summary = await runGoalScenarioHistory(
+      t,
+      "goals.legacy-modes",
+      label,
+      options,
+      exercise,
+    );
+    totals.piLaunches += summary.piLaunches;
+    totals.providerRequests += summary.providerRequests;
+    totals.naturalExits += summary.naturalExits;
+  };
+  const finish = (expected: { providerRequests: number }): void => {
+    assert.deepEqual(totals, {
+      piLaunches: 1,
+      providerRequests: expected.providerRequests,
+      naturalExits: 1,
+    });
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.legacy-modes",
+        histories: 1,
+        ...totals,
+        fixtureGitLaunches: 0,
+        commandRejectionChannel:
+          "unobservable in print and json stdout/stderr; private callback disposition remains pending",
+      }),
+    );
+  };
+  return { run, finish };
+}
+
 test(
-  "legacy saved goals stay inactive in print and JSON modes",
+  "legacy saved goals stay inactive in print and JSON modes (json-legacy-active-ordinary)",
   { timeout: 120_000 },
   async (t) => {
-    const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-    const run = async (
-      label: string,
-      options: GoalScenarioOptions,
-      exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-    ) => {
-      const summary = await runGoalScenarioHistory(
-        t,
-        "goals.legacy-modes",
-        label,
-        options,
-        exercise,
-      );
-      totals.piLaunches += summary.piLaunches;
-      totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
-    };
+    const { run, finish } = legacyModesHistories(t);
     const now = Date.now();
     const legacyActive = {
       version: 1,
@@ -3412,6 +3569,28 @@ test(
         assert.deepEqual(sessionGoalEntries(fixture.sessionFile), before);
       },
     );
+    finish({ providerRequests: 1 });
+  },
+);
+
+test(
+  "legacy saved goals stay inactive in print and JSON modes (print-legacy-active-status)",
+  { timeout: 120_000 },
+  async (t) => {
+    const { run, finish } = legacyModesHistories(t);
+    const now = Date.now();
+    const legacyActive = {
+      version: 1,
+      revision: 1,
+      objective: "Do not auto-run here",
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+      activeMilliseconds: 0,
+      activeStartedAt: now,
+      turns: 1,
+      baselineTokens: 0,
+    };
     await run(
       "print-legacy-active-status",
       { session: { goal: { state: legacyActive, event: "turn" } } },
@@ -3430,21 +3609,7 @@ test(
       },
     );
 
-    assert.deepEqual(totals, {
-      piLaunches: 2,
-      providerRequests: 1,
-      naturalExits: 2,
-    });
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.legacy-modes",
-        histories: 2,
-        ...totals,
-        fixtureGitLaunches: 0,
-        commandRejectionChannel:
-          "unobservable in print and json stdout/stderr; private callback disposition remains pending",
-      }),
-    );
+    finish({ providerRequests: 0 });
   },
 );
 
@@ -4076,29 +4241,49 @@ test(
   },
 );
 
+function persistenceFailureHistories(t: TestContext) {
+  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const run = async (
+    label: string,
+    options: GoalScenarioOptions,
+    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
+  ) => {
+    const summary = await runGoalScenarioHistory(
+      t,
+      "goals.persistence-failures",
+      label,
+      options,
+      exercise,
+    );
+    totals.piLaunches += summary.piLaunches;
+    totals.providerRequests += summary.providerRequests;
+    totals.naturalExits += summary.naturalExits;
+  };
+  const finish = (expected: { providerRequests: number }): void => {
+    assert.deepEqual(totals, {
+      piLaunches: 1,
+      providerRequests: expected.providerRequests,
+      naturalExits: 1,
+    });
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.persistence-failures",
+        histories: 1,
+        ...totals,
+        adapter:
+          "one owned append denied, unrelated appends forwarded, original restored at session_shutdown",
+      }),
+    );
+  };
+  return { run, finish };
+}
+
 test(
-  "replacement, start, and edit write failures leave truthful state",
+  "replacement, start, and edit write failures leave truthful state (active-replacement)",
   { timeout: 240_000 },
   async (t) => {
-    const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-    const run = async (
-      label: string,
-      options: GoalScenarioOptions,
-      exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-    ) => {
-      const summary = await runGoalScenarioHistory(
-        t,
-        "goals.persistence-failures",
-        label,
-        options,
-        exercise,
-      );
-      totals.piLaunches += summary.piLaunches;
-      totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
-    };
+    const { run, finish } = persistenceFailureHistories(t);
     const signal = t.signal;
-
     await run(
       "active-replacement",
       { session: {}, faultMessage: "replacement write failed" },
@@ -4247,8 +4432,17 @@ test(
         );
       },
     );
+    finish({ providerRequests: 2 });
+  },
+);
 
-    for (const status of ["paused", "blocked"] as const) {
+for (const status of ["paused", "blocked"] as const) {
+  test(
+    `replacement, start, and edit write failures leave truthful state (${status}-replacement)`,
+    { timeout: 240_000 },
+    async (t) => {
+      const { run, finish } = persistenceFailureHistories(t);
+      const signal = t.signal;
       const objective = `Original ${status} objective`;
       const now = Date.now();
       const state = {
@@ -4360,8 +4554,17 @@ test(
           );
         },
       );
-    }
+      finish({ providerRequests: 0 });
+    },
+  );
+}
 
+test(
+  "replacement, start, and edit write failures leave truthful state (first-start)",
+  { timeout: 240_000 },
+  async (t) => {
+    const { run, finish } = persistenceFailureHistories(t);
+    const signal = t.signal;
     await run(
       "first-start",
       { session: {}, faultMessage: "first write failed" },
@@ -4429,7 +4632,16 @@ test(
         );
       },
     );
+    finish({ providerRequests: 0 });
+  },
+);
 
+test(
+  "replacement, start, and edit write failures leave truthful state (edit)",
+  { timeout: 240_000 },
+  async (t) => {
+    const { run, finish } = persistenceFailureHistories(t);
+    const signal = t.signal;
     await run(
       "edit",
       { session: {}, faultMessage: "edit write failed" },
@@ -4554,46 +4766,52 @@ test(
       },
     );
 
-    assert.deepEqual(totals, {
-      piLaunches: 5,
-      providerRequests: 4,
-      naturalExits: 5,
-    });
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.persistence-failures",
-        histories: 5,
-        ...totals,
-        adapter:
-          "one owned append denied, unrelated appends forwarded, original restored at session_shutdown",
-      }),
-    );
+    finish({ providerRequests: 2 });
   },
 );
 
+function editHistories(t: TestContext) {
+  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const run = async (
+    label: string,
+    options: GoalScenarioOptions,
+    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
+  ) => {
+    const summary = await runGoalScenarioHistory(
+      t,
+      "goals.edit",
+      label,
+      options,
+      exercise,
+    );
+    totals.piLaunches += summary.piLaunches;
+    totals.providerRequests += summary.providerRequests;
+    totals.naturalExits += summary.naturalExits;
+  };
+  const finish = (expected: { providerRequests: number }): void => {
+    assert.deepEqual(totals, {
+      piLaunches: 1,
+      providerRequests: expected.providerRequests,
+      naturalExits: 1,
+    });
+    t.diagnostic(
+      JSON.stringify({
+        scenarioId: "goals.edit",
+        histories: 1,
+        ...totals,
+        fixtureGitLaunches: 0,
+      }),
+    );
+  };
+  return { run, finish };
+}
+
 test(
-  "editing preserves identity, status, and the current proof contract",
+  "editing preserves identity, status, and the current proof contract (active-edit-after-continue)",
   { timeout: 300_000 },
   async (t) => {
-    const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-    const run = async (
-      label: string,
-      options: GoalScenarioOptions,
-      exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-    ) => {
-      const summary = await runGoalScenarioHistory(
-        t,
-        "goals.edit",
-        label,
-        options,
-        exercise,
-      );
-      totals.piLaunches += summary.piLaunches;
-      totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
-    };
+    const { run, finish } = editHistories(t);
     const signal = t.signal;
-
     await run(
       "active-edit-after-continue",
       { session: {} },
@@ -4765,7 +4983,16 @@ test(
         assert.equal(fixture.provider.requests.length, 5);
       },
     );
+    finish({ providerRequests: 5 });
+  },
+);
 
+test(
+  "editing preserves identity, status, and the current proof contract (paused-edit-clears-blocker-audit)",
+  { timeout: 300_000 },
+  async (t) => {
+    const { run, finish } = editHistories(t);
+    const signal = t.signal;
     await run(
       "paused-edit-clears-blocker-audit",
       { session: {} },
@@ -4878,7 +5105,16 @@ test(
         );
       },
     );
+    finish({ providerRequests: 3 });
+  },
+);
 
+test(
+  "editing preserves identity, status, and the current proof contract (edit-fallback-and-bare-edit)",
+  { timeout: 300_000 },
+  async (t) => {
+    const { run, finish } = editHistories(t);
+    const signal = t.signal;
     await run(
       "edit-fallback-and-bare-edit",
       { session: {} },
@@ -4945,7 +5181,16 @@ test(
         assert.equal(fixture.provider.requests.length, 1);
       },
     );
+    finish({ providerRequests: 1 });
+  },
+);
 
+test(
+  "editing preserves identity, status, and the current proof contract (file-rebaseline-and-file-to-prose)",
+  { timeout: 300_000 },
+  async (t) => {
+    const { run, finish } = editHistories(t);
+    const signal = t.signal;
     await run(
       "file-rebaseline-and-file-to-prose",
       { session: {} },
@@ -5260,19 +5505,6 @@ test(
       },
     );
 
-    assert.deepEqual(totals, {
-      piLaunches: 4,
-      providerRequests: 22,
-      naturalExits: 4,
-    });
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.edit",
-        histories: 4,
-        inputVectors: 6,
-        ...totals,
-        fixtureGitLaunches: 0,
-      }),
-    );
+    finish({ providerRequests: 13 });
   },
 );
