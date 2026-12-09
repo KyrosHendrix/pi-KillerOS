@@ -247,7 +247,7 @@ test(
 );
 
 test(
-  "Exported executeHook reports a surviving child on timeout and releases its timers",
+  "Exported executeHook reports a surviving child on timeout and cancellation and releases its timers",
   {
     timeout: 30_000,
   },
@@ -256,13 +256,14 @@ test(
     const stuck = await startProcess(t);
     childLaunches += 1;
     const signals: Array<NodeJS.Signals | number | undefined> = [];
+    const refuseTermination = refusingTermination(stuck, signals);
     const timeoutsBeforeStuck = timeoutCount();
     const stuckResult = await executeHook({
       command: "owned adapter",
       cwd: process.cwd(),
       environment: {},
       timeoutMs: 1_000,
-      spawnProcess: refusingTermination(stuck, signals),
+      spawnProcess: refuseTermination,
     });
     assert.equal(stuckResult.code, 124);
     assert.equal(stuckResult.timedOut, true);
@@ -278,39 +279,13 @@ test(
       timeoutsBeforeStuck,
       "bounded uncertain cleanup releases its timers",
     );
-    stuck.child.stdin.end();
-    await stuck.closed;
-    assert.equal(childLaunches, 1);
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "HK-03",
-        piLaunches: 0,
-        primaryChildLaunches: childLaunches,
-        boundary:
-          "public root executeHook with real processes; PID withholding is an explicit adapter fault model",
-        remaining: "synchronous-completion adapter ordering belongs to HK-05",
-      }),
-    );
-  },
-);
-
-test(
-  "Exported executeHook reports a surviving child on cancellation and releases its timers",
-  {
-    timeout: 30_000,
-  },
-  async (t) => {
-    let childLaunches = 0;
-    const stuck = await startProcess(t);
-    childLaunches += 1;
-    const signals: Array<NodeJS.Signals | number | undefined> = [];
-    const timeoutsBeforeStuck = timeoutCount();
+    signals.length = 0;
     const ignoredAbort = new AbortController();
     const cancelledPromise = executeHook({
-      command: "owned adapter",
+      command: "same surviving owned adapter",
       cwd: process.cwd(),
       environment: {},
-      spawnProcess: refusingTermination(stuck, signals),
+      spawnProcess: refuseTermination,
       signal: ignoredAbort.signal,
     });
     ignoredAbort.abort();
@@ -327,7 +302,7 @@ test(
     assert.equal(
       timeoutCount(),
       timeoutsBeforeStuck,
-      "bounded uncertain cancellation releases its timers",
+      "the second cleanup attempt releases all timers",
     );
     stuck.child.stdin.end();
     await stuck.closed;

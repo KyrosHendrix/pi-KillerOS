@@ -461,6 +461,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
         {
           cwd: fixture,
           encoding: "utf8",
+          env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
           timeout: 30_000,
         },
       );
@@ -468,11 +469,21 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       return { status: result.status, output: result.stdout + result.stderr };
     };
     const lint = (file: string) => lintBatch(["clean.ts", file]);
-    const diagnosticsByFile = (output: string): Map<string, string> => {
+    const diagnosticsByFile = (
+      output: string,
+      knownFiles: readonly string[],
+    ): Map<string, string> => {
       const grouped = new Map<string, string>();
-      for (const block of output.split(/\n\n(?=  x )/u)) {
-        const location = /,-\[([^\]]+?):\d+:\d+\]/u.exec(block)?.[1];
-        if (location === undefined) continue;
+      const known = new Set(knownFiles);
+      const clean = output.replace(/\u001B\[[0-9;]*m/gu, "");
+      for (const block of clean.split(/\n\n(?=  [x×] )/u)) {
+        if (block.trim() === "") continue;
+        const location = /(?:,-|╭─)\[([^:\]]+):\d+:\d+\]/u.exec(block)?.[1];
+        if (location === undefined || !known.has(location)) {
+          assert.fail(
+            `Unknown oxlint diagnostic location: ${location ?? "missing"}\n${clean}`,
+          );
+        }
         grouped.set(location, `${grouped.get(location) ?? ""}\n${block}`);
       }
       return grouped;
@@ -486,7 +497,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       assert.ifError(result.error);
       return { status: result.status, output: result.stdout + result.stderr };
     };
-    const batch = lintBatch([
+    const batchFiles = [
       "clean.ts",
       ".pi/verification/probe.ts",
       "docs/probe.ts",
@@ -494,9 +505,10 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       "killeros/probe.ts",
       "scripts/probe.ts",
       "test/probe.ts",
-    ]);
+    ];
+    const batch = lintBatch(batchFiles);
     assert.equal(batch.status, 1, batch.output);
-    const batchByFile = diagnosticsByFile(batch.output);
+    const batchByFile = diagnosticsByFile(batch.output, batchFiles);
     for (const file of [
       "clean.ts",
       ".pi/verification/probe.ts",
@@ -563,13 +575,13 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       'import test from "node:test";\ntest("registered", () => {});\n';
     writeFileSync(path.join(fixture, "test/probe.ts"), testRegistration);
     writeFileSync(path.join(fixture, "scripts/probe.ts"), testRegistration);
-    const registrationBatch = lintBatch([
-      "clean.ts",
-      "test/probe.ts",
-      "scripts/probe.ts",
-    ]);
+    const registrationFiles = ["clean.ts", "test/probe.ts", "scripts/probe.ts"];
+    const registrationBatch = lintBatch(registrationFiles);
     assert.equal(registrationBatch.status, 1, registrationBatch.output);
-    const registrationByFile = diagnosticsByFile(registrationBatch.output);
+    const registrationByFile = diagnosticsByFile(
+      registrationBatch.output,
+      registrationFiles,
+    );
     assert.equal(
       registrationByFile.get("test/probe.ts") ?? "",
       "",
@@ -805,6 +817,29 @@ test("CI, CodeQL, and releases pin remote actions and Node.js", () => {
   for (const [, , digest] of archiveDigests)
     assert.match(digest ?? "", /^[a-f0-9]{64}$/u);
   assert.equal((setupRuntime.match(/sha256sum -c/gu) ?? []).length, 3);
+  assert.match(setupRuntime, /set -euo pipefail/u);
+  for (const pid of [
+    "node_download_pid",
+    "pnpm_download_pid",
+    "publishing_npm_download_pid",
+    "node_extract_pid",
+    "pnpm_extract_pid",
+    "publishing_npm_extract_pid",
+  ]) {
+    assert.ok(setupRuntime.includes(`wait "$${pid}"`), pid);
+  }
+  assert.match(
+    setupRuntime,
+    /printf '%s  %s\\n' "\$node_sha256" "\$node_archive" \| sha256sum -c -/u,
+  );
+  assert.match(
+    setupRuntime,
+    /printf '%s  %s\\n' "\$pnpm_sha256" "\$pnpm_archive" \| sha256sum -c -/u,
+  );
+  assert.match(
+    setupRuntime,
+    /printf '%s  %s\\n' "\$PUBLISHING_NPM_SHA256" "\$publishing_npm_archive" \| sha256sum -c -/u,
+  );
   const publishingNpmVersion =
     /^        PUBLISHING_NPM_VERSION='([^']+)'$/mu.exec(setupRuntime)?.[1];
   const releasePublishingNpm = /npm install --global npm@(\d+\.\d+\.\d+)/u.exec(
@@ -994,6 +1029,20 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
   ]) {
     assert.ok(staticChecks.includes(command), command);
   }
+  for (const pid of [
+    "typecheck_pid",
+    "lint_pid",
+    "format_pid",
+    "audit_pid",
+    "release_pid",
+  ]) {
+    assert.ok(staticChecks.includes(`${pid}=$!`), pid);
+    assert.ok(staticChecks.includes(`wait "$${pid}" || status=1`), pid);
+  }
+  assert.match(
+    staticChecks,
+    /wait "\$release_pid" \|\| status=1\s+exit "\$status"/u,
+  );
   const latest = ciJob("pi-latest-check").replaceAll("\r\n", "\n");
   assert.match(latest, /^    name: Pi compatibility \(latest\)$/mu);
   assert.match(latest, /^    if: needs\.plan\.outputs\.skip != 'true'$/mu);
@@ -1214,6 +1263,27 @@ test("Windows CI jobs use a fail-closed shallow fetch without persisting credent
     );
     assert.match(source, /refs\/pull\/\$PR_NUMBER\/merge/u, job);
     assert.match(source, /fetch_ref="\$GITHUB_SHA"/u, job);
+    assert.match(source, /set -euo pipefail/u, job);
+    assert.match(
+      source,
+      /if \[\[ "\$GITHUB_EVENT_NAME" == pull_request \]\]; then\s+fetch_ref="refs\/pull\/\$PR_NUMBER\/merge"\s+else\s+fetch_ref="\$GITHUB_SHA"\s+fi/u,
+      job,
+    );
+    const checkoutStart = source.indexOf("- name: Check out source");
+    assert.notEqual(checkoutStart, -1, job);
+    const nextStep = source.indexOf("\n      - name:", checkoutStart);
+    const checkoutBlock = source.slice(
+      checkoutStart,
+      nextStep === -1 ? undefined : nextStep,
+    );
+    const restOfJob = nextStep === -1 ? "" : source.slice(nextStep);
+    assert.match(
+      checkoutBlock,
+      /env:\s+GH_TOKEN: \$\{\{ github\.token \}\}/u,
+      job,
+    );
+    assert.doesNotMatch(source.slice(0, checkoutStart), /GH_TOKEN/u, job);
+    assert.doesNotMatch(restOfJob, /GH_TOKEN/u, job);
     assert.match(
       source,
       /git -c "include\.path=\$\(cygpath -w "\$cred_cfg"\)" fetch -q --no-tags --depth=1 origin "\$fetch_ref"/u,

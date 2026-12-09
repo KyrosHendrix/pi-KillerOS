@@ -908,178 +908,6 @@ async function runFooterPrompt(
   });
 }
 
-async function runFooterMetadataScenario(
-  t: TestContext,
-  familyName: string,
-  body: (harness: {
-    provider: FooterFixtureProvider;
-    terminal: PiTerminalProcess;
-    screens: Record<string, string>;
-    unsafeProvider: string;
-    unsafeModelId: string;
-  }) => Promise<void>,
-  options: { settleContext?: boolean } = {},
-): Promise<void> {
-  const family = createFooterFamily(familyName, {
-    outsideRepository: true,
-  });
-  const readTarget = path.join(family.project, "footer-read.txt");
-  writeFileSync(readTarget, "real Pi read-tool content\n", "utf8");
-  const provider = new FooterFixtureProvider(readTarget);
-  const extensionPath = path.join(family.directory, "footer-metadata.ts");
-  const unsafeProvider = "future_\x1b]2;owned\x07\x1b[31mprivate\x1b[0m";
-  const unsafeModelId = "Next\x1b]2;owned\x07\x1b[31m Model\x1b[0m";
-  writeFooterMetadataExtension(extensionPath, 1, unsafeProvider, unsafeModelId);
-  let activeTerminal: PiTerminalProcess | undefined;
-  let terminalClose:
-    | Awaited<ReturnType<PiTerminalProcess["close"]>>
-    | undefined;
-  let failure: unknown;
-  const cleanupFailures: unknown[] = [];
-  const screens: Record<string, string> = {};
-  let piLaunches = 0;
-  let providerClosed = false;
-  try {
-    symlinkSync(
-      path.join(repositoryRoot, "node_modules"),
-      path.join(family.directory, "node_modules"),
-      "junction",
-    );
-    const port = await provider.listen();
-    writeFooterLocalModels(family.agent, port);
-    writeFooterSettings(family.agent, { keepRecentTokens: 0 });
-    writeFileSync(
-      path.join(family.agent, "auth.json"),
-      JSON.stringify({
-        openai: {
-          type: "oauth",
-          access: "footer-openai-fixture-access",
-          refresh: "footer-openai-fixture-refresh",
-          expires: Date.now() + 3_600_000,
-          clientId: "footer-fixture",
-          scopes: ["openid"],
-        },
-        "openai-codex": {
-          type: "oauth",
-          access: "footer-codex-fixture-access",
-          refresh: "footer-codex-fixture-refresh",
-          expires: Date.now() + 3_600_000,
-          clientId: "footer-fixture",
-          scopes: ["chatgpt.tokens.use.direct"],
-        },
-      }),
-      "utf8",
-    );
-    const terminal = new PiTerminalProcess({
-      file: nodeExecutable(),
-      args: footerCliArgs(family, "footer-local/local", extensionPath, {
-        tools: "read,killeros_goal_update",
-      }),
-      cwd: family.project,
-      env: family.env,
-      cols: 120,
-      rows: 34,
-    });
-    activeTerminal = terminal;
-    piLaunches += 1;
-    screens.startup = await terminal.waitForScreen(
-      (screen) => screen.includes("footer local") && footerLine(screen) !== "",
-      { signal: t.signal },
-    );
-    if (options.settleContext) {
-      provider.releaseFirstResponse();
-      await runFooterPrompt(
-        terminal,
-        "settle footer context",
-        t.signal,
-        (screen) => screen.includes("Footer request settled"),
-      );
-      const beforeCompact = terminal.sequence;
-      await submitFooterText(terminal, "/compact", t.signal);
-      await terminal.waitForScreen(
-        (screen) => screen.includes("Compacted from"),
-        { signal: t.signal, after: beforeCompact, timeoutMs: 60_000 },
-      );
-    }
-    await body({ provider, terminal, screens, unsafeProvider, unsafeModelId });
-  } catch (error) {
-    failure = error;
-  } finally {
-    if (activeTerminal) {
-      try {
-        const result = await activeTerminal.close();
-        terminalClose = result;
-        if (result.code !== 0 || result.forced || result.failure)
-          cleanupFailures.push(
-            new Error(
-              `Footer metadata terminal cleanup: ${JSON.stringify(result)}`,
-            ),
-          );
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
-    }
-    try {
-      await provider.close();
-      providerClosed = true;
-    } catch (error) {
-      cleanupFailures.push(error);
-    }
-  }
-  if (
-    failure !== undefined ||
-    cleanupFailures.length > 0 ||
-    provider.errors.length > 0
-  ) {
-    throwScenarioFailure({
-      directory: family.directory,
-      message: "Footer metadata E2E failed",
-      errors: [
-        ...(failure === undefined ? [] : [failure]),
-        ...cleanupFailures,
-        ...provider.errors,
-      ],
-      diagnostics: JSON.stringify({
-        directory: family.directory,
-        platform: process.platform,
-        node: process.version,
-        pi: piVersion,
-        providerRequests: provider.requests.length,
-        piLaunches,
-        fixtureGitCalls: family.fixtureGitCalls,
-        providerErrors: provider.errors.map(String),
-        terminalClose,
-        terminal: activeTerminal?.diagnostics(),
-        screens,
-      }),
-    });
-  }
-  await removeDirectoryEventually(family.directory);
-  assert.equal(
-    existsSync(family.directory),
-    false,
-    "The footer metadata scratch directory is removed after terminal and provider cleanup",
-  );
-  assert.equal(piLaunches, 1);
-  assert.equal(providerClosed, true);
-  assert.equal(family.fixtureGitCalls, 0);
-  assert.ok(activeTerminal);
-  const terminalCleanup = footerTerminalCleanup(activeTerminal);
-  assert.equal(terminalCleanup.exitCode, 0);
-  assert.equal(terminalCleanup.nativeResources, 0);
-  t.diagnostic(
-    JSON.stringify({
-      piLaunches,
-      providerRequests: provider.requests.length,
-      fixtureGitCalls: family.fixtureGitCalls,
-      terminalClose,
-      terminalCleanup,
-      providerClosed,
-      scratchDirectoryRemoved: true,
-    }),
-  );
-}
-
 test(
   "Footer preserves model, context, cost, goal, and priority information across widths",
   { timeout: 240_000 },
@@ -1344,6 +1172,340 @@ test(
         "Pi sends distinct public requests for history and turn-prefix summaries",
       );
 
+      const beforeFastResize = terminal.sequence;
+      terminal.resize(120, 34);
+      await terminal.waitForScreen(
+        (screen) => screen.split("\n").includes("─".repeat(120)),
+        { signal: t.signal, after: beforeFastResize },
+      );
+      const initiallyDisabled = await selectFooterModel(
+        terminal,
+        "openai/gpt-6.1-sol",
+        t.signal,
+        (screen) => footerLine(screen).includes("gpt-6.1-sol"),
+      );
+      assert.doesNotMatch(footerLine(initiallyDisabled), /\bfast\b/u);
+      const initialNarrow = terminal.sequence;
+      terminal.resize(26, 34);
+      const initiallyDisabledNarrow = await terminal.waitForScreen(
+        (screen) =>
+          screen.split("\n").includes("─".repeat(26)) &&
+          footerLine(screen) !== "",
+        { signal: t.signal, after: initialNarrow },
+      );
+      assert.doesNotMatch(footerLine(initiallyDisabledNarrow), /\bfast\b/u);
+      terminal.resize(120, 34);
+      await terminal.waitForScreen(
+        (screen) => screen.split("\n").includes("─".repeat(120)),
+        { signal: t.signal },
+      );
+      const fastOn = terminal.sequence;
+      await submitFooterText(terminal, "/codex-fast", t.signal);
+      screens.fastOn = await terminal.waitForScreen(
+        (screen) => screen.includes("Fast enabled"),
+        { signal: t.signal, after: fastOn },
+      );
+      const fastModels = [
+        {
+          provider: "openai",
+          id: "gpt-6.1-sol",
+          label: "gpt-6.1-sol",
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+          eligible: true,
+        },
+        {
+          provider: "openai",
+          id: "gpt-5.6-sol",
+          label: "gpt-5.6-sol",
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1/",
+          eligible: true,
+        },
+        {
+          provider: "openai-codex",
+          id: "codex-footer",
+          label: "codex-footer",
+          api: "openai-codex-responses",
+          baseUrl: "https://chatgpt.com/backend-api",
+          eligible: true,
+        },
+        {
+          provider: "azure",
+          id: "azure-footer",
+          label: "azure-footer",
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+          eligible: false,
+        },
+        {
+          provider: "anthropic",
+          id: "anthropic-footer",
+          label: "anthropic-footer",
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+          eligible: false,
+        },
+        {
+          provider: "openai",
+          id: "completions-api",
+          label: "completions-api",
+          api: "openai-completions",
+          baseUrl: "https://api.openai.com/v1",
+          eligible: false,
+        },
+        {
+          provider: "openai",
+          id: "virtual-api",
+          label: "virtual-api",
+          api: "virtual",
+          baseUrl: "https://api.openai.com/v1",
+          eligible: false,
+        },
+        {
+          provider: "openai",
+          id: "invalid-host",
+          label: "invalid-host",
+          api: "openai-responses",
+          baseUrl: "https://example.invalid/v1",
+          eligible: false,
+        },
+        {
+          provider: "openai",
+          id: "no-endpoint",
+          label: "no-endpoint",
+          api: "openai-responses",
+          baseUrl: null,
+          eligible: false,
+        },
+      ] as const;
+      for (const item of fastModels) {
+        terminal.resize(120, 34);
+        await terminal.waitForScreen(
+          (screen) => screen.split("\n").includes("─".repeat(120)),
+          { signal: t.signal },
+        );
+        await selectFooterModel(
+          terminal,
+          `${item.provider}/${item.id}`,
+          t.signal,
+          (screen) =>
+            footerLine(screen) !== "" &&
+            footerLine(screen).includes(item.label),
+        );
+        const marker = [
+          "footer-model",
+          JSON.stringify(item.provider),
+          JSON.stringify(item.id),
+          JSON.stringify(item.api),
+          JSON.stringify(item.baseUrl),
+        ].join(" ");
+        const selected = await runFooterPrompt(
+          terminal,
+          "/footer-model",
+          t.signal,
+          (screen) =>
+            footerLine(screen).includes(item.label) && screen.includes(marker),
+        );
+        screens[`fast-wide-${item.id}`] = selected;
+        assert.equal(
+          /\bfast\b/u.test(footerLine(selected)),
+          item.eligible,
+          `${item.provider}/${item.id} ${item.api}/${item.baseUrl} fast label at width 120`,
+        );
+        if (item.eligible)
+          assert.ok(
+            footerLine(selected).includes(`${item.label} fast openai`),
+            `${item.provider}/${item.id} renders the full eligible label`,
+          );
+        if (item.eligible)
+          assert.ok(
+            footerRawOutput(terminal).includes(
+              `${item.label} fast \x1b[2mopenai`,
+            ),
+            "The fast label shares the native model text style before the dim provider",
+          );
+        const beforeNarrow = terminal.sequence;
+        terminal.resize(26, 34);
+        screens[`fast-narrow-${item.id}`] = await terminal.waitForScreen(
+          (screen) =>
+            screen.split("\n").includes("─".repeat(26)) &&
+            footerLine(screen).includes(item.label) &&
+            /\bfast\b/u.test(footerLine(screen)) === item.eligible,
+          { signal: t.signal, after: beforeNarrow },
+        );
+        assert.equal(
+          /\bfast\b/u.test(footerLine(screens[`fast-narrow-${item.id}`] ?? "")),
+          item.eligible,
+          `${item.provider}/${item.id} ${item.api}/${item.baseUrl} fast label at width 26`,
+        );
+        if (item.eligible)
+          assert.ok(
+            footerLine(screens[`fast-narrow-${item.id}`] ?? "").includes(
+              `${item.label} fast`,
+            ),
+          );
+        assert.doesNotMatch(
+          footerLine(screens[`fast-narrow-${item.id}`] ?? ""),
+          /openai/u,
+        );
+        terminal.resize(120, 34);
+        await terminal.waitForScreen(
+          (screen) => screen.split("\n").includes("─".repeat(120)),
+          { signal: t.signal },
+        );
+        const beforeOff = terminal.sequence;
+        await submitFooterText(terminal, "/codex-fast", t.signal);
+        const offWide = await terminal.waitForScreen(
+          (screen) =>
+            screen.includes("Fast disabled") &&
+            footerLine(screen).includes(item.label) &&
+            !/\bfast\b/u.test(footerLine(screen)),
+          { signal: t.signal, after: beforeOff },
+        );
+        assert.doesNotMatch(
+          footerLine(offWide),
+          /\bfast\b/u,
+          `${item.id} disabled at width 120`,
+        );
+        const beforeOffNarrow = terminal.sequence;
+        terminal.resize(26, 34);
+        const offNarrow = await terminal.waitForScreen(
+          (screen) =>
+            screen.split("\n").includes("─".repeat(26)) &&
+            footerLine(screen) !== "",
+          { signal: t.signal, after: beforeOffNarrow },
+        );
+        assert.doesNotMatch(
+          footerLine(offNarrow),
+          /\bfast\b/u,
+          `${item.id} disabled at width 26`,
+        );
+        terminal.resize(120, 34);
+        await terminal.waitForScreen(
+          (screen) => screen.split("\n").includes("─".repeat(120)),
+          { signal: t.signal },
+        );
+        const beforeOn = terminal.sequence;
+        await submitFooterText(terminal, "/codex-fast", t.signal);
+        await terminal.waitForScreen(
+          (screen) => screen.includes("Fast enabled"),
+          { signal: t.signal, after: beforeOn },
+        );
+        assert.equal(
+          provider.requests.length,
+          4,
+          "Changing model metadata and fast preference starts no provider request",
+        );
+      }
+      const beforeControlsResize = terminal.sequence;
+      terminal.resize(120, 34);
+      await terminal.waitForScreen(
+        (screen) => screen.split("\n").includes("─".repeat(120)),
+        { signal: t.signal, after: beforeControlsResize },
+      );
+      const fastOff = terminal.sequence;
+      await submitFooterText(terminal, "/codex-fast", t.signal);
+      screens.fastOff = await terminal.waitForScreen(
+        (screen) => screen.includes("Fast disabled"),
+        { signal: t.signal, after: fastOff },
+      );
+      const disabled = await selectFooterModel(
+        terminal,
+        "openai/gpt-6.1-sol",
+        t.signal,
+        (screen) => footerLine(screen).includes("gpt-6.1-sol"),
+      );
+      assert.doesNotMatch(footerLine(disabled), /\bfast\b/u);
+
+      const calibratedModels = [
+        {
+          provider: unsafeProvider,
+          id: unsafeModelId,
+          label: "next model future private",
+        },
+        {
+          provider: "future_provider",
+          id: "future-model",
+          label: "future-model future provider",
+        },
+        {
+          provider: "deepseek",
+          id: "deepseek-v4-flash",
+          label: "deepseek-v4-flash deepseek",
+        },
+      ] as const;
+      for (const item of calibratedModels) {
+        const selected =
+          item.provider === unsafeProvider
+            ? await runFooterPrompt(
+                terminal,
+                "/footer-controls",
+                t.signal,
+                (screen) =>
+                  screen.includes("Footer controls selected") &&
+                  footerLine(screen).includes(item.label),
+              )
+            : await selectFooterModel(
+                terminal,
+                `${item.provider}/${item.id}`,
+                t.signal,
+                (screen) => footerLine(screen).includes(item.label),
+              );
+        assert.ok(
+          footerLine(selected).includes(item.label),
+          `${item.provider}/${item.id} renders its sanitized label`,
+        );
+      }
+      assert.equal(
+        provider.requests.length,
+        4,
+        "Display calibration selections start no provider request",
+      );
+
+      const contextModels = [
+        { id: "context-valid", expected: /200K/u },
+        { id: "context-missing", expected: /ctx —%/u },
+        { id: "context-zero", expected: /ctx —%/u },
+        { id: "context-negative", expected: /ctx —%/u },
+        { id: "context-nan", expected: /ctx —%/u },
+        { id: "context-infinite", expected: /ctx —%/u },
+      ] as const;
+      for (const item of contextModels) {
+        screens[`context-${item.id}`] = await selectFooterModel(
+          terminal,
+          `footer-context/${item.id}`,
+          t.signal,
+          (screen) => footerLine(screen).includes(item.id),
+        );
+        assert.match(
+          footerLine(screens[`context-${item.id}`] ?? ""),
+          item.expected,
+          `${item.id} context capacity`,
+        );
+        if (item.id !== "context-valid") {
+          assert.doesNotMatch(
+            footerLine(screens[`context-${item.id}`] ?? ""),
+            /\/compact/u,
+          );
+          assert.doesNotMatch(
+            footerLine(screens[`context-${item.id}`] ?? ""),
+            /\(/u,
+            `${item.id} must not render a full detail parenthetical`,
+          );
+          assert.doesNotMatch(
+            footerLine(screens[`context-${item.id}`] ?? ""),
+            /\b\d+(?:\.\d+)?[KM]\b/u,
+            `${item.id} must not render formatted capacity tokens`,
+          );
+        }
+        assert.equal(
+          provider.requests.length,
+          4,
+          "Context metadata selection starts no provider request",
+        );
+      }
+
       await selectFooterModel(
         terminal,
         "footer-local/local",
@@ -1534,380 +1696,6 @@ test(
         providerClosed,
         scratchDirectoryRemoved: true,
       }),
-    );
-  },
-);
-
-test(
-  "Footer fast label follows native model eligibility across widths",
-  { timeout: 240_000 },
-  async (t: TestContext) => {
-    await runFooterMetadataScenario(
-      t,
-      "fast-labels",
-      async ({ provider, screens, terminal }) => {
-        const beforeFastResize = terminal.sequence;
-        terminal.resize(120, 34);
-        await terminal.waitForScreen(
-          (screen) => screen.split("\n").includes("─".repeat(120)),
-          { signal: t.signal, after: beforeFastResize },
-        );
-        const initiallyDisabled = await selectFooterModel(
-          terminal,
-          "openai/gpt-6.1-sol",
-          t.signal,
-          (screen) => footerLine(screen).includes("gpt-6.1-sol"),
-        );
-        assert.doesNotMatch(footerLine(initiallyDisabled), /\bfast\b/u);
-        const initialNarrow = terminal.sequence;
-        terminal.resize(26, 34);
-        const initiallyDisabledNarrow = await terminal.waitForScreen(
-          (screen) =>
-            screen.split("\n").includes("─".repeat(26)) &&
-            footerLine(screen) !== "",
-          { signal: t.signal, after: initialNarrow },
-        );
-        assert.doesNotMatch(footerLine(initiallyDisabledNarrow), /\bfast\b/u);
-        terminal.resize(120, 34);
-        await terminal.waitForScreen(
-          (screen) => screen.split("\n").includes("─".repeat(120)),
-          { signal: t.signal },
-        );
-        const fastOn = terminal.sequence;
-        await submitFooterText(terminal, "/codex-fast", t.signal);
-        screens.fastOn = await terminal.waitForScreen(
-          (screen) => screen.includes("Fast enabled"),
-          { signal: t.signal, after: fastOn },
-        );
-        const fastModels = [
-          {
-            provider: "openai",
-            id: "gpt-6.1-sol",
-            label: "gpt-6.1-sol",
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            eligible: true,
-          },
-          {
-            provider: "openai",
-            id: "gpt-5.6-sol",
-            label: "gpt-5.6-sol",
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1/",
-            eligible: true,
-          },
-          {
-            provider: "openai-codex",
-            id: "codex-footer",
-            label: "codex-footer",
-            api: "openai-codex-responses",
-            baseUrl: "https://chatgpt.com/backend-api",
-            eligible: true,
-          },
-          {
-            provider: "azure",
-            id: "azure-footer",
-            label: "azure-footer",
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            eligible: false,
-          },
-          {
-            provider: "anthropic",
-            id: "anthropic-footer",
-            label: "anthropic-footer",
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            eligible: false,
-          },
-          {
-            provider: "openai",
-            id: "completions-api",
-            label: "completions-api",
-            api: "openai-completions",
-            baseUrl: "https://api.openai.com/v1",
-            eligible: false,
-          },
-          {
-            provider: "openai",
-            id: "virtual-api",
-            label: "virtual-api",
-            api: "virtual",
-            baseUrl: "https://api.openai.com/v1",
-            eligible: false,
-          },
-          {
-            provider: "openai",
-            id: "invalid-host",
-            label: "invalid-host",
-            api: "openai-responses",
-            baseUrl: "https://example.invalid/v1",
-            eligible: false,
-          },
-          {
-            provider: "openai",
-            id: "no-endpoint",
-            label: "no-endpoint",
-            api: "openai-responses",
-            baseUrl: null,
-            eligible: false,
-          },
-        ] as const;
-        for (const item of fastModels) {
-          terminal.resize(120, 34);
-          await terminal.waitForScreen(
-            (screen) => screen.split("\n").includes("─".repeat(120)),
-            { signal: t.signal },
-          );
-          await selectFooterModel(
-            terminal,
-            `${item.provider}/${item.id}`,
-            t.signal,
-            (screen) =>
-              footerLine(screen) !== "" &&
-              footerLine(screen).includes(item.label),
-          );
-          const marker = [
-            "footer-model",
-            JSON.stringify(item.provider),
-            JSON.stringify(item.id),
-            JSON.stringify(item.api),
-            JSON.stringify(item.baseUrl),
-          ].join(" ");
-          const selected = await runFooterPrompt(
-            terminal,
-            "/footer-model",
-            t.signal,
-            (screen) =>
-              footerLine(screen).includes(item.label) &&
-              screen.includes(marker),
-          );
-          screens[`fast-wide-${item.id}`] = selected;
-          assert.equal(
-            /\bfast\b/u.test(footerLine(selected)),
-            item.eligible,
-            `${item.provider}/${item.id} ${item.api}/${item.baseUrl} fast label at width 120`,
-          );
-          if (item.eligible)
-            assert.ok(
-              footerLine(selected).includes(`${item.label} fast openai`),
-              `${item.provider}/${item.id} renders the full eligible label`,
-            );
-          if (item.eligible)
-            assert.ok(
-              footerRawOutput(terminal).includes(
-                `${item.label} fast \x1b[2mopenai`,
-              ),
-              "The fast label shares the native model text style before the dim provider",
-            );
-          const beforeNarrow = terminal.sequence;
-          terminal.resize(26, 34);
-          screens[`fast-narrow-${item.id}`] = await terminal.waitForScreen(
-            (screen) =>
-              screen.split("\n").includes("─".repeat(26)) &&
-              footerLine(screen).includes(item.label) &&
-              /\bfast\b/u.test(footerLine(screen)) === item.eligible,
-            { signal: t.signal, after: beforeNarrow },
-          );
-          assert.equal(
-            /\bfast\b/u.test(
-              footerLine(screens[`fast-narrow-${item.id}`] ?? ""),
-            ),
-            item.eligible,
-            `${item.provider}/${item.id} ${item.api}/${item.baseUrl} fast label at width 26`,
-          );
-          if (item.eligible)
-            assert.ok(
-              footerLine(screens[`fast-narrow-${item.id}`] ?? "").includes(
-                `${item.label} fast`,
-              ),
-            );
-          assert.doesNotMatch(
-            footerLine(screens[`fast-narrow-${item.id}`] ?? ""),
-            /openai/u,
-          );
-          terminal.resize(120, 34);
-          await terminal.waitForScreen(
-            (screen) => screen.split("\n").includes("─".repeat(120)),
-            { signal: t.signal },
-          );
-          const beforeOff = terminal.sequence;
-          await submitFooterText(terminal, "/codex-fast", t.signal);
-          const offWide = await terminal.waitForScreen(
-            (screen) =>
-              screen.includes("Fast disabled") &&
-              footerLine(screen).includes(item.label) &&
-              !/\bfast\b/u.test(footerLine(screen)),
-            { signal: t.signal, after: beforeOff },
-          );
-          assert.doesNotMatch(
-            footerLine(offWide),
-            /\bfast\b/u,
-            `${item.id} disabled at width 120`,
-          );
-          const beforeOffNarrow = terminal.sequence;
-          terminal.resize(26, 34);
-          const offNarrow = await terminal.waitForScreen(
-            (screen) =>
-              screen.split("\n").includes("─".repeat(26)) &&
-              footerLine(screen) !== "",
-            { signal: t.signal, after: beforeOffNarrow },
-          );
-          assert.doesNotMatch(
-            footerLine(offNarrow),
-            /\bfast\b/u,
-            `${item.id} disabled at width 26`,
-          );
-          terminal.resize(120, 34);
-          await terminal.waitForScreen(
-            (screen) => screen.split("\n").includes("─".repeat(120)),
-            { signal: t.signal },
-          );
-          const beforeOn = terminal.sequence;
-          await submitFooterText(terminal, "/codex-fast", t.signal);
-          await terminal.waitForScreen(
-            (screen) => screen.includes("Fast enabled"),
-            { signal: t.signal, after: beforeOn },
-          );
-          assert.equal(
-            provider.requests.length,
-            3,
-            "Changing model metadata and fast preference starts no provider request",
-          );
-        }
-        const beforeControlsResize = terminal.sequence;
-        terminal.resize(120, 34);
-        await terminal.waitForScreen(
-          (screen) => screen.split("\n").includes("─".repeat(120)),
-          { signal: t.signal, after: beforeControlsResize },
-        );
-        const fastOff = terminal.sequence;
-        await submitFooterText(terminal, "/codex-fast", t.signal);
-        screens.fastOff = await terminal.waitForScreen(
-          (screen) => screen.includes("Fast disabled"),
-          { signal: t.signal, after: fastOff },
-        );
-        const disabled = await selectFooterModel(
-          terminal,
-          "openai/gpt-6.1-sol",
-          t.signal,
-          (screen) => footerLine(screen).includes("gpt-6.1-sol"),
-        );
-        assert.doesNotMatch(footerLine(disabled), /\bfast\b/u);
-      },
-      { settleContext: true },
-    );
-  },
-);
-
-test(
-  "Footer display calibration sanitizes unsafe and future provider labels",
-  { timeout: 120_000 },
-  async (t: TestContext) => {
-    await runFooterMetadataScenario(
-      t,
-      "calibrated-labels",
-      async ({ provider, terminal, unsafeModelId, unsafeProvider }) => {
-        const calibratedModels = [
-          {
-            provider: unsafeProvider,
-            id: unsafeModelId,
-            label: "next model future private",
-          },
-          {
-            provider: "future_provider",
-            id: "future-model",
-            label: "future-model future provider",
-          },
-          {
-            provider: "deepseek",
-            id: "deepseek-v4-flash",
-            label: "deepseek-v4-flash deepseek",
-          },
-        ] as const;
-        for (const item of calibratedModels) {
-          const selected =
-            item.provider === unsafeProvider
-              ? await runFooterPrompt(
-                  terminal,
-                  "/footer-controls",
-                  t.signal,
-                  (screen) =>
-                    screen.includes("Footer controls selected") &&
-                    footerLine(screen).includes(item.label),
-                )
-              : await selectFooterModel(
-                  terminal,
-                  `${item.provider}/${item.id}`,
-                  t.signal,
-                  (screen) => footerLine(screen).includes(item.label),
-                );
-          assert.ok(
-            footerLine(selected).includes(item.label),
-            `${item.provider}/${item.id} renders its sanitized label`,
-          );
-        }
-        assert.equal(
-          provider.requests.length,
-          0,
-          "Display calibration selections start no provider request",
-        );
-      },
-    );
-  },
-);
-
-test(
-  "Footer context capacity renders only for valid native context windows",
-  { timeout: 120_000 },
-  async (t: TestContext) => {
-    await runFooterMetadataScenario(
-      t,
-      "context-capacity",
-      async ({ provider, screens, terminal }) => {
-        const contextModels = [
-          { id: "context-valid", expected: /200K/u },
-          { id: "context-missing", expected: /ctx —%/u },
-          { id: "context-zero", expected: /ctx —%/u },
-          { id: "context-negative", expected: /ctx —%/u },
-          { id: "context-nan", expected: /ctx —%/u },
-          { id: "context-infinite", expected: /ctx —%/u },
-        ] as const;
-        for (const item of contextModels) {
-          screens[`context-${item.id}`] = await selectFooterModel(
-            terminal,
-            `footer-context/${item.id}`,
-            t.signal,
-            (screen) => footerLine(screen).includes(item.id),
-          );
-          assert.match(
-            footerLine(screens[`context-${item.id}`] ?? ""),
-            item.expected,
-            `${item.id} context capacity`,
-          );
-          if (item.id !== "context-valid") {
-            assert.doesNotMatch(
-              footerLine(screens[`context-${item.id}`] ?? ""),
-              /\/compact/u,
-            );
-            assert.doesNotMatch(
-              footerLine(screens[`context-${item.id}`] ?? ""),
-              /\(/u,
-              `${item.id} must not render a full detail parenthetical`,
-            );
-            assert.doesNotMatch(
-              footerLine(screens[`context-${item.id}`] ?? ""),
-              /\b\d+(?:\.\d+)?[KM]\b/u,
-              `${item.id} must not render formatted capacity tokens`,
-            );
-          }
-          assert.equal(
-            provider.requests.length,
-            0,
-            "Context metadata selection starts no provider request",
-          );
-        }
-      },
     );
   },
 );

@@ -195,13 +195,24 @@ function isPublishRace(error: unknown): boolean {
   );
 }
 
+function removeTempDirectoryBestEffort(directory: string) {
+  try {
+    rmSync(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
+  } catch {}
+}
+
 function buildTempTemplate() {
   const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-packed-"));
   let built: ReturnType<typeof buildTemplate>;
   try {
     built = buildTemplate(directory);
   } catch (error) {
-    rmSync(directory, { recursive: true, force: true });
+    removeTempDirectoryBestEffort(directory);
     throw error;
   }
   process.once("exit", () =>
@@ -406,27 +417,13 @@ function packageTemplate() {
       JSON.stringify(built.metadata),
     );
   } catch (error) {
-    try {
-      rmSync(staging, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-        retryDelay: 100,
-      });
-    } catch {}
+    removeTempDirectoryBestEffort(staging);
     throw error;
   }
   try {
     renameSync(staging, finalDir);
   } catch (error) {
-    try {
-      rmSync(staging, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-        retryDelay: 100,
-      });
-    } catch {}
+    removeTempDirectoryBestEffort(staging);
     if (!isPublishRace(error)) throw error;
     const cached = templateFromDirectory(finalDir);
     if (cached) {
