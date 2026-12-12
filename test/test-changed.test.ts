@@ -154,7 +154,7 @@ test("test:changed dry run prints the selection without running it", () => {
 });
 
 test("KillerOS changes reach direct test importers and tests that use support files", () => {
-  const files = selectTests(["src/passive-git-status.ts"]);
+  const files = selectTests(["src/goal-state.ts"]);
   assert.ok(files.includes("test/PiExtensionContract.test.ts"));
   assert.ok(
     selectTests(["test/support/PackedPackage.ts"]).includes(

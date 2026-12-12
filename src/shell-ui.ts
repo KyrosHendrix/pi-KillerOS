@@ -15,19 +15,13 @@ import {
   type EditorTheme,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { Effect, Fiber, Option, Schema } from "effect";
-import {
-  colorDirectory,
-  formatCwd,
-  modelDisplayName,
-  padRight,
-} from "./display.ts";
+import { Effect, Option, Schema } from "effect";
+import { formatCwd, modelDisplayName, padRight } from "./display.ts";
 import {
   findSlashCommandTokens,
   type SlashCommandResolver,
 } from "./commands.ts";
 import { reportErrorEffect } from "./errors.ts";
-import { resolveGitBranchEffect } from "./passive-git-status.ts";
 
 class PackageVersionReadError extends Schema.TaggedError<PackageVersionReadError>()(
   "PackageVersionReadError",
@@ -130,38 +124,19 @@ class PiStartupHeader {
   private readonly pi: ExtensionAPI;
   private readonly ctx: ExtensionContext;
   private readonly tip: string;
-  private readonly tui: TUI;
   private readonly refreshTitle: (ctx: ExtensionContext) => void;
-  private readonly branchFiber: Fiber.Fiber<void>;
-  private branch: string | undefined;
   private disposed = false;
 
   constructor(
     pi: ExtensionAPI,
     ctx: ExtensionContext,
     tip: string,
-    tui: TUI,
     refreshTitle: (ctx: ExtensionContext) => void,
   ) {
     this.pi = pi;
     this.ctx = ctx;
     this.tip = tip;
-    this.tui = tui;
     this.refreshTitle = refreshTitle;
-    this.branchFiber = Effect.runFork(this.loadBranch());
-  }
-
-  private loadBranch(): Effect.Effect<void> {
-    return Effect.gen({ self: this }, function* () {
-      const branch = yield* Effect.suspend(() =>
-        resolveGitBranchEffect(this.ctx.cwd, this.ctx.isProjectTrusted()),
-      ).pipe(
-        Effect.catchCause(() => Effect.succeed<string | undefined>(undefined)),
-      );
-      if (this.disposed) return;
-      this.branch = branch;
-      this.tui.requestRender();
-    });
   }
 
   private tipLines(width: number, theme: Theme): string[] {
@@ -193,8 +168,8 @@ class PiStartupHeader {
       : "no model";
     const agent = `${theme.fg("dim", "model: ")}${theme.fg("text", `${modelName} ${reasoning}`)}`;
     const directory = formatCwd(this.ctx.cwd);
-    const repository = `${theme.fg("dim", "directory: ")}${theme.fg("text", directory)}${this.branch ? ` ${colorDirectory(this.branch)}` : ""}`;
-    const rows = [identity, agent, repository].map(
+    const directoryLabel = `${theme.fg("dim", "directory: ")}${theme.fg("text", directory)}`;
+    const rows = [identity, agent, directoryLabel].map(
       (text, index) =>
         `${theme.fg("accent", MASTHEAD_MARK[index] ?? "")}${MASTHEAD_GAP}${truncateToWidth(text, textWidth, "…")}`,
     );
@@ -204,7 +179,6 @@ class PiStartupHeader {
   invalidate(): void {}
   dispose(): void {
     this.disposed = true;
-    void Effect.runFork(Fiber.interrupt(this.branchFiber));
   }
 }
 
@@ -470,15 +444,9 @@ export function registerShellUi(
       try: () => {
         ctx.ui.setTheme("killeros");
         const startupTip = nextStartupTip();
-        ctx.ui.setHeader((tui) => {
+        ctx.ui.setHeader(() => {
           activeHeader?.dispose();
-          activeHeader = new PiStartupHeader(
-            pi,
-            ctx,
-            startupTip,
-            tui,
-            refreshTitle,
-          );
+          activeHeader = new PiStartupHeader(pi, ctx, startupTip, refreshTitle);
           return activeHeader;
         });
         ctx.ui.setWorkingIndicator({

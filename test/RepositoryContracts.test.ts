@@ -925,10 +925,6 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
   assert.equal(packageJson.scripts.lint, lint);
   assert.equal(packageJson.scripts.fmt, "oxfmt");
   assert.equal(packageJson.scripts["fmt:check"], format);
-  assert.equal(
-    packageJson.scripts["benchmark:change-receipt"],
-    "node --test --experimental-strip-types ./test/ChangeReceipt.bench.ts",
-  );
   assert.equal(packageJson.scripts.test, "node scripts/test-suite.ts");
   assert.equal(
     packageJson.scripts["test:changed"],

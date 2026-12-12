@@ -44,16 +44,14 @@ Start with `src/goal-runtime.ts`, `src/goal-command.ts`, `src/goal-settlement.ts
 
 Check `test/Goals.e2e.test.ts`, `test/CompactionGoals.e2e.test.ts`, `test/GoalLifecycle.e2e.test.ts`, and `test/BlockedGoalCompletion.e2e.test.ts`.
 
-### Receipts, notifications, and Git metadata
+### Receipts and notifications
 
 Request activity and receipts live in `src/activity.ts` and `src/worked-for.ts`. Completion sounds live in `src/notifications.ts`.
 
 - Finalize receipts and sounds at `agent_settled`, not an intermediate provider result.
 - Session replacement, reload, and committed tree navigation invalidate pending work and stale contexts. Cancelled navigation preserves valid pending work.
-- `src/passive-git-status.ts` owns Git scanning for the footer and `src/change-receipt.ts`. Fix Git correctness and executable safety there.
-- Passive scans must not execute repository filters or repository-owned Git shims. A failed scan means unavailable metadata, not an empty repository.
 
-Check `test/runtime-receipts.e2e.test.ts`, `test/Notifications.e2e.test.ts`, `test/runtime-receipt-git.e2e.test.ts`, and `test/runtime-receipt-conversion.e2e.test.ts`.
+Check `test/runtime-receipts.e2e.test.ts`, `test/Notifications.e2e.test.ts`, and `test/runtime-receipt-conversion.e2e.test.ts`.
 
 ### Settings and fast mode
 

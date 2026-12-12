@@ -36,11 +36,6 @@ export const moduleTests = {
     "test/CompactionSessionBoundaries.e2e.test.ts",
   ],
   "bounded-text.ts": ["test/BoundedText.e2e.test.ts"],
-  "change-receipt.ts": [
-    "test/runtime-receipt-git.e2e.test.ts",
-    "test/runtime-receipt-conversion.e2e.test.ts",
-    "test/runtime-receipts.e2e.test.ts",
-  ],
   "checks.ts": ["test/runtime-receipts.e2e.test.ts"],
   "codex-fast-state.ts": ["test/runtime-fast.e2e.test.ts"],
   "codex-fast.ts": ["test/runtime-fast.e2e.test.ts"],
@@ -48,11 +43,7 @@ export const moduleTests = {
   "display.ts": ["test/Display.e2e.test.ts"],
   "errors.ts": [],
   "file-identity.ts": [],
-  "footer.ts": [
-    "test/Footer.e2e.test.ts",
-    "test/FooterGitSchedule.test.ts",
-    "test/FooterGitSafety.test.ts",
-  ],
+  "footer.ts": ["test/Footer.e2e.test.ts"],
   "goal-command.ts": [
     "test/Goals.e2e.test.ts",
     "test/GoalLifecycle.e2e.test.ts",
@@ -88,17 +79,7 @@ export const moduleTests = {
   ],
   "hooks.ts": ["test/Hooks.e2e.test.ts", "test/Hooks.system.test.ts"],
   "notifications.ts": ["test/Notifications.e2e.test.ts"],
-  "passive-git-status.ts": [
-    "test/Footer.e2e.test.ts",
-    "test/runtime-receipt-git.e2e.test.ts",
-    "test/PassiveGitStatus.test.ts",
-    "test/FooterGitSafety.test.ts",
-  ],
   "personal-instructions.ts": ["test/PersonalInstructions.e2e.test.ts"],
-  "process-tree.ts": [
-    "test/Hooks.system.test.ts",
-    "test/runtime-receipt-git.e2e.test.ts",
-  ],
   "pi-context.ts": [],
   "question-ui.ts": [
     "test/Question.e2e.test.ts",
@@ -113,7 +94,10 @@ export const moduleTests = {
   "settings.ts": ["test/Settings.e2e.test.ts"],
   "shell-ui.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
   "task-list.ts": ["test/TaskList.e2e.test.ts"],
-  "worked-for.ts": ["test/runtime-receipts.e2e.test.ts"],
+  "worked-for.ts": [
+    "test/runtime-receipts.e2e.test.ts",
+    "test/runtime-receipt-conversion.e2e.test.ts",
+  ],
 } as const satisfies Record<string, readonly string[]>;
 
 const owners: Readonly<Partial<Record<string, readonly string[]>>> =

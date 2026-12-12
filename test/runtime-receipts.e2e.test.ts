@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
-  rmSync,
   watch,
   writeFileSync,
 } from "node:fs";
@@ -25,10 +23,6 @@ import { shareLaunchCaches } from "./support/LaunchCaches.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
-import {
-  initCleanRepository,
-  receiptGitPaths,
-} from "./support/ReceiptGitScenario.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -257,14 +251,6 @@ function createFamily(name: string): Family {
       path.join(realpathSync.native(os.tmpdir()), `killeros-receipts-${name}-`),
     ),
   );
-  for (let ancestor = directory; ; ancestor = path.dirname(ancestor)) {
-    assert.equal(
-      existsSync(path.join(ancestor, ".git")),
-      false,
-      "Fixture discovery cannot reach a parent repository",
-    );
-    if (path.dirname(ancestor) === ancestor) break;
-  }
   const project = path.join(directory, "project");
   const agent = path.join(directory, "agent");
   const temporary = path.join(directory, "tmp");
@@ -296,83 +282,37 @@ function createFamily(name: string): Family {
   return { directory, project, agent, temporary, env };
 }
 
-function git(project: string, ...args: string[]): void {
-  const env: NodeJS.ProcessEnv = {
-    HOME: path.dirname(project),
-    USERPROFILE: path.dirname(project),
-    PATH: process.env.PATH ?? "",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "NUL",
-  };
-  for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
-    const value = Object.entries(process.env).find(
-      ([name]) => name.toLowerCase() === key.toLowerCase(),
-    )?.[1];
-    if (value !== undefined) env[key] = value;
-  }
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.email=receipts@fixture.invalid",
-      "-c",
-      "user.name=Receipt Fixture",
-      ...args,
-    ],
-    {
-      cwd: project,
-      env,
-      stdio: "ignore",
-    },
-  );
-}
-
-let repositoryBaseline: string | undefined;
-
-function buildRepositoryBaseline(): string {
-  const directory = realpathSync.native(
-    mkdtempSync(
-      path.join(
-        realpathSync.native(os.tmpdir()),
-        "killeros-receipts-baseline-",
-      ),
-    ),
-  );
-  try {
-    git(directory, "init", "-q", "--template=");
-    git(directory, "config", "core.autocrlf", "false");
-    writeFileSync(path.join(directory, "baseline.txt"), "baseline\n");
-    writeFileSync(
-      path.join(directory, "package.json"),
-      JSON.stringify({ name: "receipt-fixture", private: true }),
-    );
-    git(directory, "add", ".");
-    git(directory, "commit", "-q", "-m", "baseline");
-  } catch (error) {
-    rmSync(directory, { recursive: true, force: true });
-    throw error;
-  }
-  process.once("exit", () =>
-    rmSync(directory, { recursive: true, force: true, maxRetries: 3 }),
-  );
-  return directory;
-}
-
-function initRepository(project: string): void {
+function initProject(project: string): void {
   mkdirSync(project, { recursive: true });
   assert.deepEqual(
     readdirSync(project),
     [],
-    "The receipt worktree must be empty",
+    "The receipt project must be empty",
   );
-  repositoryBaseline ??= buildRepositoryBaseline();
-  for (const entry of readdirSync(repositoryBaseline)) {
-    cpSync(path.join(repositoryBaseline, entry), path.join(project, entry), {
-      recursive: true,
-      force: false,
-      errorOnExist: true,
-    });
+  writeFileSync(
+    path.join(project, "package.json"),
+    JSON.stringify({ name: "receipt-fixture", private: true }),
+  );
+}
+
+let receiptShellPathCache: string | undefined;
+
+function receiptShellPath(): string {
+  if (receiptShellPathCache !== undefined) return receiptShellPathCache;
+  for (const entry of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!entry) continue;
+    const gitExecutable = path.join(entry, "git.exe");
+    if (!existsSync(gitExecutable)) continue;
+    const execPath = execFileSync(gitExecutable, ["--exec-path"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    }).trim();
+    const shellPath = path.resolve(execPath, "../../..", "bin/bash.exe");
+    if (!existsSync(shellPath)) continue;
+    receiptShellPathCache = shellPath;
+    return shellPath;
   }
+  assert.fail("Cannot locate Git for Windows bash for receipt fixtures");
 }
 
 function writeProviderConfig(
@@ -385,7 +325,7 @@ function writeProviderConfig(
     JSON.stringify({
       tuiMode: "fullscreen",
       cacheWarming: "off",
-      shellPath: receiptGitPaths().shellPath,
+      shellPath: receiptShellPath(),
       compaction: { enabled: false },
       retry: { enabled: false },
       defaultThinkingLevel: "off",
@@ -674,7 +614,7 @@ test(
     let failure: unknown;
     const cleanupFailures: unknown[] = [];
     try {
-      initCleanRepository(family.project);
+      initProject(family.project);
       writeProviderConfig(family.agent, 1);
       const valid = {
         version: 4,
@@ -743,34 +683,9 @@ test(
         { ...valid, milliseconds: 1.5 },
         { ...valid, tokens: Infinity },
         { ...valid, outcome: "unknown" },
-        { ...valid, changes: { ...valid.changes, totalFiles: 2 } },
-        {
-          ...valid,
-          changes: {
-            ...valid.changes,
-            files: [
-              { kind: "added", path: "../unsafe", additions: 1, deletions: 0 },
-            ],
-          },
-        },
         { ...valid, checks: [{ label: "npm install", outcome: "passed" }] },
         { ...valid, checks: [{ label: "npm test", outcome: "unknown" }] },
         { ...valid, checks: [], omittedChecks: { passed: 1, failed: 0 } },
-        {
-          ...valid,
-          changes: {
-            ...valid.changes,
-            files: [
-              {
-                kind: "modified",
-                path: "binary.bin",
-                additions: 1,
-                deletions: 0,
-                detail: "binary",
-              },
-            ],
-          },
-        },
         {
           ...valid,
           changes: {
@@ -902,7 +817,7 @@ test(
       assert.ok(
         lines.includes("× Failed · 32s · ↑ 1 tokens · 73.4 tok/s · Model Name"),
       );
-      for (let seconds = 41; seconds <= 49; seconds += 1) {
+      for (let seconds = 41; seconds <= 46; seconds += 1) {
         assert.ok(
           !lines.some((line) => line.includes(` · ${seconds}s ·`)),
           `Corrupt vector ${seconds} must not render`,
@@ -911,10 +826,15 @@ test(
       const before = terminal.sequence;
       terminal.write("\x0f");
       const expanded = await terminal.waitForScreen(
-        (value) => value.includes("A safe⏎path.ts +1 −0"),
+        (value) => value.includes("✓ npm test"),
         { signal: t.signal, after: before },
       );
-      assert.ok(expanded.includes("A safe⏎path.ts +1 −0"));
+      assert.ok(expanded.includes("✓ npm test"));
+      assert.doesNotMatch(
+        expanded,
+        /safe⏎path\.ts|Changed \d/u,
+        "A saved changes field is ignored and never shown",
+      );
       assert.deepEqual(await terminal.close(), { code: 0, forced: false });
     } catch (error) {
       failure = error;
@@ -961,7 +881,7 @@ test(
     let failure: unknown;
     const cleanupFailures: unknown[] = [];
     try {
-      initCleanRepository(family.project);
+      initProject(family.project);
       writeProviderConfig(family.agent, await provider.listen());
       const checks = [
         [{ label: "npm test", outcome: "passed" }],
@@ -1021,9 +941,7 @@ test(
         rows: 50,
       });
       const screen = await terminal.waitForScreen(
-        (value) =>
-          value.includes("No check recorded") &&
-          value.includes("Check passed: node --test (focused) ✓"),
+        (value) => value.includes("Check passed: node --test (focused) ✓"),
         { signal: t.signal },
       );
       for (const expected of [
@@ -1031,7 +949,6 @@ test(
         "Check passed: node --test (focused) ✓",
         "Check failed: npm test ×",
         "Checks: 1 passed · 1 failed",
-        "No check recorded",
       ]) {
         assert.ok(
           screen.includes(expected),
@@ -1039,6 +956,11 @@ test(
         );
       }
       assert.doesNotMatch(screen, /Verified|Verification|Not verified/u);
+      assert.doesNotMatch(
+        screen,
+        /file\.ts|Changed \d|No files changed/u,
+        "A saved changes field is ignored and never shown",
+      );
       assert.equal(provider.requests.length, 0);
       assert.deepEqual(await terminal.close(), { code: 0, forced: false });
     } catch (error) {
@@ -1135,7 +1057,7 @@ test(
   { timeout: 240_000 },
   async (t: TestContext) => {
     const family = createFamily("render");
-    initCleanRepository(family.project);
+    initProject(family.project);
     const provider = new ReceiptProvider();
     let terminal: PiTerminalProcess | undefined;
     const cleanupFailures: unknown[] = [];
@@ -1328,10 +1250,10 @@ test(
         startupLines.includes("✓ Done · 1m 24s · ↑ 18.2k tokens · 73.4 tok/s"),
         "A response-interval receipt renders its rate and omits a non-string model",
       );
-      assert.match(
+      assert.doesNotMatch(
         String(screens.startup),
-        /Changed 3 files · \+84 −21/u,
-        "Seeded v4 compact change summary renders",
+        /Changed \d|No files changed|Changes unavailable/u,
+        "Seeded v4 receipts render no change line",
       );
       assert.match(
         String(screens.startup),
@@ -1398,25 +1320,16 @@ test(
       terminal.write("\x0f");
       screens.expanded = await terminal.waitForScreen(
         (screen) =>
-          screen.includes("R test/Old.test.ts → test/Receipt.test.ts +35 −9") &&
-          screen.includes("directory/directory/"),
+          screen.includes("✓ npm test") && screen.includes("✓ npm run check"),
         { signal: t.signal, after: beforeExpand },
       );
       const expandedLines = String(screens.expanded)
         .split("\n")
         .map((line) => line.trim());
-      assert.ok(
-        expandedLines.includes(
-          "R test/Old.test.ts → test/Receipt.test.ts +35 −9",
-        ),
-      );
-      assert.ok(
-        expandedLines.includes("A docs/implemented/change-receipts.md +3 −0"),
-        "Expanded receipt keeps added-file identity",
-      );
-      assert.ok(
-        expandedLines.includes("A safe⏎path.ts +0 −0"),
-        "A saved newline path renders as a visible marker, never a line break",
+      assert.doesNotMatch(
+        String(screens.expanded),
+        /Old\.test\.ts|safe⏎path\.ts|change-receipts\.md/u,
+        "Expanded receipt never shows a saved changes field",
       );
       assert.ok(
         expandedLines.includes("✓ npm test") &&
@@ -1431,13 +1344,7 @@ test(
       );
       screens.expanded40 = await atWidth(
         40,
-        (screen) =>
-          screen
-            .split("\n")
-            .some(
-              (line) =>
-                line.includes("M directory/") && line.includes("+10 −2"),
-            ),
+        (screen) => screen.includes("✓ npm test"),
         "Expanded receipt at 40 cells",
       );
       assert.ok(
@@ -1450,7 +1357,7 @@ test(
       terminal.write("\x0f");
       await terminal.waitForScreen(
         (screen) =>
-          !screen.includes("M directory/") && screen.includes("+10 −2"),
+          !screen.includes("✓ npm test") && screen.includes("Checks: 2 passed"),
         { signal: t.signal, after: beforeCollapse },
       );
 
@@ -1471,7 +1378,6 @@ test(
         .map((line) => line.trim());
       for (const expected of [
         "✓ Done · 1m 24s · ↑ 18.2k tokens · 73.4 tok/s · Model Name",
-        "Changed 3 files · +84 −21",
         "Checks: 2 passed",
       ]) {
         assert.ok(
@@ -1482,21 +1388,13 @@ test(
       screens.width52 = await atWidth(
         52,
         (screen) =>
-          screen.includes("73.4 tok/s") &&
-          screen.includes("Changed 3 files") &&
-          !screen.includes("Model Name"),
+          screen.includes("73.4 tok/s") && !screen.includes("Model Name"),
         "width 52",
       );
       screens.width40 = await atWidth(
         40,
-        (screen) => screen.includes("Changed 3 files"),
+        (screen) => screen.includes("Checks: 2 passed"),
         "width 40",
-      );
-      screens.width39 = await atWidth(
-        39,
-        (screen) =>
-          screen.includes("3 files") && !screen.includes("Changed 3 files"),
-        "width 39",
       );
       screens.width30 = await atWidth(
         30,
@@ -1522,18 +1420,12 @@ test(
             (screen) => screen.includes("Live receipt response."),
             { signal: t.signal, after: beforeSubmit },
           );
-          writeFileSync(
-            path.join(family.project, "added.txt"),
-            "one\ntwo\nthree\n",
-          );
           releaseLiveStream?.();
           return await activeTerminal.waitForScreen(
             (screen) =>
               /✓ Done · \d+s · ↑ [\d.]+[kM]? tokens · [\d.]+ tok\/s · receipt-model/u.test(
                 screen,
-              ) &&
-              screen.includes("Changed 1 file") &&
-              screen.includes("+3"),
+              ),
             { signal: t.signal },
           );
         })(),
@@ -1541,8 +1433,8 @@ test(
       screens.live = live;
       assert.doesNotMatch(
         live,
-        /Change receipt unavailable/u,
-        "A live git change must produce an available receipt",
+        /Changed \d|No files changed|Changes unavailable/u,
+        "A live receipt shows no change line",
       );
       const liveLines = live.split("\n").map((line) => line.trim());
       assert.ok(
@@ -1602,13 +1494,11 @@ test(
         "Single-model runs attribute the concrete model id",
       );
       assertMeasuredIntervals(observer.timings, liveEntry, 1, 1);
-      const changes = liveEntry?.changes as RecordValue | undefined;
-      assert.equal(changes?.state, "available");
-      assert.equal(changes?.totalFiles, 1);
-      assert.equal(changes?.additions, 3);
-      const files = changes?.files as RecordValue[] | undefined;
-      assert.equal(files?.[0]?.path, "added.txt");
-      assert.equal(files?.[0]?.kind, "added");
+      assert.equal(
+        Object.hasOwn(liveEntry ?? {}, "changes"),
+        false,
+        "A live entry persists no changes field",
+      );
       assert.equal(
         provider.requests.length,
         1,
@@ -1687,9 +1577,9 @@ test(
         "The hostile configured display name is never persisted as attribution",
       );
       assert.equal(
-        (zeroEntry?.changes as RecordValue | undefined)?.totalFiles,
-        0,
-        "The zero-output turn changes no files",
+        Object.hasOwn(zeroEntry ?? {}, "changes"),
+        false,
+        "The zero-output entry persists no changes field",
       );
       assert.equal(
         provider.requests.length,
@@ -1840,7 +1730,7 @@ async function withReceiptMetrics(
   const cleanupFailures: unknown[] = [];
   let failure: unknown;
   try {
-    initCleanRepository(family.project);
+    initProject(family.project);
     writeProviderConfig(
       family.agent,
       await provider.listen(),
@@ -2363,7 +2253,7 @@ test(
 
     const family = createFamily("lifecycle");
     directories.push(family.directory);
-    initCleanRepository(family.project);
+    initProject(family.project);
     const provider = new ReceiptProvider();
     let terminal: PiTerminalProcess | undefined;
     const screens: RecordValue = {};
@@ -2450,8 +2340,7 @@ test(
       screens.normal = await terminal.waitForScreen(
         (screen) =>
           screen.includes("Normal settlement.") &&
-          /✓ Done · \d+s/u.test(screen) &&
-          screen.includes("No files changed"),
+          /✓ Done · \d+s/u.test(screen),
         { signal: t.signal, after: beforeNormal },
       );
 
@@ -2479,11 +2368,9 @@ test(
         (screen) => screen.includes("Slow cancellation."),
         { signal: t.signal, after: beforeStopped },
       );
-      writeFileSync(path.join(family.project, "stopped-change.txt"), "kept\n");
       terminal.write("\x1b");
       const stopped = await terminal.waitForScreen(
-        (screen) =>
-          /■ Stopped · \d+s/u.test(screen) && screen.includes("Changed 1 file"),
+        (screen) => /■ Stopped · \d+s/u.test(screen),
         { signal: t.signal },
       );
       screens.stopped = stopped;
@@ -2503,11 +2390,6 @@ test(
         { signal: t.signal, after: beforeFailed },
       );
       screens.failed = failed;
-      assert.doesNotMatch(
-        failed,
-        /Change receipt unavailable/u,
-        "Provider failure must not corrupt the change receipt",
-      );
       const failedLine =
         failed.split("\n").find((line) => /× Failed · \d+s/u.test(line)) ?? "";
       assert.doesNotMatch(
@@ -2553,20 +2435,6 @@ test(
         ],
         "Recognized checks retain their outcomes and order; arguments and compound commands are excluded",
       );
-      assert.deepEqual(
-        checkedEntry?.changes,
-        {
-          state: "available",
-          totalFiles: 1,
-          additions: 2,
-          deletions: 0,
-          files: [
-            { kind: "added", path: "checked.txt", additions: 2, deletions: 0 },
-          ],
-          omittedFiles: 0,
-        },
-        "The turn retains its initial Git baseline across the tool-call continuations",
-      );
       const stoppedEntry = entries[3]?.data;
       assert.equal(
         stoppedEntry?.outcome,
@@ -2587,27 +2455,6 @@ test(
         stoppedEntry?.checks,
         [{ label: "npm test", outcome: "passed" }],
         "Cancellation preserves checks completed earlier in the same turn",
-      );
-      const stoppedChanges = stoppedEntry?.changes as RecordValue | undefined;
-      assert.equal(stoppedChanges?.state, "available");
-      assert.equal(
-        stoppedChanges?.totalFiles,
-        1,
-        "Cancellation preserves observed changes",
-      );
-      assert.equal(stoppedChanges?.additions, 1);
-      assert.equal(stoppedChanges?.deletions, 0);
-      assert.deepEqual(
-        stoppedChanges?.files,
-        [
-          {
-            kind: "added",
-            path: "stopped-change.txt",
-            additions: 1,
-            deletions: 0,
-          },
-        ],
-        "The stopped receipt records the actual file written during the turn",
       );
       const failedEntry = entries[4]?.data;
       assert.equal(
@@ -2690,7 +2537,7 @@ test(
     const directories: string[] = [];
     const family = createFamily("rpc");
     directories.push(family.directory);
-    initCleanRepository(family.project);
+    initProject(family.project);
     const provider = new ReceiptProvider();
     let rpc: PiRpcProcess | undefined;
     try {
@@ -2818,7 +2665,7 @@ test(
     const directories: string[] = [];
     const family = createFamily("untrusted");
     directories.push(family.directory);
-    initCleanRepository(family.project);
+    initProject(family.project);
     mkdirSync(path.join(family.project, ".pi"));
     writeFileSync(path.join(family.project, ".pi/settings.json"), "{}");
     const provider = new ReceiptProvider();
@@ -2950,7 +2797,7 @@ async function printOrJsonModeSettlesWithoutReceipt(
   directories.push(family.directory);
   const provider = new ReceiptProvider();
   try {
-    initCleanRepository(family.project);
+    initProject(family.project);
     const port = await provider.listen();
     writeProviderConfig(family.agent, port);
     const observer = receiptObserver(family.directory);
@@ -3084,358 +2931,3 @@ function stringField(value: RecordValue, key: string): string {
   assert.ok(typeof field === "string", `Expected ${key} to be a string`);
   return field;
 }
-
-async function parkedBoundaryOperation(
-  t: TestContext,
-  operation: string,
-): Promise<void> {
-  const family = createFamily(`parked-${operation}`);
-  const provider = new ReceiptProvider();
-  let terminal: PiTerminalProcess | undefined;
-  const plan = path.join(family.directory, "plan.json");
-  const probe = path.join(family.directory, "boundary-probe.mjs");
-  const observer = path.join(family.directory, "boundary-observer.mjs");
-  const sessions = path.join(family.directory, "sessions");
-  const waitFile = async (file: string): Promise<void> => {
-    for (let attempt = 0; attempt < 1000; attempt++) {
-      if (existsSync(file)) return;
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-      t.signal.throwIfAborted();
-    }
-    assert.fail(`Missing native boundary acknowledgement: ${file}`);
-  };
-  try {
-    initRepository(family.project);
-    mkdirSync(sessions);
-    const seed = SessionManager.create(family.project, sessions);
-    seed.appendMessage({
-      role: "user",
-      content: "Retained boundary history",
-      timestamp: 1,
-    });
-    seed.appendMessage({
-      role: "assistant",
-      content: [{ type: "text", text: "Retained branch" }],
-      api: "openai-completions",
-      provider: "receipts-local",
-      model: "receipt-model",
-      usage: {
-        input: 1,
-        output: 1,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 2,
-        cost: {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          total: 0,
-        },
-      },
-      stopReason: "stop",
-      timestamp: 1,
-    });
-    const initial = seed.getSessionFile();
-    const target = seed.getLeafId();
-    assert.ok(initial && target);
-    writeFileSync(plan, JSON.stringify({ id: "startup", armed: false }));
-    writeFileSync(
-      probe,
-      `import fs from "node:fs";
-import promises from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
-const directory=${JSON.stringify(family.directory)}, plan=${JSON.stringify(plan)}, operation=${JSON.stringify(operation)};
-const file=name=>directory+"/"+name;
-const put=(name,data)=>{fs.writeFileSync(file(name)+".tmp",data);fs.renameSync(file(name)+".tmp",file(name));};
-const key=Symbol.for(directory);
-const boundary=globalThis[key]??={original:promises.open,intercepted:"",requestStarted:false};
-const original=boundary.original;
-let commandContext;
-const readPlan=()=>JSON.parse(fs.readFileSync(plan,"utf8"));
-const wait=async name=>{for(let i=0;i<1000;i++){if(fs.existsSync(file(name)))return;await new Promise(r=>setTimeout(r,10));}throw new Error("Boundary gate timeout "+name);};
-boundary.wrapper??=async function(target,...args){
- const p=readPlan(), stack=new Error().stack??"";
- if(boundary.requestStarted&&p.armed&&boundary.intercepted!==p.id&&String(target)===${JSON.stringify(family.project)}+${JSON.stringify(path.sep)}+"parked-"+p.id+".txt"){
-  boundary.intercepted=p.id;put("entered-"+p.id,JSON.stringify({stack}));
-  await wait("release-"+p.id);
- }
- return await original.call(this,target,...args);
-};
-promises.open=boundary.wrapper;
-syncBuiltinESMExports();
-export default function(pi){
- pi.on("before_provider_request",()=>{boundary.requestStarted=true;});
- pi.on("session_before_tree",()=>operation==="cancel-tree"?{cancel:true}:undefined);
- pi.registerCommand("receipt-boundary-arm",{description:"Capture a native boundary command context",handler:async(_args,ctx)=>{commandContext=ctx;boundary.requestStarted=false;ctx.ui.notify("Boundary armed");}});
- pi.registerCommand("receipt-boundary-state",{description:"Acknowledge active native state",handler:async(args,ctx)=>{
-  put("state-"+args,JSON.stringify({file:ctx.sessionManager.getSessionFile(),idle:ctx.isIdle(),pending:ctx.hasPendingMessages()}));ctx.ui.notify("Boundary state "+args);
- }});
- pi.on("session_start",(_event,ctx)=>ctx.ui.onTerminalInput(data=>{
-  if(data!=="\\x1b[23~")return;
-  const p=readPlan();
-  void (async()=>{
-   let result;
-   if(operation==="new")result=await commandContext.newSession();
-   else if(operation==="reload")result=await commandContext.reload();
-   else result=await commandContext.navigateTree(${JSON.stringify(target)},{summarize:false});
-   put("action-"+p.id,JSON.stringify({ok:true,result}));
-  })().catch(error=>put("action-"+p.id,JSON.stringify({error:String(error)})));
-  return {consume:true};
- }));
- pi.on("session_shutdown",event=>{if(event.reason==="quit"){promises.open=original;syncBuiltinESMExports();}});
-}`,
-    );
-    writeFileSync(
-      observer,
-      `import fs from "node:fs";
-const directory=${JSON.stringify(family.directory)}, plan=${JSON.stringify(plan)};
-export default function(pi){
- pi.on("agent_settled",()=>{const p=JSON.parse(fs.readFileSync(plan,"utf8"));fs.writeFileSync(directory+"/settled-"+p.id,"yes");});
- pi.on("session_start",(_event,ctx)=>{fs.writeFileSync(directory+"/selected.json.tmp",JSON.stringify({file:ctx.sessionManager.getSessionFile()}));fs.renameSync(directory+"/selected.json.tmp",directory+"/selected.json");});
-}`,
-    );
-    const port = await provider.listen();
-    writeProviderConfig(family.agent, port);
-    writeFileSync(
-      path.join(family.agent, "killeros.json"),
-      JSON.stringify({ completionSound: true }),
-    );
-    terminal = new PiTerminalProcess({
-      file: nodeExecutable(),
-      cwd: family.project,
-      env: family.env,
-      cols: 120,
-      rows: 40,
-      args: [
-        cliPath,
-        "--model",
-        "receipts-local/receipt-model",
-        "--thinking",
-        "off",
-        "--session",
-        initial,
-        "--session-dir",
-        sessions,
-        "--offline",
-        "--approve",
-        "--no-context-files",
-        "--no-skills",
-        "--no-prompt-templates",
-        "--no-themes",
-        "--no-mcp",
-        "--no-extensions",
-        "--extension",
-        probe,
-        "--extension",
-        process.env.KILLEROS_RECEIPT_BOUNDARY_EXTENSION ?? repositoryRoot,
-        "--extension",
-        observer,
-      ],
-    });
-    await terminal.waitForScreen(
-      (screen) => screen.includes("KillerOS") && screen.includes("❯"),
-      { signal: t.signal },
-    );
-    const discard = operation !== "cancel-tree";
-    for (const failedScan of [false, true]) {
-      const id = failedScan ? "error" : "available";
-      await terminal.submitEditorText("/receipt-boundary-arm", {
-        signal: t.signal,
-      });
-      await terminal.waitForScreen(
-        (screen) => screen.includes("Boundary armed"),
-        { signal: t.signal },
-      );
-      const source = stringField(
-        record(
-          JSON.parse(
-            readFileSync(path.join(family.directory, "selected.json"), "utf8"),
-          ),
-          "selected",
-        ),
-        "file",
-      );
-      const before = workedForEntries(source);
-      const bellsBefore: number = terminal.bellCount;
-      let release = () => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      provider.plan({
-        kind: "text",
-        content: `Parked ${id} response.`,
-        holdUntil: held,
-        outputTokens: 50,
-      });
-      writeFileSync(plan, JSON.stringify({ id, armed: true }));
-      await terminal.submitEditorText(`Start parked ${id}`, {
-        signal: t.signal,
-      });
-      await terminal.waitForScreen(
-        (screen) => screen.includes(`Parked ${id} response.`),
-        { signal: t.signal },
-      );
-      writeFileSync(
-        path.join(family.project, `parked-${id}.txt`),
-        `changed ${id}\n`,
-      );
-      release();
-      await waitFile(path.join(family.directory, `entered-${id}`));
-      const entered = record(
-        JSON.parse(
-          readFileSync(path.join(family.directory, `entered-${id}`), "utf8"),
-        ),
-        "entered",
-      );
-      assert.match(
-        String(entered.stack),
-        /passive-git-status/u,
-        "Only the receipt scan opens untracked content; the footer reads untracked paths without opening them",
-      );
-      if (failedScan)
-        writeFileSync(path.join(family.project, ".git/config"), "[broken\n");
-      terminal.write("\x1b[23~");
-      await waitFile(path.join(family.directory, `action-${id}`));
-      const action = record(
-        JSON.parse(
-          readFileSync(path.join(family.directory, `action-${id}`), "utf8"),
-        ),
-        "action",
-      );
-      assert.equal(action.error, undefined, JSON.stringify(action));
-      writeFileSync(path.join(family.directory, `release-${id}`), "yes");
-      await waitFile(path.join(family.directory, `settled-${id}`));
-      const after = workedForEntries(source);
-      assert.equal(
-        after.length,
-        before.length + (discard ? 0 : 1),
-        `${operation}/${id}: discard only committed boundaries`,
-      );
-      if (!discard)
-        assert.equal(
-          record(after.at(-1)?.data.changes, "changes").state,
-          failedScan ? "unavailable" : "available",
-        );
-      assert.doesNotMatch(
-        terminal.screen(),
-        /stale|Worked-for timing could not be saved/iu,
-      );
-      if (discard)
-        assert.doesNotMatch(terminal.screen(), /Change receipt unavailable/u);
-      if (failedScan)
-        writeFileSync(
-          path.join(family.project, ".git/config"),
-          "[core]\nrepositoryformatversion = 0\nbare = false\n",
-        );
-      const recovery = `recovery-${id}`;
-      writeFileSync(plan, JSON.stringify({ id: recovery, armed: false }));
-      await terminal.submitEditorText(`/receipt-boundary-state ${recovery}`, {
-        signal: t.signal,
-      });
-      await waitFile(path.join(family.directory, `state-${recovery}`));
-      const state = record(
-        JSON.parse(
-          readFileSync(
-            path.join(family.directory, `state-${recovery}`),
-            "utf8",
-          ),
-        ),
-        "state",
-      );
-      assert.deepEqual([state.idle, state.pending], [true, false]);
-      await terminal.waitForScreen(
-        (screen) => screen.includes(`Boundary state ${recovery}`),
-        { signal: t.signal },
-      );
-      const expectedBells =
-        operation === "new" || operation === "reload" ? 0 : 1;
-      assert.equal(
-        terminal.bellCount - bellsBefore,
-        expectedBells,
-        `${operation}/${id}: native completion sound respects the boundary`,
-      );
-      if (failedScan && !discard)
-        assert.equal(
-          terminal.screen().split("Change receipt unavailable: error").length -
-            1,
-          1,
-          "A surviving failed receipt publishes exactly one native warning",
-        );
-      const destination = stringField(state, "file");
-      const recoveredBefore = existsSync(destination)
-        ? workedForEntries(destination)
-        : [];
-      provider.plan({
-        kind: "text",
-        content: `Recovered ${id}.`,
-        outputTokens: 100,
-        holdMs: 100,
-      });
-      await terminal.submitEditorText(`Recover ${id}`, {
-        signal: t.signal,
-      });
-      await waitFile(path.join(family.directory, `settled-${recovery}`));
-      const recovered = workedForEntries(destination);
-      assert.equal(
-        recovered.length,
-        recoveredBefore.length + 1,
-        `${operation}/${id}: next native receipt recovers`,
-      );
-      assert.equal(recovered.at(-1)?.data.outcome, "done");
-    }
-    assert.equal(provider.requests.length, 4);
-    assert.deepEqual(await terminal.close(), { code: 0, forced: false });
-    terminal = undefined;
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "runtime.receipt-parked-boundaries",
-        piLaunches: 1,
-        providerRequests: 4,
-        observation: {
-          operation,
-          requests: 4,
-          states: ["available", "error"],
-          discard,
-        },
-        cleanup: "natural",
-      }),
-    );
-  } finally {
-    if (terminal) await terminal.close();
-    await provider.close();
-    await removeDirectoryEventually(family.directory);
-  }
-}
-
-test(
-  "native session boundaries discard receipts parked at settlement (new)",
-  { timeout: 60_000 },
-  async (t: TestContext) => {
-    await parkedBoundaryOperation(t, "new");
-  },
-);
-
-test(
-  "native session boundaries discard receipts parked at settlement (reload)",
-  { timeout: 60_000 },
-  async (t: TestContext) => {
-    await parkedBoundaryOperation(t, "reload");
-  },
-);
-
-test(
-  "native session boundaries discard receipts parked at settlement (tree)",
-  { timeout: 60_000 },
-  async (t: TestContext) => {
-    await parkedBoundaryOperation(t, "tree");
-  },
-);
-
-test(
-  "native session boundaries discard receipts parked at settlement (cancel-tree)",
-  { timeout: 60_000 },
-  async (t: TestContext) => {
-    await parkedBoundaryOperation(t, "cancel-tree");
-  },
-);

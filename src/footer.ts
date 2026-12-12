@@ -1,4 +1,3 @@
-import { watch } from "node:fs";
 import {
   type ExtensionAPI,
   type ExtensionContext,
@@ -10,7 +9,6 @@ import {
   visibleWidth,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { Effect, Exit } from "effect";
 import {
   isCodexFastEnabled,
   isCodexFastModel,
@@ -24,10 +22,6 @@ import {
   padRight,
 } from "./display.ts";
 import { entryUsage, readContextUsage } from "./pi-context.ts";
-import {
-  resolveGitFileChangesEffect,
-  type GitFileChanges,
-} from "./passive-git-status.ts";
 import { goalElapsedMilliseconds } from "./goal-state.ts";
 import {
   onGoalChange,
@@ -47,139 +41,6 @@ const LEVEL_COLORS: Readonly<Record<ThinkingLevel, ThemeColor>> = {
   xhigh: "thinkingXhigh",
   max: "thinkingMax",
 };
-
-const GIT_STATUS_REFRESH_INTERVAL_MS = 30_000;
-const GIT_STATUS_WATCH_DEBOUNCE_MS = 250;
-const watchIntervalOverride = Number(
-  process.env.KILLEROS_FOOTER_WATCH_INTERVAL_MS,
-);
-const GIT_STATUS_WATCH_INTERVAL_MS =
-  Number.isSafeInteger(watchIntervalOverride) && watchIntervalOverride > 0
-    ? Math.min(watchIntervalOverride, 5_000)
-    : 5_000;
-
-function createGitFileChangesRefresh(
-  resolveChanges: () => Effect.Effect<GitFileChanges | undefined>,
-  onChanges: (changes: GitFileChanges) => void,
-): { request: () => void; dispose: () => void } {
-  let disposed = false;
-  let pending = false;
-  let queued = false;
-  let interrupt: (() => void) | undefined;
-  const drain = Effect.gen(function* () {
-    while (true) {
-      const outcome = yield* Effect.exit(Effect.suspend(resolveChanges));
-      pending = false;
-      if (disposed) return;
-      if (Exit.isSuccess(outcome) && outcome.value !== undefined)
-        onChanges(outcome.value);
-      if (!queued) return;
-      queued = false;
-      pending = true;
-    }
-  });
-  const request = (): void => {
-    if (disposed) return;
-    if (pending) {
-      queued = true;
-      return;
-    }
-    pending = true;
-    const fiber = Effect.runFork(
-      drain.pipe(Effect.catchCause(() => Effect.void)),
-    );
-    interrupt = () => fiber.interruptUnsafe();
-  };
-  return {
-    request,
-    dispose() {
-      disposed = true;
-      queued = false;
-      interrupt?.();
-    },
-  };
-}
-
-type ScheduleFallback = (refresh: () => void, intervalMs: number) => () => void;
-type WatchDirectory = (
-  cwd: string,
-  onChange: () => void,
-  onError: () => void,
-) => () => void;
-type ScheduleDelay = (refresh: () => void, delayMs: number) => () => void;
-
-const scheduleFallback: ScheduleFallback = (refresh, intervalMs) => {
-  const timer = setInterval(refresh, intervalMs);
-  timer.unref?.();
-  return () => clearInterval(timer);
-};
-
-const watchDirectory: WatchDirectory = (cwd, onChange, onError) => {
-  const watcher = watch(cwd, { recursive: true }, onChange);
-  watcher.on("error", onError);
-  return () => watcher.close();
-};
-
-const scheduleDelay: ScheduleDelay = (refresh, delayMs) => {
-  const timer = setTimeout(refresh, delayMs);
-  timer.unref?.();
-  return () => clearTimeout(timer);
-};
-
-export function scheduleGitStatusFallback(
-  refresh: () => void,
-  schedule: ScheduleFallback = scheduleFallback,
-): () => void {
-  return schedule(refresh, GIT_STATUS_REFRESH_INTERVAL_MS);
-}
-
-export function scheduleGitStatusWatch(
-  cwd: string,
-  refresh: () => void,
-  startWatching: WatchDirectory = watchDirectory,
-  schedule: ScheduleDelay = scheduleDelay,
-): () => void {
-  let disposed = false;
-  let coolingDown = false;
-  let queued = false;
-  let stopTimer: (() => void) | undefined;
-  let stopWatching: (() => void) | undefined;
-  const stop = (): void => {
-    if (disposed) return;
-    disposed = true;
-    stopTimer?.();
-    stopTimer = undefined;
-    stopWatching?.();
-    stopWatching = undefined;
-  };
-  const changed = (): void => {
-    if (disposed) return;
-    if (stopTimer) {
-      if (coolingDown) queued = true;
-      return;
-    }
-    stopTimer = schedule(() => {
-      stopTimer = undefined;
-      if (disposed) return;
-      refresh();
-      coolingDown = true;
-      stopTimer = schedule(() => {
-        stopTimer = undefined;
-        coolingDown = false;
-        if (queued) {
-          queued = false;
-          changed();
-        }
-      }, GIT_STATUS_WATCH_INTERVAL_MS);
-    }, GIT_STATUS_WATCH_DEBOUNCE_MS);
-  };
-  try {
-    stopWatching = startWatching(cwd, changed, stop);
-  } catch {
-    disposed = true;
-  }
-  return stop;
-}
 
 export function formatCost(usd: number): string {
   if (!Number.isFinite(usd)) return "$—";
@@ -345,12 +206,6 @@ function formatGoalFooter(state: GoalState | undefined, theme: Theme): string {
   return "";
 }
 
-function formatGitFileChanges(changes: GitFileChanges, theme: Theme): string {
-  const total = changes.modified + changes.added + changes.deleted;
-  if (total === 0) return "";
-  return `${theme.fg("dim", `±${total} [`)}${theme.fg("warning", `~${changes.modified}`)} ${theme.fg("success", `+${changes.added}`)} ${theme.fg("error", `−${changes.deleted}`)}${theme.fg("dim", "]")}`;
-}
-
 export function registerFooter(
   pi: ExtensionAPI,
   goalRuntime: GoalRuntime,
@@ -395,31 +250,10 @@ export function registerFooter(
     thinkingLevel = pi.getThinkingLevel();
     const cwd = formatCwd(ctx.cwd);
 
-    ctx.ui.setFooter((tui, theme, footerData) => {
+    ctx.ui.setFooter((tui, theme) => {
       activeTui = tui;
-      let gitFileChanges: GitFileChanges | undefined;
-      const gitStatus = createGitFileChangesRefresh(
-        () => resolveGitFileChangesEffect(ctx.cwd, ctx.isProjectTrusted()),
-        (changes) => {
-          if (JSON.stringify(changes) === JSON.stringify(gitFileChanges))
-            return;
-          gitFileChanges = changes;
-          tui.requestRender();
-        },
-      );
-      const unsubscribe = footerData.onBranchChange(() => {
-        gitStatus.request();
-        tui.requestRender();
-      });
-      gitStatus.request();
-      const stopWatch = scheduleGitStatusWatch(ctx.cwd, gitStatus.request);
-      const stopFallback = scheduleGitStatusFallback(gitStatus.request);
       return {
         dispose() {
-          unsubscribe();
-          stopWatch();
-          stopFallback();
-          gitStatus.dispose();
           if (activeTui === tui) activeTui = undefined;
         },
         invalidate() {},
@@ -446,7 +280,6 @@ export function registerFooter(
                 detail,
               ),
           );
-          const branch = footerData.getGitBranch();
           const signature = formatModel(
             model,
             theme,
@@ -489,21 +322,12 @@ export function registerFooter(
             selected.right,
             width,
           );
-          const changes = gitFileChanges
-            ? formatGitFileChanges(gitFileChanges, theme)
-            : "";
-          const branchLabel = joinFooterParts(
-            [branch ? theme.fg("dim", branch) : "", changes],
-            theme,
-          );
           const workspaceRight = goal || fullDirectory;
-          const secondaryRow = footerRowFits(branchLabel, workspaceRight, width)
-            ? renderFooterRow(branchLabel, workspaceRight, width)
+          const secondaryRow = footerRowFits("", workspaceRight, width)
+            ? renderFooterRow("", workspaceRight, width)
             : goal
               ? renderFooterRow("", goal, width)
-              : footerRowFits(branchLabel, focusedDirectory, width)
-                ? renderFooterRow(branchLabel, focusedDirectory, width)
-                : renderFooterRow(branchLabel, "", width);
+              : renderFooterRow("", focusedDirectory, width);
           return renderFooter([primaryRow, secondaryRow], width, theme);
         },
       };
