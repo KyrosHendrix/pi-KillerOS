@@ -95,6 +95,10 @@ export const moduleTests = {
     "test/FooterGitSafety.test.ts",
   ],
   "personal-instructions.ts": ["test/PersonalInstructions.e2e.test.ts"],
+  "process-tree.ts": [
+    "test/Hooks.system.test.ts",
+    "test/runtime-receipt-git.e2e.test.ts",
+  ],
   "pi-context.ts": [],
   "question-ui.ts": [
     "test/Question.e2e.test.ts",

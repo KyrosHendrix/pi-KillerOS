@@ -6,11 +6,15 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ### New Features
 
-- Add the Task list: for work with three or more steps, the agent keeps a checklist of pending, running, and completed steps above the editor. It follows the session branch through reloads, tree navigation, and compaction, and T3 Code shows and animates it from the tool's events.
+- Add the Task list: for work with three or more steps, the agent keeps a checklist of pending, running, and completed steps above the editor. It follows the session branch through reloads, tree navigation, and compaction. T3 Code shows each update as an ordinary tool call, not as a checklist.
 
 ### Changed
 
 - Raised the minimum supported Pi version to 1.10.0.
+
+### Fixed
+
+- End the whole Git process tree when a footer or change receipt Git scan times out. With the Git for Windows launcher (`Git\cmd\git.exe`) first on `PATH`, as a default install sets it, the real Git kept running after the five-second deadline, so the scan could hang instead of reporting the status as unavailable.
 
 ## [4.1.2] - 2026-12-05
 

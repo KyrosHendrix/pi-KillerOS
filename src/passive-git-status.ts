@@ -12,6 +12,7 @@ import { lstat, open, readlink } from "node:fs/promises";
 import path from "node:path";
 import { Effect, Schema } from "effect";
 import { hasErrorCode } from "./errors.ts";
+import { terminateWindowsProcessTreeEffect } from "./process-tree.ts";
 
 export const WORKTREE_CONTENT_LIMIT = 128 * 1024 * 1024;
 const PASSIVE_METADATA_ARGS = ["-c", "core.fsmonitor=false"] as const;
@@ -817,9 +818,24 @@ export const runPassiveGitEffect = Effect.fn("passiveGit.runPassiveGit")(
       let stdoutBytes = 0;
       let stderrBytes = 0;
       let failure: PassiveGitFailure | undefined;
+      let terminating = false;
+      const terminate = (): void => {
+        if (terminating) return;
+        terminating = true;
+        const pid = child.pid;
+        if (pid === undefined || child.exitCode !== null || child.signalCode)
+          return void child.kill();
+        Effect.runFork(
+          terminateWindowsProcessTreeEffect(pid).pipe(
+            Effect.flatMap((confirmed) =>
+              confirmed ? Effect.void : Effect.sync(() => child.kill()),
+            ),
+          ),
+        );
+      };
       const timer = setTimeout(() => {
         failure = new PassiveGitFailure("timeout");
-        child.kill();
+        terminate();
       }, GIT_TIMEOUT_MS);
       timer.unref();
       const capture =
@@ -829,7 +845,7 @@ export const runPassiveGitEffect = Effect.fn("passiveGit.runPassiveGit")(
             (isStdout ? stdoutBytes : stderrBytes) + chunk.length;
           if (nextBytes > (isStdout ? stdoutLimit : GIT_OUTPUT_LIMIT)) {
             failure = new PassiveGitFailure("too-large");
-            child.kill();
+            terminate();
             return;
           }
           if (isStdout) stdoutBytes = nextBytes;
@@ -854,7 +870,7 @@ export const runPassiveGitEffect = Effect.fn("passiveGit.runPassiveGit")(
       });
       return Effect.sync(() => {
         clearTimeout(timer);
-        child.kill();
+        terminate();
       });
     });
   },

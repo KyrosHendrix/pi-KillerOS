@@ -17,7 +17,7 @@ _A goal turn settles with its receipt. The footer shows the model, remaining con
 - **Automatic compaction at your threshold.** `/auto-compact 20` compacts when 20% of the context window remains, then resumes the interrupted work.
 - **Receipts.** Every settled request shows its duration, token usage, output speed, and model, plus the files it changed and any tests, lints, or builds it ran.
 - **Session status in the footer.** Model, thinking level, remaining context, session time and cost, Git branch and changes, and goal status.
-- **Task list.** For work with three or more steps, the agent keeps a checklist above the editor and marks each step running or done as it goes. T3 Code shows the same list. The list belongs to the session branch, so it follows reloads, tree navigation, and compaction.
+- **Task list.** For work with three or more steps, the agent keeps a checklist above the editor and marks each step running or done as it goes. T3 Code shows each update as an ordinary tool call, not as a checklist. The list belongs to the session branch, so it follows reloads, tree navigation, and compaction.
 - **Questions in the terminal.** The agent can ask a question with single-select and multi-select answers. You can filter the options or type your own answer.
 - **OpenAI fast mode.** `/codex-fast` asks OpenAI for priority service on eligible models and changes nothing else in the request.
 - **Project hooks and personal instructions.** In a trusted project, run shell commands on tool calls and settled requests, and add private instructions from `AGENTS.local.md`.

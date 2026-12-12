@@ -2694,7 +2694,7 @@ test(
       sockets.add(socket);
       socket.on("close", () => sockets.delete(socket));
     });
-    const marker = path.join(family.directory, "timeout-exit.json");
+    const marker = path.join(family.directory, "git-spawns.jsonl");
     const shortenDeadline = path.join(
       family.directory,
       "shorten-receipt-deadline",
@@ -2720,11 +2720,12 @@ test(
     };
     try {
       initCleanRepository(family.project);
-      const gitBin = path.resolve(
+      const launcher = path.resolve(
         git(family.project, "--exec-path").toString().trim(),
-        "../../bin",
+        "../../../cmd/git.exe",
       );
-      family.env.PATH = `${gitBin}${path.delimiter}${family.env.PATH ?? ""}`;
+      assert.ok(existsSync(launcher), "Git for Windows provides its launcher");
+      family.env.PATH = `${path.dirname(launcher)}${path.delimiter}${family.env.PATH ?? ""}`;
       const config = path.join(family.project, ".git/config");
       const originalConfig = readFileSync(config, "utf8");
       await new Promise<void>((resolve, reject) => {
@@ -2739,11 +2740,8 @@ import {syncBuiltinESMExports} from "node:module";
 const original=cp.spawn;
 cp.spawn=function(file,args,...rest){
  const child=original.call(this,file,args,...rest);
- if(/git(\\.exe)?$/iu.test(String(file)))child.once("exit",(code,signal)=>{
-   if(signal){const output=${JSON.stringify(marker)}+"."+child.pid;
-    fs.writeFileSync(output+".tmp",JSON.stringify({code,signal,pid:child.pid}));
-    fs.renameSync(output+".tmp",output);}
- });
+ if(/git(\\.exe)?$/iu.test(String(file))&&child.pid){fs.appendFileSync(${JSON.stringify(marker)},JSON.stringify({file:String(file),pid:child.pid})+"\\n");
+  child.once("close",()=>fs.appendFileSync(${JSON.stringify(marker)},JSON.stringify({closed:child.pid})+"\\n"));}
  return child;
 };syncBuiltinESMExports();
 const originalSetTimeout=globalThis.setTimeout;
@@ -2763,26 +2761,47 @@ export default function(pi){
       const port = await provider.listen();
       writeProviderConfig(family.agent, port);
       const assertGitKilledThenRelease = async (): Promise<void> => {
-        const completed = readdirSync(family.directory).filter(
-          (name) =>
-            name.startsWith(path.basename(marker) + ".") &&
-            !name.endsWith(".tmp"),
-        );
+        const spawned = readFileSync(marker, "utf8")
+          .trim()
+          .split("\n")
+          .map((line): unknown => JSON.parse(line))
+          .filter(isRecord);
         assert.ok(
-          completed.length > 0,
-          "The native Git timeout terminated its child",
+          spawned.length > 0 &&
+            spawned.some(
+              (child) =>
+                typeof child.file === "string" &&
+                path.relative(child.file, launcher) === "",
+            ),
+          "Passive scans run the Git for Windows launcher first on PATH",
         );
-        for (const name of completed) {
-          const exit: unknown = JSON.parse(
-            readFileSync(path.join(family.directory, name), "utf8"),
-          );
-          assert.ok(isRecord(exit));
-          assert.equal(
-            exit.signal,
-            "SIGTERM",
-            "The real receipt deadline terminates its actual Git child",
-          );
-        }
+        const closed = new Set(
+          spawned.flatMap((entry) =>
+            typeof entry.closed === "number" ? [entry.closed] : [],
+          ),
+        );
+        const pids = spawned.flatMap((child) =>
+          typeof child.pid === "number" && closed.has(child.pid)
+            ? [child.pid]
+            : [],
+        );
+        assert.ok(pids.length > 0, "The timed-out Git scan settled");
+        const survivors = execFileSync(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-Command",
+            `Get-CimInstance Win32_Process -Filter "Name='git.exe'" | Where-Object { @(${pids.join(",")}) -contains $_.ProcessId -or @(${pids.join(",")}) -contains $_.ParentProcessId } | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.ExecutablePath)" }`,
+          ],
+          { windowsHide: true },
+        )
+          .toString()
+          .trim();
+        assert.equal(
+          survivors,
+          "",
+          "The Git timeout ends the launcher and the real Git it started",
+        );
         await closePipe();
       };
       const history = runTurns({
