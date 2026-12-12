@@ -1,4 +1,3 @@
-import path from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -6,17 +5,8 @@ import type {
   ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { StopReason } from "@earendil-works/pi-ai";
-import { Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { WidthCachedComponent } from "./bounded-text.ts";
-import {
-  beginChangeReceipt,
-  disposeChangeReceipts,
-  CHANGE_UNAVAILABLE_REASONS,
-  MAX_RECEIPT_FILES,
-  type ChangeReceiptCollection,
-  type ChangeSummary,
-  type ChangedFile,
-} from "./change-receipt.ts";
 import {
   MAX_RECEIPT_CHECKS,
   parseCheckLabel,
@@ -57,7 +47,6 @@ interface WorkedForEntryDataV4 {
   milliseconds: number;
   outcome: WorkedForOutcome;
   tokens: number;
-  changes: ChangeSummary;
   checks: CheckAttempt[];
   omittedChecks: { passed: number; failed: number };
   model?: string;
@@ -99,94 +88,6 @@ function positiveDuration(value: unknown): value is number {
   return Predicate.isNumber(value) && Number.isFinite(value) && value > 0;
 }
 
-function validPath(value: unknown): value is string {
-  if (!Predicate.isString(value) || value.length === 0 || value.includes("\0"))
-    return false;
-  if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value))
-    return false;
-  return !value.split(/[\\/]/u).includes("..");
-}
-
-function parseFile(value: unknown): ChangedFile | undefined {
-  if (
-    !Predicate.isObject(value) ||
-    !validPath(value.path) ||
-    !integer(value.additions) ||
-    !integer(value.deletions)
-  )
-    return undefined;
-  if (
-    value.detail !== undefined &&
-    value.detail !== "binary" &&
-    value.detail !== "mode"
-  )
-    return undefined;
-  const detail: "binary" | "mode" | undefined =
-    value.detail === "binary" || value.detail === "mode"
-      ? value.detail
-      : undefined;
-  if (detail && (value.additions !== 0 || value.deletions !== 0))
-    return undefined;
-  const shared = {
-    path: value.path,
-    additions: value.additions,
-    deletions: value.deletions,
-    ...(detail ? { detail } : {}),
-  };
-  if (value.kind === "renamed") {
-    if (!validPath(value.previousPath)) return undefined;
-    return { kind: "renamed", previousPath: value.previousPath, ...shared };
-  }
-  if (
-    value.previousPath !== undefined ||
-    (value.kind !== "added" &&
-      value.kind !== "modified" &&
-      value.kind !== "deleted")
-  )
-    return undefined;
-  return { kind: value.kind, ...shared };
-}
-
-function parseChanges(value: unknown): ChangeSummary | undefined {
-  if (!Predicate.isObject(value)) return undefined;
-  if (value.state === "unavailable") {
-    const reason = CHANGE_UNAVAILABLE_REASONS.find(
-      (candidate) => candidate === value.reason,
-    );
-    return reason && { state: "unavailable", reason };
-  }
-  if (
-    value.state !== "available" ||
-    !integer(value.totalFiles) ||
-    !integer(value.additions) ||
-    !integer(value.deletions) ||
-    !integer(value.omittedFiles) ||
-    !Array.isArray(value.files) ||
-    value.files.length > MAX_RECEIPT_FILES
-  )
-    return undefined;
-  const files = value.files.map(parseFile);
-  if (!files.every((file) => file !== undefined)) return undefined;
-  if (value.totalFiles !== files.length + value.omittedFiles) return undefined;
-  if (value.omittedFiles === 0) {
-    if (
-      value.additions !==
-        files.reduce((total, file) => total + file.additions, 0) ||
-      value.deletions !==
-        files.reduce((total, file) => total + file.deletions, 0)
-    )
-      return undefined;
-  }
-  return {
-    state: "available",
-    totalFiles: value.totalFiles,
-    additions: value.additions,
-    deletions: value.deletions,
-    files,
-    omittedFiles: value.omittedFiles,
-  };
-}
-
 function parseModelName(value: unknown): string | undefined {
   if (!Predicate.isString(value) || value.length > 200) return undefined;
   const sanitized = safeTerminalText(value).replaceAll("\n", "").trim();
@@ -208,9 +109,7 @@ function parseV4(
     !isWorkedForOutcome(data.outcome)
   )
     return undefined;
-  const changes = parseChanges(data.changes);
   if (
-    !changes ||
     !Array.isArray(data.checks) ||
     data.checks.length > MAX_RECEIPT_CHECKS ||
     !Predicate.isObject(data.omittedChecks) ||
@@ -256,7 +155,6 @@ function parseV4(
     milliseconds: data.milliseconds,
     outcome: data.outcome,
     tokens: data.tokens,
-    changes,
     checks,
     omittedChecks: {
       passed: data.omittedChecks.passed,
@@ -334,10 +232,6 @@ function parseWorkedForEntryData(
   };
 }
 
-function safePath(value: string): string {
-  return safeTerminalText(value).replaceAll("\n", "⏎");
-}
-
 class WorkedForV4Component extends WidthCachedComponent {
   private readonly data: WorkedForEntryDataV4;
   private readonly expanded: boolean;
@@ -370,23 +264,6 @@ class WorkedForV4Component extends WidthCachedComponent {
     const lines = [
       `${headline}${theme.fg("dim", ` · ${formatWorkedForDuration(data.milliseconds)} · ↑ ${formatTokens(data.tokens)} tokens${speedSuffix}${modelSuffix}`)}`,
     ];
-    if (data.changes.state === "unavailable")
-      lines.push(
-        theme.fg(
-          "dim",
-          data.changes.reason === "head-changed"
-            ? "Changes unavailable · HEAD moved"
-            : "Changes unavailable",
-        ),
-      );
-    else if (data.changes.totalFiles === 0)
-      lines.push(theme.fg("dim", "No files changed"));
-    else {
-      const count = `${data.changes.totalFiles} ${data.changes.totalFiles === 1 ? "file" : "files"}`;
-      lines.push(
-        `${theme.fg("accent", `${width < 40 ? count : `Changed ${count}`}`)}${theme.fg("dim", " · ")}${theme.fg("success", `+${data.changes.additions}`)} ${theme.fg("error", `−${data.changes.deletions}`)}`,
-      );
-    }
     const passed =
       data.checks.filter((check) => check.outcome === "passed").length +
       data.omittedChecks.passed;
@@ -394,55 +271,18 @@ class WorkedForV4Component extends WidthCachedComponent {
       data.checks.filter((check) => check.outcome === "failed").length +
       data.omittedChecks.failed;
     const totalChecks = passed + failed;
-    if (totalChecks === 0) {
-      if (data.changes.state === "available" && data.changes.totalFiles > 0)
-        lines.push(theme.fg("warning", "No check recorded"));
-    } else if (totalChecks === 1) {
+    if (totalChecks === 1) {
       const check = data.checks[0];
       if (check?.outcome === "passed")
         lines.push(theme.fg("success", `Check passed: ${check.label} ✓`));
       else if (check)
         lines.push(theme.fg("error", `Check failed: ${check.label} ×`));
-    } else if (failed === 0) {
+    } else if (totalChecks > 1 && failed === 0) {
       lines.push(theme.fg("success", `Checks: ${passed} passed`));
-    } else {
+    } else if (totalChecks > 1) {
       lines.push(
         `${theme.fg("accent", "Checks:")} ${theme.fg("success", `${passed} passed`)}${theme.fg("dim", " · ")}${theme.fg("error", `${failed} failed`)}`,
       );
-    }
-    if (this.expanded && data.changes.state === "available") {
-      for (const file of data.changes.files) {
-        const marker =
-          file.kind === "added"
-            ? "A"
-            : file.kind === "deleted"
-              ? "D"
-              : file.kind === "renamed"
-                ? "R"
-                : "M";
-        const label =
-          file.kind === "renamed"
-            ? `${safePath(file.previousPath)} → ${safePath(file.path)}`
-            : safePath(file.path);
-        const prefix = `${marker} `;
-        const detail = file.detail
-          ? ` ${file.detail}`
-          : ` +${file.additions} −${file.deletions}`;
-        const labelWidth =
-          width - 1 - visibleWidth(prefix) - visibleWidth(detail);
-        const fittedLabel =
-          labelWidth > 0 ? truncateToWidth(label, labelWidth, "…") : "";
-        const styledDetail = file.detail
-          ? theme.fg("dim", detail)
-          : `${theme.fg("success", ` +${file.additions}`)} ${theme.fg("error", `−${file.deletions}`)}`;
-        lines.push(
-          `${theme.fg("accent", `${prefix}${fittedLabel}`)}${styledDetail}`,
-        );
-      }
-      if (data.changes.omittedFiles > 0)
-        lines.push(
-          theme.fg("dim", `… ${data.changes.omittedFiles} more files`),
-        );
     }
     if (this.expanded) {
       for (const check of data.checks)
@@ -472,7 +312,6 @@ type ActiveReceipt = {
   startedAt: number;
   startedTokens: number | undefined;
   stopReason: StopReason | undefined;
-  collection: Promise<ChangeReceiptCollection>;
   checks: CheckAttempt[];
   omittedChecks: { passed: number; failed: number };
   modelProvider: string | undefined;
@@ -519,24 +358,9 @@ function receiptModelName(
   return resolved;
 }
 
-function fitPayload(data: WorkedForEntryDataV4): WorkedForEntryDataV4 {
-  if (data.changes.state === "unavailable") return data;
-  const changes = { ...data.changes, files: [...data.changes.files] };
-  const fitted = { ...data, changes };
-  while (
-    changes.files.length > 0 &&
-    Buffer.byteLength(JSON.stringify(fitted), "utf8") > MAX_PAYLOAD_BYTES
-  ) {
-    changes.files.pop();
-    changes.omittedFiles += 1;
-  }
-  return fitted;
-}
-
 export function registerWorkedFor(pi: ExtensionAPI): void {
   let active: ActiveReceipt | undefined;
   let lifecycleGeneration = 0;
-  let collectionNoticeShown = false;
 
   pi.registerEntryRenderer<WorkedForEntryData>(
     WORKED_FOR_ENTRY_TYPE,
@@ -566,63 +390,31 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     },
   );
 
-  const resetForBranch = (): Promise<void> =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        lifecycleGeneration += 1;
-        const stale = active;
-        active = undefined;
-        collectionNoticeShown = false;
-        if (stale) {
-          const collection = yield* Effect.tryPromise({
-            try: () => stale.collection,
-            catch: (cause) => cause,
-          });
-          yield* Effect.tryPromise({
-            try: () => collection.dispose(),
-            catch: (cause) => cause,
-          });
-        }
-      }),
-    );
+  const resetForBranch = (): void => {
+    lifecycleGeneration += 1;
+    active = undefined;
+  };
   pi.on("session_start", resetForBranch);
   pi.on("session_tree", resetForBranch);
 
-  pi.on("agent_start", (_event, ctx) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        if (ctx.mode !== "tui" || active || !ctx.isProjectTrusted()) return;
-        const startedAt = yield* Clock.currentTimeMillis;
-        const state: ActiveReceipt = {
-          leafId: ctx.sessionManager.getLeafId(),
-          startedAt,
-          startedTokens: sessionTokenTotal(ctx),
-          stopReason: undefined,
-          collection: beginChangeReceipt(ctx.cwd),
-          checks: [],
-          omittedChecks: { passed: 0, failed: 0 },
-          modelProvider: undefined,
-          modelId: undefined,
-          modelMismatch: false,
-          outputTokens: 0,
-          responseMilliseconds: 0,
-          responseStartedAt: undefined,
-          throughputInvalid: false,
-        };
-        active = state;
-        const collection = yield* Effect.tryPromise({
-          try: () => state.collection,
-          catch: (cause) => cause,
-        });
-        if (active !== state) {
-          yield* Effect.tryPromise({
-            try: () => collection.dispose(),
-            catch: (cause) => cause,
-          });
-        }
-      }),
-    ),
-  );
+  pi.on("agent_start", (_event, ctx) => {
+    if (ctx.mode !== "tui" || active || !ctx.isProjectTrusted()) return;
+    active = {
+      leafId: ctx.sessionManager.getLeafId(),
+      startedAt: Date.now(),
+      startedTokens: sessionTokenTotal(ctx),
+      stopReason: undefined,
+      checks: [],
+      omittedChecks: { passed: 0, failed: 0 },
+      modelProvider: undefined,
+      modelId: undefined,
+      modelMismatch: false,
+      outputTokens: 0,
+      responseMilliseconds: 0,
+      responseStartedAt: undefined,
+      throughputInvalid: false,
+    };
+  });
 
   pi.on("message_start", (event, ctx) => {
     if (ctx.mode !== "tui" || !active || event.message.role !== "assistant")
@@ -692,31 +484,6 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
         const generation = lifecycleGeneration;
         active = undefined;
         const model = receiptModelName(settled, ctx.model);
-        const changes = yield* Effect.tryPromise({
-          try: () =>
-            settled.collection.then((collection) => collection.finish()),
-          catch: (cause) => cause,
-        });
-        if (
-          generation !== lifecycleGeneration ||
-          !ctx.sessionManager
-            .getBranch()
-            .some((entry) => entry.id === settled.leafId)
-        )
-          return;
-        if (
-          changes.state === "unavailable" &&
-          changes.reason !== "not-git" &&
-          changes.reason !== "head-changed" &&
-          changes.reason !== "timeout" &&
-          !collectionNoticeShown
-        ) {
-          collectionNoticeShown = true;
-          ctx.ui.notify(
-            `Change receipt unavailable: ${changes.reason}`,
-            "warning",
-          );
-        }
         const settledTokens = sessionTokenTotal(ctx);
         const outcome = wasAborted(event)
           ? "stopped"
@@ -733,7 +500,14 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
               }
             : {};
         const settledAt = yield* Clock.currentTimeMillis;
-        const data = fitPayload({
+        if (
+          generation !== lifecycleGeneration ||
+          !ctx.sessionManager
+            .getBranch()
+            .some((entry) => entry.id === settled.leafId)
+        )
+          return;
+        const data: WorkedForEntryDataV4 = {
           version: 4,
           milliseconds: Math.max(0, settledAt - settled.startedAt),
           outcome,
@@ -741,12 +515,11 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
             settled.startedTokens === undefined || settledTokens === undefined
               ? 0
               : Math.max(0, settledTokens - settled.startedTokens),
-          changes,
           checks: settled.checks,
           omittedChecks: settled.omittedChecks,
           ...(model ? { model } : {}),
           ...throughput,
-        });
+        };
         yield* Effect.try({
           try: () => {
             pi.appendEntry<WorkedForEntryDataV4>(WORKED_FOR_ENTRY_TYPE, data);
@@ -766,26 +539,8 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     ),
   );
 
-  pi.on("session_shutdown", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        lifecycleGeneration += 1;
-        const stale = active;
-        active = undefined;
-        if (stale) {
-          const collection = yield* Effect.tryPromise({
-            try: () => stale.collection,
-            catch: (cause) => cause,
-          });
-          yield* Effect.tryPromise({
-            try: () => collection.dispose(),
-            catch: (cause) => cause,
-          });
-        }
-        yield* Effect.sync(() => {
-          disposeChangeReceipts();
-        });
-      }),
-    ),
-  );
+  pi.on("session_shutdown", () => {
+    lifecycleGeneration += 1;
+    active = undefined;
+  });
 }

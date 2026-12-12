@@ -6,17 +6,17 @@
 
 KillerOS is a Windows terminal UI for the [Pi coding agent](https://github.com/earendil-works/pi). It adds goals that keep working across turns, handoffs into a fresh session, automatic compaction at a threshold you set, and a receipt for every request. It is for people who already run Pi on Windows and want long tasks to keep moving without re-explaining them.
 
-![KillerOS in Pi: a /goal command, its receipt with duration, tokens, changed files, and a passed check, and the footer with model, context, Git changes, and goal turns](.github/assets/killeros-preview.png)
+![KillerOS in Pi: a /goal command, its receipt with duration, tokens, and a passed check, and the footer with model, context, and goal turns](.github/assets/killeros-preview.png)
 
-_A goal turn settles with its receipt. The footer shows the model, remaining context, Git changes, and goal progress._
+_A goal turn settles with its receipt. The footer shows the model, remaining context, and goal progress._
 
 ## Features
 
 - **Goals that keep going.** `/goal <objective>` starts work that continues turn after turn, through compaction and reloads, until the agent completes it, reports it blocked, or you pause it. Each goal gets 20 turns at a time.
 - **Handoff to a fresh session.** `/handoff [focus]` saves a handoff summary of the current session into a new linked session. Nothing runs there until you send a prompt.
 - **Automatic compaction at your threshold.** `/auto-compact 20` compacts when 20% of the context window remains, then resumes the interrupted work.
-- **Receipts.** Every settled request shows its duration, token usage, output speed, and model, plus the files it changed and any tests, lints, or builds it ran.
-- **Session status in the footer.** Model, thinking level, remaining context, session time and cost, Git branch and changes, and goal status.
+- **Receipts.** Every settled request shows its duration, token usage, output speed, and model, plus any tests, lints, or builds it ran.
+- **Session status in the footer.** Model, thinking level, remaining context, session time and cost, and goal status.
 - **Task list.** For work with three or more steps, the agent keeps a checklist above the editor and marks each step running or done as it goes. T3 Code shows each update as an ordinary tool call, not as a checklist. The list belongs to the session branch, so it follows reloads, tree navigation, and compaction.
 - **Questions in the terminal.** The agent can ask a question with single-select and multi-select answers. You can filter the options or type your own answer.
 - **OpenAI fast mode.** `/codex-fast` asks OpenAI for priority service on eligible models and changes nothing else in the request.
@@ -136,7 +136,7 @@ Project hooks run shell commands on Pi events. Put them in `.pi/killeros-hooks.j
 - `matcher` is an optional regular expression tested against the tool name. Omit it or use `"*"` to match every tool. It is valid only for `tool_call` and `tool_result`.
 - A `tool_call` hook that exits with a nonzero code, or times out, blocks that tool call and shows its output. A failing `tool_result` or `agent_settled` hook is reported and blocks nothing.
 - Each hook receives `KILLEROS_EVENT`, `KILLEROS_TOOL`, and `KILLEROS_PAYLOAD`. The payload is JSON: the tool input for `tool_call`, and `{ "input", "isError" }` for `tool_result`. A payload over 8000 characters arrives as a truncated preview.
-- `agent_settled` hooks run after KillerOS saves the receipt and plays the completion sound, so files a hook edits don't count as the agent's changes. The next goal turn waits for these hooks to finish.
+- `agent_settled` hooks run after KillerOS saves the receipt and plays the completion sound. The next goal turn waits for these hooks to finish.
 
 Personal instructions are private additions to the system prompt. KillerOS appends `AGENTS.local.md` from the project folder, up to 32 KiB. If the file holds a single `@path` line, KillerOS appends that file instead. The path must point inside Pi's agent directory and may start with `~/`. Keep `AGENTS.local.md` out of version control.
 
@@ -237,8 +237,8 @@ node --test --test-force-exit --experimental-strip-types test/RepositoryContract
 | `src/goal-*.ts`          | Goal commands, state, turns, and settlement.                 |
 | `src/auto-compaction.ts` | Automatic compaction and the `/auto-compact` command.        |
 | `src/handoff.ts`         | `/handoff`, with `secret-detector.ts` for credential checks. |
-| `src/worked-for.ts`      | Receipts, with `change-receipt.ts` and `checks.ts`.          |
-| `src/footer.ts`          | The footer, with `passive-git-status.ts` for Git scans.      |
+| `src/worked-for.ts`      | Receipts, with `checks.ts`.                                  |
+| `src/footer.ts`          | The footer.                                                  |
 | `src/shell-ui.ts`        | Header, editor, theme, and working indicator.                |
 | `src/task-list.ts`       | The Task list tool and its widget above the editor.          |
 | `src/hooks.ts`           | Project hooks, trust checks, and process cleanup.            |

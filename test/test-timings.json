@@ -68,24 +68,8 @@
     "Time formatting preserves seconds across unit boundaries in goal and footer displays": 3.8
   },
   "test/Footer.e2e.test.ts": {
-    "Footer Git status keeps the last good counts when repository discovery fails": 4.5,
-    "Footer Git status preserves last good counts through failures and recovers without recreation (recovery)": 5,
-    "Footer Git status renders nothing after a failed initial discovery until it recovers": 1.2,
     "Footer preserves model, context, cost, goal, and priority information across widths": 11,
     "installed Pi terminal updates context capacity and the settings-driven compact hint": 2.2
-  },
-  "test/FooterGitSafety.test.ts": {
-    "an inherited GIT_DIR cannot make a non-repository directory report another repository's changes": 1,
-    "an untrusted project reports no Git status even with changes": 0.5,
-    "the footer counts a hostile repository's changes without running its filters, monitors, or shims": 3.9,
-    "the footer counts an untracked file larger than the receipt content limit without reading it": 0.6
-  },
-  "test/FooterGitSchedule.test.ts": {
-    "footer fallback rescans every 30 seconds until disposed": 0,
-    "footer watch debounces a burst into one scan after 250 ms": 0,
-    "footer watch disposal closes the watcher and cancels the pending scan": 0,
-    "footer watch stops on watcher errors and on disposal": 0,
-    "footer watch throttles sustained changes to one scan per five seconds": 0
   },
   "test/GoalCompletionVerification.e2e.test.ts": {
     "baseline capture rejects a file swapped between inspection and open": 2.1,
@@ -280,13 +264,6 @@
     "Notification completion sound preference lifecycle persists and preserves unrelated settings": 3.6,
     "Notification completion sound rejects malformed settings without saving": 2.5
   },
-  "test/PassiveGitStatus.test.ts": {
-    "a process started on a hidden console keeps Git children on that console without creating files": 0.7,
-    "a process with a console keeps automatic Git children on it": 0,
-    "automatic Git children print untranslated messages whatever locale Pi inherits": 0,
-    "worktree settings fail closed on values Git cannot read as booleans or on incomplete output": 0,
-    "worktree settings follow Git's --get rules for every scope in one read": 0
-  },
   "test/PersonalInstructions.e2e.test.ts": {
     "Personal instruction imports remain inside Pi's agent directory and reject linked files": 2.5,
     "Personal instruction truncation preserves valid UTF-8": 1
@@ -376,44 +353,8 @@
   "test/runtime-print-json.e2e.test.ts": {
     "installed Pi print and JSON preserve trust and reject interactive workflows": 13.1
   },
-  "test/runtime-receipt-conversion.e2e.test.ts": {
-    "native receipt paths agree with Git across the conversion matrix (autocrlf false)": 4.3,
-    "native receipt paths agree with Git across the conversion matrix (autocrlf input)": 3.6,
-    "native receipt paths agree with Git across the conversion matrix (autocrlf true)": 3.7
-  },
-  "test/runtime-receipt-git.e2e.test.ts": {
-    "an agent_settled project hook runs after the receipt, so its file edits stay out of the agent's changes": 2.1,
-    "native receipt timeouts stay quiet and denied timing saves recover": 4.6,
-    "native receipts preserve Windows alias and symlink safety (alias)": 3.3,
-    "native receipts preserve Windows alias and symlink safety (symlink)": 3.1,
-    "real Pi receipts bound diff work and recover after oversized responses": 4.3,
-    "real Pi receipts enforce blob storage limits (aggregate-packed)": 6.2,
-    "real Pi receipts enforce blob storage limits (below-packed)": 2.9,
-    "real Pi receipts enforce blob storage limits (oversized-loose)": 4.2,
-    "real Pi receipts follow nested repositories": 5.9,
-    "real Pi receipts handle reftable repositories and truncated blobs": 3.2,
-    "real Pi receipts handle unborn branches": 3.8,
-    "real Pi receipts ignore inherited Git selectors": 5.1,
-    "real Pi receipts ignore repository-controlled Git code and filters": 9.3,
-    "real Pi receipts leave promised Git blobs unfetched": 3.8,
-    "real Pi receipts reject replaced Git metadata": 8.8,
-    "real Pi receipts reject unsafe Git executables (external-shims)": 4.9,
-    "real Pi receipts reject unsafe Git executables (junction)": 1.2,
-    "real Pi receipts reject unsafe Git executables (none)": 2.5,
-    "real Pi receipts reject unsafe Git executables (repo-shims)": 2.5,
-    "real Pi receipts report response deltas across staged changes, checks, and HEAD moves": 6.8,
-    "real Pi receipts report same-size rewrites with restored mtimes": 5.2,
-    "receipt disables a Git environment filter activated after its native baseline": 2.4,
-    "receipt oversized response resets to an empty next baseline": 2.3,
-    "receipt rejects a loose blob corrupted before collection": 2.7,
-    "receipt restored changes and isolated non-Git projects remain truthful": 4.3,
-    "the Git reader wait holds while a traced Git process runs and through the quiet period after it exits": 0.8
-  },
+  "test/runtime-receipt-conversion.e2e.test.ts": {},
   "test/runtime-receipts.e2e.test.ts": {
-    "native session boundaries discard receipts parked at settlement (cancel-tree)": 2.9,
-    "native session boundaries discard receipts parked at settlement (new)": 3.6,
-    "native session boundaries discard receipts parked at settlement (reload)": 3.4,
-    "native session boundaries discard receipts parked at settlement (tree)": 5.7,
     "real Pi describes saved observed checks without verification claims": 3.2,
     "real Pi JSON mode settles without appending receipts": 1.1,
     "real Pi measures weighted and zero-output receipt timing": 7.7,

@@ -65,57 +65,12 @@ function fixture() {
   writeFileSync(
     extension,
     `import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createRequire } from "node:module";
 export default function (pi: ExtensionAPI) {
   pi.on("project_trust", () => ({ trusted: process.env.SHELL_UNTRUSTED === "1" ? "no" : "yes", remember: false }));
   pi.registerCommand("shell-observe", { description: "Observe native session readiness", handler: (args, ctx) => {
     ctx.ui.notify("shell-observed-" + args + "-trusted=" + ctx.isProjectTrusted() + "-theme=" + ctx.ui.theme.name, "info");
   } });
-  pi.registerCommand("shell-git", { description: "Acknowledge owned external Git callbacks", handler: async (args, ctx) => {
-    const adapter = process.env.SHELL_GIT_ADAPTER;
-    if (!adapter) throw new Error("Shell Git adapter was not configured");
-    const barrier = createRequire(import.meta.url)(adapter);
-    await barrier.finish(args);
-    ctx.ui.notify("shell-git-" + args + "-" + barrier.snapshot(), "info");
-  } });
 }
-`,
-  );
-  const adapter = path.join(directory, "git-barrier.cjs");
-  writeFileSync(
-    adapter,
-    `const cp = require("node:child_process");
-const { syncBuiltinESMExports } = require("node:module");
-const original = cp.execFile;
-const calls = [];
-const immediate = () => new Promise(resolve => setImmediate(resolve));
-cp.execFile = function(file, args, options, callback) {
-  if (!/^(git|git.exe)$/i.test(require("node:path").basename(file)) || !Array.isArray(args) || args.length !== 5 || args[0] !== "-C"
-      || args[1] !== process.env.SHELL_GIT_CWD || args.slice(2).join(" ") !== "rev-parse --abbrev-ref HEAD") {
-    return Reflect.apply(original, this, arguments);
-  }
-  let ready, delivered;
-  const call = { ready: new Promise(resolve => { ready = resolve; }),
-    delivered: new Promise(resolve => { delivered = resolve; }), release: undefined, done: false };
-  calls.push(call);
-  if (process.env.SHELL_GIT_CONFIG) options = { ...options, env: { ...options.env, GIT_CONFIG_GLOBAL: process.env.SHELL_GIT_CONFIG } };
-  return original(file, args, options, (...result) => {
-    const deliver = () => { callback(...result); call.done = true; delivered(); };
-    if (process.env.SHELL_GIT_HOLD === "1" && calls.indexOf(call) === 0) call.release = deliver;
-    else deliver();
-    ready();
-  });
-};
-syncBuiltinESMExports();
-exports.finish = async action => {
-  await Promise.all(calls.map(call => call.ready));
-  if (action === "release") for (const call of calls) { call.release?.(); call.release = undefined; }
-  await Promise.all(calls.filter(call => !call.release).map(call => call.delivered));
-  await immediate();
-  await immediate();
-};
-exports.snapshot = () => "started=" + calls.length + "-completed=" + calls.filter(call => call.done).length;
-process.once("exit", () => { cp.execFile = original; syncBuiltinESMExports(); });
 `,
   );
   const env: NodeJS.ProcessEnv = {
@@ -165,7 +120,7 @@ process.once("exit", () => { cp.execFile = original; syncBuiltinESMExports(); })
       cols: 120,
       rows: 45,
     });
-  return { directory, project, agent, start, adapter };
+  return { directory, project, agent, start };
 }
 
 test(

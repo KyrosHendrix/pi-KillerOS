@@ -26,20 +26,8 @@
   ],
   "test/Footer.e2e.test.ts": [
     "// Model-argument completion can consume the first Enter without executing the command.",
-    "// Corrupting HEAD must not let Git discover the checkout above the fixture.",
     "// The first Enter may accept Pi's argument completion rather than run /model.",
-    "// ConPTY clamps its physical size to at least two columns.",
-    "// Pi's separate startup branch query legitimately exits 128 for an unborn HEAD.",
-    "// Argument completion may consume the first Enter without executing the command.",
-    "// The startup scan's echo may still be reading .git/config, and Windows cannot rename an open file.",
-    "// The startup scan's echo may still be reading .git, and Windows cannot move a directory with an open file."
-  ],
-  "test/FooterGitSafety.test.ts": [
-    "// Windows searches the working directory before PATH unless NoDefaultCurrentDirectoryInExePath is set, so a bare",
-    "// \"git\" run inside the fixture would start the fixture's own shim. Resolve the runner's Git once, from a neutral directory."
-  ],
-  "test/FooterGitSchedule.test.ts": [
-    "// Mock timers start a timer scheduled inside a callback from the end of the current tick, so advance 1 ms at a time."
+    "// ConPTY clamps its physical size to at least two columns."
   ],
   "test/GoalCompletionVerification.e2e.test.ts": [
     "// Windows file IDs exceed 2^53, so numeric inode values can collide for distinct files."
@@ -52,9 +40,6 @@
   ],
   "test/HandoffTerminal.e2e.test.ts": [
     "// A writer may be between truncation and its synchronous write. The next watch event checks the full file."
-  ],
-  "test/PassiveGitStatus.test.ts": [
-    "// Editors start Pi this way: windowsHide gives the child a hidden console of its own."
   ],
   "test/PiExtensionContract.test.ts": [
     "// Observe input while the probe is alive; native PTY exit can discard unread final bytes."

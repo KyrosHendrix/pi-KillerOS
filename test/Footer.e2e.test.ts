@@ -1,14 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
-  rmSync,
   symlinkSync,
-  watch,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -25,7 +21,6 @@ import type {
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
-import { gitReadersFinished } from "./support/GitTrace.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
 
@@ -446,20 +441,14 @@ type FooterFamily = {
   agent: string;
   temporary: string;
   session: string;
-  trace: string;
   env: NodeJS.ProcessEnv;
-  fixtureGitCalls: number;
 };
 
 function isFooterRecord(value: unknown): value is FooterRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function createFooterFamily(
-  name: string,
-  options: { outsideRepository?: boolean; path?: string } = {},
-): FooterFamily {
-  // Corrupting HEAD must not let Git discover the checkout above the fixture.
+function createFooterFamily(name: string): FooterFamily {
   const parent = os.tmpdir();
   const directory = mkdtempSync(path.join(parent, `.killeros-footer-${name}-`));
   const project = path.join(directory, "project");
@@ -467,8 +456,6 @@ function createFooterFamily(
   const temporary = path.join(directory, "tmp");
   const sessions = path.join(directory, "sessions");
   for (const folder of [project, agent, temporary, sessions]) mkdirSync(folder);
-  const trace = path.join(directory, "git-trace2.jsonl");
-  const globalGitConfig = path.join(directory, "empty-git-config");
   const env: NodeJS.ProcessEnv = {
     HOME: directory,
     USERPROFILE: directory,
@@ -476,19 +463,14 @@ function createFooterFamily(
     LOCALAPPDATA: path.join(directory, "localappdata"),
     TEMP: temporary,
     TMP: temporary,
-    PATH: options.path ?? process.env.PATH ?? "",
+    PATH: process.env.PATH ?? "",
     PI_CODING_AGENT_DIR: agent,
     PI_OFFLINE: "1",
     PI_SKIP_VERSION_CHECK: "1",
     PI_TELEMETRY: "0",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: globalGitConfig,
-    GIT_TRACE2_EVENT: trace,
-    KILLEROS_FOOTER_WATCH_INTERVAL_MS: "500",
     TERM: "xterm-256color",
     COLORTERM: "truecolor",
   };
-  writeFileSync(globalGitConfig, "", "utf8");
   for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
     const value = Object.entries(process.env).find(
       ([entry]) => entry.toLowerCase() === key.toLowerCase(),
@@ -502,9 +484,7 @@ function createFooterFamily(
     agent,
     temporary,
     session: path.join(sessions, "footer.jsonl"),
-    trace,
     env,
-    fixtureGitCalls: 0,
   };
 }
 
@@ -912,9 +892,7 @@ test(
   "Footer preserves model, context, cost, goal, and priority information across widths",
   { timeout: 240_000 },
   async (t: TestContext) => {
-    const family = createFooterFamily("information", {
-      outsideRepository: true,
-    });
+    const family = createFooterFamily("information");
     const readTarget = path.join(family.project, "footer-read.txt");
     writeFileSync(readTarget, "real Pi read-tool content\n", "utf8");
     const provider = new FooterFixtureProvider(readTarget);
@@ -1665,7 +1643,6 @@ test(
           pi: piVersion,
           providerRequests: provider.requests.length,
           piLaunches,
-          fixtureGitCalls: family.fixtureGitCalls,
           providerErrors: provider.errors.map(String),
           terminalClose,
           terminal: terminal?.diagnostics(),
@@ -1681,7 +1658,6 @@ test(
     );
     assert.equal(piLaunches, 1);
     assert.equal(providerClosed, true);
-    assert.equal(family.fixtureGitCalls, 0);
     assert.ok(terminal);
     const terminalCleanup = footerTerminalCleanup(terminal);
     assert.equal(terminalCleanup.exitCode, 0);
@@ -1690,7 +1666,6 @@ test(
       JSON.stringify({
         piLaunches,
         providerRequests: provider.requests.length,
-        fixtureGitCalls: family.fixtureGitCalls,
         terminalClose,
         terminalCleanup,
         providerClosed,
@@ -1699,365 +1674,6 @@ test(
     );
   },
 );
-
-type FooterTraceEvent = {
-  event: string;
-  sid?: string;
-  time?: string;
-  argv?: string[];
-  code?: number;
-};
-
-function readFooterTrace(trace: string): FooterTraceEvent[] {
-  let contents: string;
-  try {
-    contents = readFileSync(trace, "utf8");
-  } catch (error) {
-    if (isFooterRecord(error) && error.code === "ENOENT") return [];
-    throw error;
-  }
-  const complete = contents.endsWith("\n")
-    ? contents
-    : contents.slice(0, contents.lastIndexOf("\n") + 1);
-  const events: FooterTraceEvent[] = [];
-  for (const line of complete.split(/\r?\n/u)) {
-    if (!line) continue;
-    const value: unknown = JSON.parse(line);
-    assert.ok(isFooterRecord(value));
-    const event = value.event;
-    if (typeof event !== "string") continue;
-    const sid = value.sid;
-    const time = value.time;
-    const argv = value.argv;
-    const code = value.code;
-    events.push({
-      event,
-      ...(typeof sid === "string" ? { sid } : {}),
-      ...(typeof time === "string" ? { time } : {}),
-      ...(Array.isArray(argv) &&
-      argv.every((item): item is string => typeof item === "string")
-        ? { argv }
-        : {}),
-      ...(typeof code === "number" ? { code } : {}),
-    });
-  }
-  return events;
-}
-
-function footerGitStarts(
-  events: readonly FooterTraceEvent[],
-): FooterTraceEvent[] {
-  return events.filter((event) => event.event === "start");
-}
-
-function footerScannerStarts(
-  events: readonly FooterTraceEvent[],
-): FooterTraceEvent[] {
-  return footerGitStarts(events).filter(
-    ({ argv = [] }) =>
-      (argv.includes("--path-format=absolute") &&
-        argv.includes("--show-toplevel")) ||
-      argv.includes("core.fsmonitor=false") ||
-      (argv.includes("ls-tree") && argv.includes("--full-tree")),
-  );
-}
-
-function footerRootScanStarts(
-  events: readonly FooterTraceEvent[],
-): FooterTraceEvent[] {
-  return footerScannerStarts(events).filter(
-    ({ argv = [] }) =>
-      argv.includes("--path-format=absolute") &&
-      argv.includes("--show-toplevel"),
-  );
-}
-
-function footerGitExits(
-  events: readonly FooterTraceEvent[],
-): FooterTraceEvent[] {
-  return events.filter((event) => event.event === "exit");
-}
-
-function footerRootScanCount(events: readonly FooterTraceEvent[]): number {
-  return footerRootScanStarts(events).length;
-}
-
-async function waitForFooterTrace(
-  trace: string,
-  predicate: (events: readonly FooterTraceEvent[]) => boolean,
-  signal: AbortSignal,
-  timeoutMs = 20_000,
-): Promise<FooterTraceEvent[]> {
-  if (signal.aborted)
-    throw new Error("Footer Git trace wait cancelled", {
-      cause: signal.reason,
-    });
-  const current = readFooterTrace(trace);
-  if (predicate(current)) return current;
-  return await new Promise<FooterTraceEvent[]>((resolve, reject) => {
-    let watcher: ReturnType<typeof watch> | undefined;
-    const clean = (): void => {
-      clearTimeout(timer);
-      watcher?.close();
-      signal.removeEventListener("abort", abort);
-    };
-    const fail = (error: unknown): void => {
-      clean();
-      reject(
-        error instanceof Error
-          ? error
-          : new Error("Footer Git trace wait failed", { cause: error }),
-      );
-    };
-    const check = (): void => {
-      try {
-        const events = readFooterTrace(trace);
-        if (predicate(events)) {
-          clean();
-          resolve(events);
-        }
-      } catch (error) {
-        fail(error);
-      }
-    };
-    const abort = (): void =>
-      fail(
-        new Error("Footer Git trace wait cancelled", { cause: signal.reason }),
-      );
-    const timer = setTimeout(
-      () => fail(new Error(`Timed out waiting for footer Git trace: ${trace}`)),
-      timeoutMs,
-    );
-    signal.addEventListener("abort", abort, { once: true });
-    try {
-      watcher = watch(
-        path.dirname(trace),
-        { persistent: false },
-        (_event, filename) => {
-          if (filename === null || filename.toString() === path.basename(trace))
-            check();
-        },
-      );
-    } catch (error) {
-      fail(error);
-      return;
-    }
-    check();
-  });
-}
-
-function footerGitFailureCount(events: readonly FooterTraceEvent[]): number {
-  // Pi's separate startup branch query legitimately exits 128 for an unborn HEAD.
-  const nativeBranchQueries = new Set(
-    footerGitStarts(events)
-      .filter(
-        (event) =>
-          event.argv?.includes("--abbrev-ref") && event.argv.includes("HEAD"),
-      )
-      .map((event) => event.sid),
-  );
-  return footerGitExits(events).filter(
-    (event) =>
-      !nativeBranchQueries.has(event.sid) &&
-      event.code !== undefined &&
-      event.code !== 0,
-  ).length;
-}
-
-const footerScanCommands = 5;
-
-async function waitForFooterGitScan(
-  trace: string,
-  before: readonly FooterTraceEvent[],
-  signal: AbortSignal,
-  options: {
-    outcome: "success" | "failure";
-    repository: "present" | "absent";
-    committed?: boolean;
-    count?: number;
-    timeoutMs?: number;
-  },
-): Promise<FooterTraceEvent[]> {
-  const count = options.count ?? 1;
-  const minimumScans = footerRootScanCount(before) + count;
-  const startsBefore = footerGitStarts(before).length;
-  const failuresBefore = footerGitFailureCount(before);
-  const commandsPerScan =
-    options.repository === "absent" || options.outcome === "failure"
-      ? 1
-      : footerScanCommands + (options.committed ? 1 : 0);
-  return await waitForFooterTrace(
-    trace,
-    (events) => {
-      const starts = footerGitStarts(events);
-      const exits = footerGitExits(events);
-      if (
-        footerRootScanCount(events) < minimumScans ||
-        starts.length < startsBefore + commandsPerScan * count ||
-        starts.length !== exits.length
-      )
-        return false;
-      const failures = footerGitFailureCount(events);
-      if (options.outcome === "success") return failures === failuresBefore;
-      if (failures <= failuresBefore) return false;
-      if (options.repository === "absent") return true;
-      const rootStarts = starts.filter(
-        (event) => event.argv?.includes("--show-toplevel") === true,
-      );
-      const targetRoot = rootStarts[minimumScans - 1];
-      const rootExit =
-        targetRoot?.sid === undefined
-          ? undefined
-          : exits.find((event) => event.sid === targetRoot.sid);
-      return (
-        (rootExit?.code !== undefined && rootExit.code !== 0) ||
-        starts.length >= startsBefore + footerScanCommands
-      );
-    },
-    signal,
-    options.timeoutMs ?? 20_000,
-  );
-}
-
-function footerGitEnvironment(family: FooterFamily): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    HOME: family.directory,
-    USERPROFILE: family.directory,
-    TEMP: family.temporary,
-    TMP: family.temporary,
-    PATH: process.env.PATH ?? "",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: path.join(family.directory, "empty-git-config"),
-  };
-  for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
-    const value = Object.entries(process.env).find(
-      ([entry]) => entry.toLowerCase() === key.toLowerCase(),
-    )?.[1];
-    if (value !== undefined) env[key] = value;
-  }
-  return env;
-}
-
-function footerGit(
-  family: FooterFamily,
-  cwd: string,
-  ...args: string[]
-): string {
-  family.fixtureGitCalls += 1;
-  const env = footerGitEnvironment(family);
-  delete env.GIT_TRACE2_EVENT;
-  const gitDirectory = systemGitDirectories[0];
-  assert.ok(
-    gitDirectory,
-    "Fixture preparation requires an absolute system Git",
-  );
-  return execFileSync(
-    path.join(gitDirectory, "git.exe"),
-    [
-      "-C",
-      cwd,
-      "-c",
-      "core.fsmonitor=false",
-      "-c",
-      "filter.tripwire.clean=",
-      "-c",
-      "user.name=KillerOS Footer Fixture",
-      "-c",
-      "user.email=footer@fixture.invalid",
-      ...args,
-    ],
-    {
-      cwd,
-      env,
-      encoding: "utf8",
-      maxBuffer: 4 * 1024 * 1024,
-    },
-  );
-}
-
-function initFooterRepository(
-  family: FooterFamily,
-  cwd = family.project,
-): void {
-  footerGit(family, cwd, "init", "--quiet", "--initial-branch=main");
-}
-
-function writePassiveFooterConfig(agent: string): void {
-  writeFooterSettings(agent);
-  writeFileSync(
-    path.join(agent, "models.json"),
-    JSON.stringify({
-      providers: {
-        "footer-local": {
-          baseUrl: "http://127.0.0.1:1/v1",
-          api: "openai-completions",
-          apiKey: "footer-no-request-fixture-only",
-          models: [
-            {
-              id: "local",
-              name: "footer local",
-              reasoning: false,
-              input: ["text"],
-              contextWindow: 200_000,
-              maxTokens: 2_000,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            },
-          ],
-        },
-      },
-    }),
-    "utf8",
-  );
-}
-
-function startFooterTerminal(
-  family: FooterFamily,
-  options: {
-    model?: string;
-    cwd?: string;
-    extension?: string;
-    trusted?: boolean;
-    cols?: number;
-  } = {},
-): PiTerminalProcess {
-  return new PiTerminalProcess({
-    file: nodeExecutable(),
-    args: footerCliArgs(
-      family,
-      options.model ?? "footer-local/local",
-      options.extension,
-      { trusted: options.trusted },
-    ),
-    cwd: options.cwd ?? family.project,
-    env: family.env,
-    cols: options.cols ?? 120,
-    rows: 34,
-  });
-}
-
-function footerRenderedGitLine(screen: string): string {
-  return screen.match(/±\d+ \[~\d+ \+\d+ −\d+\]/u)?.[0] ?? "";
-}
-
-async function waitForFooterFailureBarrier(
-  terminal: PiTerminalProcess,
-  signal: AbortSignal,
-  expectedGitLine: string,
-): Promise<string> {
-  const after = terminal.sequence;
-  await submitFooterText(terminal, "/goal pause", signal);
-  // Argument completion may consume the first Enter without executing the command.
-  terminal.write(enter);
-  return await terminal.waitForScreen(
-    (screen) =>
-      screen.includes("No goal is set") &&
-      !screen
-        .split("\n")
-        .some((line) => line.includes("❯") && line.includes("/goal pause")) &&
-      footerRenderedGitLine(screen) === expectedGitLine,
-    { signal, after },
-  );
-}
 
 function footerRawOutput(terminal: PiTerminalProcess): string {
   const diagnostics: unknown = JSON.parse(terminal.diagnostics());
@@ -2079,407 +1695,3 @@ function footerTerminalCleanup(terminal: PiTerminalProcess): {
   assert.ok(typeof nativeResourcesCreated === "number");
   return { exitCode, nativeResources, nativeResourcesCreated };
 }
-
-const systemGitSearchPath =
-  Object.entries(process.env).find(
-    ([key]) => key.toLowerCase() === "path",
-  )?.[1] ?? "";
-const systemGitDirectories = systemGitSearchPath
-  .split(path.delimiter)
-  .filter(
-    (directory) =>
-      path.isAbsolute(directory) && existsSync(path.join(directory, "git.exe")),
-  );
-
-async function footerRecovery(
-  t: TestContext,
-  body: (harness: {
-    createFamily: (
-      ...args: Parameters<typeof createFooterFamily>
-    ) => FooterFamily;
-    startTerminal: (
-      ...args: Parameters<typeof startFooterTerminal>
-    ) => PiTerminalProcess;
-    screens: Record<string, string>;
-  }) => Promise<void>,
-): Promise<void> {
-  const families: FooterFamily[] = [];
-  const terminals: PiTerminalProcess[] = [];
-  const cleanupFailures: unknown[] = [];
-  const screens: Record<string, string> = {};
-  let failure: unknown;
-  try {
-    await body({
-      createFamily: (...args) => {
-        const family = createFooterFamily(...args);
-        families.push(family);
-        return family;
-      },
-      startTerminal: (...args) => {
-        const terminal = startFooterTerminal(...args);
-        terminals.push(terminal);
-        return terminal;
-      },
-      screens,
-    });
-  } catch (error) {
-    failure = error;
-  } finally {
-    for (const terminal of [...terminals].reverse()) {
-      try {
-        const result = await terminal.close();
-        if (result.code !== 0 || result.forced || result.failure)
-          cleanupFailures.push(
-            new Error(
-              `Footer recovery terminal cleanup: ${JSON.stringify(result)}`,
-            ),
-          );
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
-    }
-  }
-  const piLaunches = terminals.length;
-  if (failure !== undefined || cleanupFailures.length > 0) {
-    throwScenarioFailure({
-      directory: families[0]?.directory ?? repositoryRoot,
-      message: "Footer recovery E2E failed",
-      errors: [...(failure === undefined ? [] : [failure]), ...cleanupFailures],
-      diagnostics: JSON.stringify({
-        directories: families.map((family) => family.directory),
-        platform: process.platform,
-        node: process.version,
-        pi: piVersion,
-        piLaunches,
-        gitStarts: families.map(
-          (family) => footerGitStarts(readFooterTrace(family.trace)).length,
-        ),
-        gitExits: families.map(
-          (family) => footerGitExits(readFooterTrace(family.trace)).length,
-        ),
-        screens,
-        terminals: terminals.map((terminal) => terminal.diagnostics()),
-      }),
-    });
-  }
-  assert.equal(piLaunches, 1, "Each FT-04 history launches Pi once");
-  const familyCounts = families.map((family) => ({
-    name: family.name,
-    piLaunchedGitChildren: footerGitStarts(readFooterTrace(family.trace))
-      .length,
-    scannerStarts: footerScannerStarts(readFooterTrace(family.trace)).length,
-    fixtureGitCalls: family.fixtureGitCalls,
-  }));
-  const terminalCleanup = terminals.map(footerTerminalCleanup);
-  assert.ok(
-    terminalCleanup.every(
-      ({ exitCode, nativeResources }) =>
-        exitCode === 0 && nativeResources === 0,
-    ),
-    "All FT-04 Pi terminals exit naturally and release native resources",
-  );
-  for (const family of families)
-    await removeDirectoryEventually(family.directory);
-  const scratchDirectoriesRemoved = families.map((family) => ({
-    directory: family.directory,
-    removed: !existsSync(family.directory),
-  }));
-  assert.ok(
-    scratchDirectoriesRemoved.every(({ removed }) => removed),
-    "Every FT-04 scratch directory is removed",
-  );
-  const fixtureGitCalls = familyCounts.reduce(
-    (total, family) => total + family.fixtureGitCalls,
-    0,
-  );
-  t.diagnostic(
-    JSON.stringify({
-      providerRequests: 0,
-      providerRequestBasis:
-        "No model prompt is submitted; no provider server is configured",
-      piLaunches,
-      families: familyCounts,
-      fixtureGitCalls,
-      terminalCleanup,
-      scratchDirectoriesRemoved,
-    }),
-  );
-}
-
-test(
-  "Footer Git status preserves last good counts through failures and recovers without recreation (recovery)",
-  { timeout: 120_000 },
-  async (t: TestContext) => {
-    await footerRecovery(
-      t,
-      async ({ createFamily, startTerminal, screens }) => {
-        const recovery = createFamily("recovery");
-        initFooterRepository(recovery);
-        const tracked = path.join(recovery.project, "tracked.txt");
-        const added = path.join(recovery.project, "added.txt");
-        writeFileSync(tracked, "baseline\n", "utf8");
-        footerGit(recovery, recovery.project, "add", ".");
-        footerGit(
-          recovery,
-          recovery.project,
-          "commit",
-          "--quiet",
-          "-m",
-          "footer recovery baseline",
-        );
-        writeFileSync(tracked, "changed\n", "utf8");
-        writeFileSync(added, "new\n", "utf8");
-        writePassiveFooterConfig(recovery.agent);
-
-        const recoveryBefore = readFooterTrace(recovery.trace);
-        const recoveryTerminal = startTerminal(recovery);
-        const recoveryStartupSequence = recoveryTerminal.sequence;
-        screens.recoveryStartup = await recoveryTerminal.waitForScreen(
-          (screen) => screen.includes("KillerOS") && footerLine(screen) !== "",
-          { signal: t.signal },
-        );
-        let events = await waitForFooterGitScan(
-          recovery.trace,
-          recoveryBefore,
-          t.signal,
-          { outcome: "success", repository: "present", committed: true },
-        );
-        screens.recoveryDirty = await recoveryTerminal.waitForScreen(
-          (screen) => /±2 \[~1 \+1 −0\]/u.test(footerRenderedGitLine(screen)),
-          { signal: t.signal, after: recoveryStartupSequence },
-        );
-
-        // The startup scan's echo may still be reading .git/config, and Windows cannot rename an open file.
-        await gitReadersFinished(recovery.trace, t.signal);
-        const recoveryBeforeConfigFailure = readFooterTrace(recovery.trace);
-        const recoveryGitConfig = path.join(recovery.project, ".git", "config");
-        const savedRecoveryGitConfig = path.join(
-          recovery.directory,
-          "saved-git-config",
-        );
-        renameSync(recoveryGitConfig, savedRecoveryGitConfig);
-        mkdirSync(recoveryGitConfig);
-        writeFileSync(tracked, "changed\n", "utf8");
-        events = await waitForFooterGitScan(
-          recovery.trace,
-          recoveryBeforeConfigFailure,
-          t.signal,
-          { outcome: "failure", repository: "present" },
-        );
-        screens.configFailure = await waitForFooterFailureBarrier(
-          recoveryTerminal,
-          t.signal,
-          "±2 [~1 +1 −0]",
-        );
-        assert.match(
-          footerRenderedGitLine(screens.configFailure),
-          /±2 \[~1 \+1 −0\]/u,
-          "A malformed typed Git setting leaves the last successful counts in place",
-        );
-
-        const recoveryBeforeRestore = events;
-        rmSync(recoveryGitConfig, { recursive: true, force: true });
-        renameSync(savedRecoveryGitConfig, recoveryGitConfig);
-        events = await waitForFooterGitScan(
-          recovery.trace,
-          recoveryBeforeRestore,
-          t.signal,
-          { outcome: "success", repository: "present", committed: true },
-        );
-        assert.match(
-          footerRenderedGitLine(recoveryTerminal.screen()),
-          /±2 \[~1 \+1 −0\]/u,
-        );
-
-        const recoveryBeforeCommit = events;
-        const beforeCleanRender = recoveryTerminal.sequence;
-        footerGit(recovery, recovery.project, "add", "-A");
-        footerGit(
-          recovery,
-          recovery.project,
-          "commit",
-          "--quiet",
-          "-m",
-          "clean footer recovery",
-        );
-        writeFileSync(tracked, "changed\n", "utf8");
-        events = await waitForFooterGitScan(
-          recovery.trace,
-          recoveryBeforeCommit,
-          t.signal,
-          { outcome: "success", repository: "present", committed: true },
-        );
-        screens.cleanRecovery = await recoveryTerminal.waitForScreen(
-          (screen) => footerRenderedGitLine(screen) === "",
-          { signal: t.signal, after: beforeCleanRender },
-        );
-        assert.equal(
-          footerRenderedGitLine(screens.cleanRecovery),
-          "",
-          "A successful clean scan replaces the last good dirty counts",
-        );
-        assert.deepEqual(await recoveryTerminal.close(), {
-          code: 0,
-          forced: false,
-        });
-      },
-    );
-  },
-);
-
-test(
-  "Footer Git status keeps the last good counts when repository discovery fails",
-  { timeout: 120_000 },
-  async (t: TestContext) => {
-    await footerRecovery(
-      t,
-      async ({ createFamily, startTerminal, screens }) => {
-        const discovery = createFamily("discovery", {
-          outsideRepository: true,
-        });
-        initFooterRepository(discovery);
-        const discoveryTracked = path.join(discovery.project, "tracked.txt");
-        writeFileSync(discoveryTracked, "baseline\n", "utf8");
-        footerGit(discovery, discovery.project, "add", ".");
-        footerGit(
-          discovery,
-          discovery.project,
-          "commit",
-          "--quiet",
-          "-m",
-          "footer discovery baseline",
-        );
-        writeFileSync(discoveryTracked, "dirty\n", "utf8");
-        writePassiveFooterConfig(discovery.agent);
-
-        const discoveryBefore = readFooterTrace(discovery.trace);
-        const discoveryTerminal = startTerminal(discovery);
-        const discoveryStartupSequence = discoveryTerminal.sequence;
-        screens.discoveryStartup = await discoveryTerminal.waitForScreen(
-          (screen) => screen.includes("KillerOS") && footerLine(screen) !== "",
-          { signal: t.signal },
-        );
-        let events = await waitForFooterGitScan(
-          discovery.trace,
-          discoveryBefore,
-          t.signal,
-          { outcome: "success", repository: "present", committed: true },
-        );
-        screens.discoveryDirty = await discoveryTerminal.waitForScreen(
-          (screen) => /±1 \[~1 \+0 −0\]/u.test(footerRenderedGitLine(screen)),
-          { signal: t.signal, after: discoveryStartupSequence },
-        );
-
-        // The startup scan's echo may still be reading .git, and Windows cannot move a directory with an open file.
-        await gitReadersFinished(discovery.trace, t.signal);
-        const discoveryBeforeFailure = readFooterTrace(discovery.trace);
-        const removedGitDirectory = path.join(
-          discovery.directory,
-          "saved-git-directory",
-        );
-        renameSync(path.join(discovery.project, ".git"), removedGitDirectory);
-        writeFileSync(discoveryTracked, "dirty\n", "utf8");
-        events = await waitForFooterGitScan(
-          discovery.trace,
-          discoveryBeforeFailure,
-          t.signal,
-          { outcome: "failure", repository: "absent" },
-        );
-        screens.discoveryFailure = await waitForFooterFailureBarrier(
-          discoveryTerminal,
-          t.signal,
-          "±1 [~1 +0 −0]",
-        );
-        assert.match(
-          footerRenderedGitLine(screens.discoveryFailure),
-          /±1 \[~1 \+0 −0\]/u,
-          "Failed repository discovery keeps the last successful result instead of showing clean",
-        );
-        assert.ok(
-          footerGitFailureCount(events) >
-            footerGitFailureCount(discoveryBeforeFailure),
-          "The unavailable discovery reached the selected system Git process",
-        );
-        assert.deepEqual(await discoveryTerminal.close(), {
-          code: 0,
-          forced: false,
-        });
-      },
-    );
-  },
-);
-
-test(
-  "Footer Git status renders nothing after a failed initial discovery until it recovers",
-  { timeout: 120_000 },
-  async (t: TestContext) => {
-    await footerRecovery(
-      t,
-      async ({ createFamily, startTerminal, screens }) => {
-        const initialUnavailable = createFamily("initial-unavailable", {
-          outsideRepository: true,
-        });
-        writePassiveFooterConfig(initialUnavailable.agent);
-        const unavailableBefore = readFooterTrace(initialUnavailable.trace);
-        const unavailableTerminal = startTerminal(initialUnavailable);
-        screens.unavailableStartup = await unavailableTerminal.waitForScreen(
-          (screen) => screen.includes("KillerOS") && footerLine(screen) !== "",
-          { signal: t.signal },
-        );
-        let events = await waitForFooterGitScan(
-          initialUnavailable.trace,
-          unavailableBefore,
-          t.signal,
-          { outcome: "failure", repository: "absent" },
-        );
-        screens.unavailableFailure = await waitForFooterFailureBarrier(
-          unavailableTerminal,
-          t.signal,
-          "",
-        );
-        assert.equal(
-          footerRenderedGitLine(screens.unavailableFailure),
-          "",
-          "A failed initial discovery is not rendered as a clean repository",
-        );
-
-        const unavailableBeforeRecovery = events;
-        const beforeUnavailableRecoveryRender = unavailableTerminal.sequence;
-        const staging = path.join(
-          initialUnavailable.directory,
-          "staging-repository",
-        );
-        mkdirSync(staging);
-        initFooterRepository(initialUnavailable, staging);
-        renameSync(
-          path.join(staging, ".git"),
-          path.join(initialUnavailable.project, ".git"),
-        );
-        writeFileSync(
-          path.join(initialUnavailable.project, "recovered.txt"),
-          "available after startup\n",
-          "utf8",
-        );
-        events = await waitForFooterGitScan(
-          initialUnavailable.trace,
-          unavailableBeforeRecovery,
-          t.signal,
-          { outcome: "success", repository: "present", committed: false },
-        );
-        screens.unavailableRecovery = await unavailableTerminal.waitForScreen(
-          (screen) => /±1 \[~0 \+1 −0\]/u.test(footerRenderedGitLine(screen)),
-          { signal: t.signal, after: beforeUnavailableRecoveryRender },
-        );
-        assert.match(
-          footerRenderedGitLine(screens.unavailableRecovery),
-          /±1 \[~0 \+1 −0\]/u,
-          "The same footer instance recovers after an unavailable first refresh",
-        );
-        assert.deepEqual(await unavailableTerminal.close(), {
-          code: 0,
-          forced: false,
-        });
-      },
-    );
-  },
-);

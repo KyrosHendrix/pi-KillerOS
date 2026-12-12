@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createServer, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import {
@@ -13,7 +12,6 @@ import {
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { passiveGitCommand, passiveGitEnv } from "../src/passive-git-status.ts";
 import { parseGoalState } from "../src/goal-state.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { materializePackedConsumer } from "./support/PackedPackage.ts";
@@ -71,52 +69,12 @@ function isolatedFixtureEnvironment(directory: string): NodeJS.ProcessEnv {
   env.APPDATA = path.join(directory, "appdata");
   env.LOCALAPPDATA = path.join(directory, "localappdata");
   const temporaryDirectory = path.join(directory, "tmp");
-  const emptyGitConfig = path.join(directory, "empty-git-config");
   env.TEMP = temporaryDirectory;
   env.TMP = temporaryDirectory;
-  env.GIT_CONFIG_GLOBAL = emptyGitConfig;
-  env.GIT_CONFIG_SYSTEM = emptyGitConfig;
-  env.GIT_CONFIG_NOSYSTEM = "1";
-  env.GIT_OPTIONAL_LOCKS = "0";
-  env.GIT_NO_LAZY_FETCH = "1";
   mkdirSync(env.APPDATA, { recursive: true });
   mkdirSync(env.LOCALAPPDATA, { recursive: true });
   mkdirSync(temporaryDirectory, { recursive: true });
-  writeFileSync(emptyGitConfig, "");
   return env;
-}
-
-function initializeFixtureRepository(
-  cwd: string,
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  const git = passiveGitCommand(cwd, env);
-  assert.ok(
-    git,
-    "The fixture needs an absolute Git executable outside its repository",
-  );
-  const gitEnv = passiveGitEnv(env);
-  execFileSync(git, ["init", "--quiet"], { cwd, env: gitEnv, timeout: 15_000 });
-  const discoveredGit = passiveGitCommand(cwd, env);
-  assert.ok(
-    discoveredGit,
-    "The passive scanner must resolve Git after fixture initialization",
-  );
-  const discoveredRoot = realpathSync.native(
-    execFileSync(discoveredGit, ["rev-parse", "--show-toplevel"], {
-      cwd,
-      env: gitEnv,
-      encoding: "utf8",
-      timeout: 15_000,
-    }).trim(),
-  );
-  const fixtureRoot = realpathSync.native(cwd);
-  assert.equal(
-    discoveredRoot.toLowerCase(),
-    fixtureRoot.toLowerCase(),
-    "KillerOS passive Git scans must resolve to the disposable fixture root",
-  );
-  return discoveredGit;
 }
 
 function packageVersion(packageName: string): string {
@@ -158,7 +116,7 @@ test(
     const sessionFile = path.join(directory, "terminal.jsonl");
     const requests: string[] = [];
     const faults: string[] = [];
-    let sourceRevision = "unavailable";
+    const sourceRevision = "unavailable";
     const piVersions = {
       ai: packageVersion("@earendil-works/pi-ai"),
       codingAgent: packageVersion("@earendil-works/pi-coding-agent"),
@@ -313,12 +271,6 @@ test(
     try {
       for (const location of [agentDirectory, project])
         mkdirSync(location, { recursive: true });
-      const git = initializeFixtureRepository(project, env);
-      sourceRevision = execFileSync(
-        git,
-        ["-C", repositoryRoot, "rev-parse", "HEAD"],
-        { env, encoding: "utf8", timeout: 10_000 },
-      ).trim();
       capability = new PiTerminalProcess({
         file: nodeExecutable(),
         args: [
@@ -411,7 +363,7 @@ test(
           },
         }),
       );
-      env.PATH = [path.dirname(git), nodeDirectory()].join(path.delimiter);
+      env.PATH = nodeDirectory();
       cliPath = path.join(
         repositoryRoot,
         "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
@@ -716,7 +668,7 @@ test(
     const evidence =
       "The local scripted provider issued the completion decision and the installed CLI persisted it.";
     const startedAt = Date.now();
-    let sourceRevision = "unavailable";
+    const sourceRevision = "unavailable";
     let cliPath = "unavailable";
     let cliArgs: string[] = [];
     let packageIdentity = "unavailable";
@@ -1093,23 +1045,7 @@ test(
         "The CLI must not resolve through a global shim or another install",
       );
 
-      const gitCommand = initializeFixtureRepository(
-        projectDirectory,
-        fixtureEnv,
-      );
-      fixtureEnv.PATH = [
-        ...new Set([path.dirname(gitCommand), nodeDirectory()]),
-      ].join(path.delimiter);
-      sourceRevision = execFileSync(
-        gitCommand,
-        ["-C", repositoryRoot, "rev-parse", "HEAD"],
-        {
-          cwd: repositoryRoot,
-          env: fixtureEnv,
-          encoding: "utf8",
-          timeout: 15_000,
-        },
-      ).trim();
+      fixtureEnv.PATH = nodeDirectory();
       writeFileSync(
         path.join(agentDirectory, "settings.json"),
         JSON.stringify({

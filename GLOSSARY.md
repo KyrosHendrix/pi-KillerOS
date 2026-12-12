@@ -106,17 +106,11 @@ Optional text given to `/handoff` that names what the **Linked session** should 
 ## Receipts
 
 **Receipt**:
-The record KillerOS shows when a **Request** reaches **Settlement**: duration, token usage, the **Change receipt**, and any **Check attempts**.
+The record KillerOS shows when a **Request** reaches **Settlement**: duration, token usage, outcome, and any **Check attempts**.
 _Avoid_: worked-for line, task receipt, summary
-
-**Change receipt**:
-The part of a **Receipt** that lists the repository files the **Request** changed, or says why the list is unavailable.
 
 **Check attempt**:
 A recognized test, lint, type-check, or build command that the agent ran during a **Request**, with its outcome.
-
-**Passive scan**:
-A read-only look at repository status for the footer or a **Change receipt**. It never runs code the repository supplies. A failed scan means the status is unavailable, not that nothing changed.
 
 ## Trust
 

@@ -221,27 +221,6 @@ test("timings name only existing test files", () => {
     );
 });
 
-test("computed blob-limit titles retain their recorded timings", () => {
-  const file = "test/runtime-receipt-git.e2e.test.ts";
-  const measured = Object.fromEntries(
-    Object.entries(testTimings[file]).filter(([title]) =>
-      title.startsWith("real Pi receipts enforce blob storage limits"),
-    ),
-  );
-  const units = testUnits([file], 100, {
-    [file]: { ...measured, "real Pi receipts enforce the old limit": 90 },
-  });
-  assert.equal(Object.keys(measured).length, 3);
-  assert.deepEqual(
-    units.map(({ seconds }) => seconds),
-    [
-      Math.round(
-        Object.values(measured).reduce((sum, seconds) => sum + seconds, 0),
-      ),
-    ],
-  );
-});
-
 test("session-boundary timings survive title filtering", () => {
   const file = "test/CompactionSessionBoundaries.e2e.test.ts";
   const expected = Math.round(

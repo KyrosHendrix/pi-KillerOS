@@ -1,192 +1,232 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import test from "node:test";
-import {
-  beginChangeReceipt,
-  disposeChangeReceipts,
-} from "../src/change-receipt.ts";
-import {
-  inspectWorktreeWithoutFilters,
-  passiveGitCommand,
-  passiveGitEnv,
-} from "../src/passive-git-status.ts";
+import test, { type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
-import {
+import { nodeExecutable } from "./support/NodeRuntime.ts";
+import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
+
+const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
+const cliPath = path.join(
   repositoryRoot,
-  createFamily,
-  git,
-  initCleanRepository,
-} from "./support/ReceiptGitScenario.ts";
+  "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+);
 
-const contents = new Map([
-  ["lf", "one\ntwo\n"],
-  ["crlf", "one\r\ntwo\r\n"],
-  ["mixed", "one\r\ntwo\n"],
-  ["no-final-newline", "one\r\ntwo"],
-  ["empty", ""],
-  ["lone-cr", "one\rtwo\r\n"],
-  ["nul", "one\0\r\ntwo\r\n"],
-  ["controls", "\x01one\r\ntwo\r\n"],
-  ["terminal-eof", "one\r\ntwo\r\n\x1a"],
-]);
-const rewrites = new Map([...contents, ["edit", "one\r\nchanged\r\n"]]);
-const attributes = [
-  "",
-  "* text=auto",
-  "* text=auto eol=lf",
-  "* text=auto eol=crlf",
-  "* eol=lf",
-  "* text",
-  "* -text",
-  "* binary",
-  "* text=auto eol=lf\noverride-* -text",
-  "* -text\noverride-* eol=lf !text",
-];
+type Family = {
+  directory: string;
+  project: string;
+  agent: string;
+  sessions: string;
+  env: NodeJS.ProcessEnv;
+};
 
-async function withIsolatedHome<T>(
-  directory: string,
-  body: () => Promise<T>,
-): Promise<T> {
-  const keys = [
-    "HOME",
-    "USERPROFILE",
-    "XDG_CONFIG_HOME",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-  ] as const;
-  const saved = keys.map((key) => [key, process.env[key]] as const);
-  for (const key of keys) delete process.env[key];
-  process.env.HOME = directory;
-  process.env.USERPROFILE = directory;
-  try {
-    return await body();
-  } finally {
-    for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}
-
-for (const autoCrlf of ["false", "true", "input"] as const) {
-  test(
-    `native receipt paths agree with Git across the conversion matrix (autocrlf ${autoCrlf})`,
-    { timeout: 120_000 },
-    async () => {
-      const family = createFamily(repositoryRoot, `conversion-${autoCrlf}`);
-      try {
-        await withIsolatedHome(family.directory, async () => {
-          initCleanRepository(family.project);
-          git(family.project, "config", "core.autocrlf", autoCrlf);
-          git(family.project, "config", "core.safecrlf", "false");
-          const cases: Array<{ file: string; content: string }> = [];
-          for (const [index, attribute] of attributes.entries()) {
-            const directory = `attributes-${index}`;
-            mkdirSync(path.join(family.project, directory));
-            writeFileSync(
-              path.join(family.project, directory, ".gitattributes"),
-              attribute + "\n",
-            );
-            const prefixes = attribute.includes("override-")
-              ? ["default", "override"]
-              : ["default"];
-            for (const [indexed, initial] of contents)
-              for (const [working, content] of new Map([
-                ["same", initial],
-                ...rewrites,
-              ])) {
-                for (const prefix of prefixes) {
-                  const file = `${directory}/${prefix}-${indexed}-${working}.txt`;
-                  cases.push({ file, content });
-                  writeFileSync(path.join(family.project, file), initial);
-                }
-              }
-          }
-          assert.equal(
-            cases.length,
-            1188,
-            "1,188 distinct attribute, index, and worktree cases for each autocrlf mode",
-          );
-          git(family.project, "add", ".");
-          git(family.project, "commit", "-q", "-m", "full conversion matrix");
-          const indexIds = new Map(
-            git(family.project, "ls-files", "-s", "-z")
-              .toString()
-              .split("\0")
-              .filter(Boolean)
-              .map((line) => {
-                const [metadata, file] = line.split("\t");
-                assert.ok(metadata && file);
-                return [file, metadata.split(" ")[1]];
-              }),
-          );
-
-          const collection = await beginChangeReceipt(family.project);
-          for (const row of cases) {
-            writeFileSync(path.join(family.project, row.file), row.content);
-            utimesSync(
-              path.join(family.project, row.file),
-              new Date(0),
-              new Date(0),
-            );
-          }
-          const oracle = execFileSync("git", ["hash-object", "--stdin-paths"], {
-            cwd: family.project,
-            input: cases.map((row) => row.file).join("\n") + "\n",
-            encoding: "utf8",
-            maxBuffer: 4 * 1024 * 1024,
-          })
-            .trim()
-            .split("\n");
-          assert.equal(oracle.length, cases.length);
-          const expected = cases
-            .filter((row, index) => oracle[index] !== indexIds.get(row.file))
-            .map((row) => row.file)
-            .sort();
-          assert.ok(
-            expected.length > 0 && expected.length < cases.length,
-            "The matrix mixes clean and changed cases",
-          );
-
-          const gitCommand = passiveGitCommand(family.project);
-          assert.ok(gitCommand);
-          const snapshot = await inspectWorktreeWithoutFilters(
-            family.project,
-            async (args) =>
-              execFileSync(gitCommand, args, {
-                cwd: family.project,
-                env: passiveGitEnv(),
-                maxBuffer: 64 * 1024 * 1024,
-              }),
-          );
-          assert.deepEqual(
-            [...snapshot.files.keys()].sort(),
-            expected,
-            `${autoCrlf}: every original path agrees with Git`,
-          );
-
-          const summary = await collection.finish();
-          assert.equal(summary.state, "available", autoCrlf);
-          if (summary.state !== "available") return;
-          assert.equal(
-            summary.totalFiles,
-            expected.length,
-            `${autoCrlf}: the receipt counts every changed path`,
-          );
-          assert.equal(summary.files.length, Math.min(20, expected.length));
-          for (const file of summary.files)
-            assert.ok(
-              expected.includes(file.path),
-              `${autoCrlf}: ${file.path} changed according to Git`,
-            );
-        });
-      } finally {
-        disposeChangeReceipts();
-        await removeDirectoryEventually(family.directory);
-      }
-    },
+function createFamily(): Family {
+  const directory = realpathSync.native(
+    mkdtempSync(
+      path.join(
+        realpathSync.native(os.tmpdir()),
+        "killeros-receipt-conversion-",
+      ),
+    ),
   );
+  const project = path.join(directory, "project");
+  const agent = path.join(directory, "agent");
+  const sessions = path.join(directory, "sessions");
+  const temporary = path.join(directory, "tmp");
+  for (const folder of [project, agent, sessions, temporary]) mkdirSync(folder);
+  const env: NodeJS.ProcessEnv = {
+    HOME: directory,
+    USERPROFILE: directory,
+    TEMP: temporary,
+    TMP: temporary,
+    PATH: process.env.PATH ?? "",
+    PI_CODING_AGENT_DIR: agent,
+    PI_OFFLINE: "1",
+    PI_SKIP_VERSION_CHECK: "1",
+    PI_TELEMETRY: "0",
+  };
+  for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
+    const value = Object.entries(process.env).find(
+      ([entry]) => entry.toLowerCase() === key.toLowerCase(),
+    )?.[1];
+    if (value !== undefined) env[key] = value;
+  }
+  writeFileSync(
+    path.join(agent, "settings.json"),
+    JSON.stringify({
+      tuiMode: "fullscreen",
+      cacheWarming: "off",
+      compaction: { enabled: false },
+      retry: { enabled: false },
+      defaultThinkingLevel: "off",
+    }),
+  );
+  writeFileSync(
+    path.join(agent, "models.json"),
+    JSON.stringify({
+      providers: {
+        "legacy-local": {
+          baseUrl: "http://127.0.0.1:1/v1",
+          api: "openai-completions",
+          apiKey: "legacy-fixture-only",
+          models: [
+            {
+              id: "receipt-model",
+              name: "receipt model",
+              reasoning: false,
+              input: ["text"],
+              contextWindow: 200_000,
+              maxTokens: 2_000,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          ],
+        },
+      },
+    }),
+  );
+  return { directory, project, agent, sessions, env };
 }
+
+function seedLegacySession(family: Family): string {
+  const session = SessionManager.create(family.project, family.sessions);
+  session.appendModelChange("legacy-local", "receipt-model");
+  session.appendThinkingLevelChange("off");
+  session.appendMessage({
+    role: "user",
+    content: "Seed the legacy receipt history.",
+    timestamp: Date.now(),
+  });
+  session.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "Seeded legacy response." }],
+    api: "openai-completions",
+    provider: "legacy-local",
+    model: "receipt-model",
+    stopReason: "stop",
+    usage: {
+      input: 900,
+      output: 40,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 940,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    timestamp: Date.now(),
+  });
+  session.appendCustomEntry("killeros-worked-for", {
+    version: 4,
+    milliseconds: 84_000,
+    outcome: "done",
+    tokens: 18_200,
+    outputTokens: 367,
+    decodeMilliseconds: 5_000,
+    model: "legacy model",
+    changes: {
+      state: "available",
+      totalFiles: 1,
+      additions: 3,
+      deletions: 2,
+      files: [
+        {
+          kind: "added",
+          path: "legacy-file.ts",
+          additions: 3,
+          deletions: 2,
+        },
+      ],
+      omittedFiles: 0,
+    },
+    checks: [{ label: "npm test", outcome: "passed" }],
+    omittedChecks: { passed: 0, failed: 0 },
+  });
+  session.appendCustomEntry("killeros-worked-for", {
+    version: 4,
+    milliseconds: 2_000,
+    outcome: "done",
+    tokens: 5,
+    changes: {
+      state: "available",
+      totalFiles: 99,
+      additions: 1,
+      deletions: 1,
+      files: [],
+      omittedFiles: 0,
+    },
+    checks: [],
+    omittedChecks: { passed: 0, failed: 0 },
+  });
+  const file = session.getSessionFile();
+  assert.ok(typeof file === "string");
+  return file;
+}
+
+test(
+  "real Pi loads a saved receipt with a changes field without showing it",
+  { timeout: 120_000 },
+  async (t: TestContext) => {
+    const family = createFamily();
+    let terminal: PiTerminalProcess | undefined;
+    try {
+      const sessionFile = seedLegacySession(family);
+      terminal = new PiTerminalProcess({
+        file: nodeExecutable(),
+        args: [
+          cliPath,
+          "--model",
+          "legacy-local/receipt-model",
+          "--thinking",
+          "off",
+          "--session",
+          sessionFile,
+          "--offline",
+          "--approve",
+          "--no-context-files",
+          "--no-skills",
+          "--no-prompt-templates",
+          "--no-themes",
+          "--no-mcp",
+          "--no-extensions",
+          "--extension",
+          path.join(repositoryRoot, "Killeros.ts"),
+        ],
+        cwd: family.project,
+        env: family.env,
+        cols: 120,
+        rows: 50,
+      });
+      const screen = await terminal.waitForScreen(
+        (value) =>
+          value.includes(
+            "✓ Done · 1m 24s · ↑ 18.2k tokens · 73.4 tok/s · legacy model",
+          ) &&
+          value.includes("✓ Done · 2s · ↑ 5 tokens") &&
+          value.includes("Check passed: npm test ✓"),
+        { signal: t.signal },
+      );
+      assert.doesNotMatch(
+        screen,
+        /legacy-file\.ts|Changed 1 file|No files changed/u,
+        "Saved changes are never shown",
+      );
+      const before = terminal.sequence;
+      terminal.write("\x0f");
+      const expanded = await terminal.waitForScreen(
+        (value) => value.includes("✓ npm test"),
+        { signal: t.signal, after: before },
+      );
+      assert.doesNotMatch(
+        expanded,
+        /legacy-file\.ts|Changed 1 file/u,
+        "Expanded saved receipts never show saved changes",
+      );
+      assert.deepEqual(await terminal.close(), { code: 0, forced: false });
+      terminal = undefined;
+    } finally {
+      if (terminal) await terminal.close();
+      await removeDirectoryEventually(family.directory);
+    }
+  },
+);

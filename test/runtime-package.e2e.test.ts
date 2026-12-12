@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -138,32 +138,12 @@ async function runPackedMode(
     };
     for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "PATH"])
       env[key] = inherited.get(key.toLowerCase());
-    const emptyGit = path.join(owned, "empty-git-config");
-    writeFileSync(emptyGit, "");
-    Object.assign(env, {
-      GIT_CONFIG_GLOBAL: emptyGit,
-      GIT_CONFIG_SYSTEM: emptyGit,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_OPTIONAL_LOCKS: "0",
-      GIT_NO_LAZY_FETCH: "1",
-    });
-    const gitFixture = path.join(owned, "git-fixture");
-    if (mode === "tui") {
-      mkdirSync(gitFixture);
-      execFileSync("git", ["init", "-q"], {
-        cwd: gitFixture,
-        env,
-        timeout: 30_000,
-      });
-      writeFileSync(path.join(gitFixture, "untracked.txt"), "new\n");
-    }
     writeFileSync(
       probe,
       `
 import assert from "node:assert/strict";
 import {appendFileSync, readFileSync} from "node:fs";
 import * as entry from "killeros/Killeros.ts";
-import {resolveGitFileChanges} from "killeros/src/passive-git-status.ts";
 const history = ${JSON.stringify(history)};
 const save = value => appendFileSync(history, JSON.stringify(value) + "\\n");
 export default function(pi) {
@@ -212,9 +192,6 @@ export default function(pi) {
   });
   pi.on("session_start", async (event,ctx)=>{
     try {
-    if (ctx.mode === "tui" && event.reason === "startup") {
-      assert.deepEqual(await resolveGitFileChanges(${JSON.stringify(gitFixture)}, true), {modified:0,added:1,deleted:0});
-    }
     assert.equal(ctx.mode, ${JSON.stringify(mode)});
     const settings = pi.getSettings();
     assert.equal(settings.tuiMode, undefined);
