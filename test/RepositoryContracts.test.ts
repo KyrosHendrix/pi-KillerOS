@@ -1020,6 +1020,11 @@ test("CI runs pnpm quality jobs in parallel and aggregates their results", () =>
   }
   assert.match(ciJob("pi-latest-check"), /Restore package files/u);
   assert.match(ciJob("pi-latest-tests"), /Restore package files/u);
+  assert.match(
+    ciJob("pi-latest-tests"),
+    /node_modules\/" \+ name \+ "\/package\.json[\s\S]+Restore checked-in package metadata\s+run: git checkout -- package\.json pnpm-lock\.yaml\s+- name: Test shard/u,
+    "Pi compatibility tests run the matched Pi against the checked-in metadata",
+  );
   const staticChecks = ciJob("static-checks");
   for (const command of [
     "pnpm run typecheck",

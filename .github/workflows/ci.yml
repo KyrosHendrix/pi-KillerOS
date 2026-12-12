@@ -507,16 +507,19 @@ jobs:
           test "${#packages[@]}" -eq 4
           node -e '
             const { readFileSync } = require("node:fs");
-            const manifest = JSON.parse(readFileSync("package.json", "utf8"));
             for (const spec of process.env.PI_PACKAGES.split(" ")) {
               const at = spec.lastIndexOf("@");
               const name = spec.slice(0, at);
               const version = spec.slice(at + 1);
-              if (manifest.devDependencies[name] !== version) {
-                throw new Error("Matched Pi package not installed: " + spec);
+              const installed = JSON.parse(readFileSync("node_modules/" + name + "/package.json", "utf8")).version;
+              if (installed !== version) {
+                throw new Error("Matched Pi package not installed: " + spec + " (found " + installed + ")");
               }
             }
           '
+
+      - name: Restore checked-in package metadata
+        run: git checkout -- package.json pnpm-lock.yaml
 
       - name: Test shard
         env:
