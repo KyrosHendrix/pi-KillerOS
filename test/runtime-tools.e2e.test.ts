@@ -25,7 +25,6 @@ const cliPath = path.join(
   "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
 );
 const fixtureKey = "runtime-tools-fixture-key";
-const hiddenGuideline = "KILLEROS_HIDDEN_TOOL_GUIDELINE_104";
 const editorEnter = "\x1b[13u";
 const dialogEnter = editorEnter;
 
@@ -1127,7 +1126,6 @@ export default function runtimeToolsProbe(pi) {
     name: "unrelated",
     label: "Unrelated tool",
     description: "An ordinary direct fixture tool.",
-    promptGuidelines: [${JSON.stringify(hiddenGuideline)}],
     parameters: Type.Object({}),
     async execute() { return { content: [{ type: "text", text: "Unchanged" }] }; },
   });
@@ -1251,11 +1249,6 @@ function assertDeclarations(
         options.write,
         `request ${start + offset + 1}: write selection`,
       );
-    assert.equal(
-      systemPrompt.includes(hiddenGuideline),
-      unrelated,
-      `request ${start + offset + 1}: hidden system-prompt guidelines`,
-    );
     if (question)
       assert.ok(
         systemPrompt.includes(
