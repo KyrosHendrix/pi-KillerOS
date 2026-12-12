@@ -35,7 +35,7 @@ pi
 Run `/login` if Pi asks for a provider.
 
 - Install from GitHub: `pi install git:github.com/KyrosHendrix/pi-KillerOS`.
-- Pin a version: `npm:killeros@4.1.2` or `git:github.com/KyrosHendrix/pi-KillerOS@v4.1.2`.
+- Pin a version: `npm:killeros@4.2.0` or `git:github.com/KyrosHendrix/pi-KillerOS@v4.2.0`.
 - Add `-l` to install for the current project only.
 
 ## Quick start
