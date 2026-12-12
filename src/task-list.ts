@@ -1,0 +1,168 @@
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
+import { Effect, Option, Schema } from "effect";
+import { Type, type Static } from "typebox";
+import { safeTerminalText } from "./safe-terminal-text.ts";
+
+export const TASK_LIST_TOOL = "killeros_task_list";
+const WIDGET_KEY = "killeros-task-list";
+
+const TaskListDetails = Schema.Struct({
+  steps: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      text: Schema.String,
+      status: Schema.Literals(["pending", "running", "completed"]),
+    }),
+  ),
+  explanation: Schema.optional(Schema.String),
+});
+export type TaskListDetails = typeof TaskListDetails.Type;
+const decodeTaskListDetails = Schema.decodeUnknownOption(TaskListDetails);
+
+class TaskListError extends Schema.TaggedError<TaskListError>()(
+  "TaskListError",
+  { message: Schema.String },
+) {}
+
+const TaskListParams = Type.Object({
+  steps: Type.Array(
+    Type.Object({
+      text: Type.String({ minLength: 1, maxLength: 500 }),
+      status: Type.Enum(["pending", "running", "completed"], {
+        type: "string",
+      }),
+    }),
+    {
+      maxItems: 50,
+      description:
+        "The complete Task list in order. It replaces the previous list; an empty list clears it.",
+    },
+  ),
+  explanation: Type.Optional(Type.String({ maxLength: 1_000 })),
+});
+
+const latestTaskList = (ctx: ExtensionContext) =>
+  Effect.sync(() => {
+    let latest = Option.none<TaskListDetails>();
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== "message") continue;
+      const message = entry.message;
+      if (
+        message.role === "toolResult" &&
+        message.toolName === TASK_LIST_TOOL &&
+        !message.isError
+      )
+        latest = decodeTaskListDetails(message.details);
+    }
+    return latest;
+  });
+
+const showTaskList = (
+  ctx: ExtensionContext,
+  list: Option.Option<TaskListDetails>,
+) =>
+  Effect.sync(() => {
+    if (ctx.mode !== "tui") return;
+    if (Option.isNone(list) || list.value.steps.length === 0) {
+      ctx.ui.setWidget(WIDGET_KEY, undefined);
+      return;
+    }
+    const { steps } = list.value;
+    const theme = ctx.ui.theme;
+    const done = steps.filter((step) => step.status === "completed").length;
+    ctx.ui.setWidget(
+      WIDGET_KEY,
+      [
+        theme.fg("muted", `Task list ${done}/${steps.length}`),
+        ...steps.map((step) => {
+          const text = safeTerminalText(step.text);
+          if (step.status === "completed")
+            return `${theme.fg("success", "✓")} ${theme.fg("dim", text)}`;
+          if (step.status === "running")
+            return `${theme.fg("accent", "●")} ${theme.fg("text", text)}`;
+          return `${theme.fg("dim", "○")} ${theme.fg("muted", text)}`;
+        }),
+      ],
+      { placement: "aboveEditor" },
+    );
+  });
+
+const restoreTaskList = Effect.fnUntraced(function* (ctx: ExtensionContext) {
+  yield* showTaskList(ctx, yield* latestTaskList(ctx));
+});
+
+const updateTaskList = Effect.fnUntraced(function* (
+  params: Static<typeof TaskListParams>,
+  ctx: ExtensionContext,
+) {
+  const steps = params.steps.map((step, index) => ({
+    id: `step-${index + 1}`,
+    text: step.text.trim(),
+    status: step.status,
+  }));
+  if (steps.some((step) => step.text.length === 0))
+    return yield* new TaskListError({
+      message: "Task list rejected: every step needs text.",
+    });
+  if (steps.filter((step) => step.status === "running").length > 1)
+    return yield* new TaskListError({
+      message:
+        "Task list rejected: at most one step may be running. Mark the others pending or completed and send the whole list again.",
+    });
+  const explanation = params.explanation?.trim();
+  const details: TaskListDetails = explanation
+    ? { steps, explanation }
+    : { steps };
+  yield* showTaskList(ctx, Option.some(details));
+  const done = steps.filter((step) => step.status === "completed").length;
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text:
+          steps.length === 0
+            ? "Task list cleared."
+            : `Task list updated: ${done}/${steps.length} completed.`,
+      },
+    ],
+    details,
+  };
+});
+
+export function registerTaskList(pi: ExtensionAPI): void {
+  const restore = (_event: unknown, ctx: ExtensionContext) =>
+    Effect.runSync(restoreTaskList(ctx));
+  pi.on("session_start", restore);
+  pi.on("session_tree", restore);
+  pi.on("session_compact", restore);
+
+  pi.registerTool<typeof TaskListParams, TaskListDetails>({
+    name: TASK_LIST_TOOL,
+    label: "Task list",
+    description:
+      "Replace the Task list: the ordered steps of the current work, each pending, running, or completed. Send the whole list every time.",
+    promptSnippet: "Track the steps of multi-step work in a Task list",
+    promptGuidelines: [
+      "Use killeros_task_list for work with 3 or more distinct steps; skip it for single-step or trivial requests.",
+      "Keep exactly one step running while you work on it, and mark each step completed as soon as it is done instead of batching completions.",
+    ],
+    parameters: TaskListParams,
+    exposure: "model-only",
+    executionMode: "sequential",
+    execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      return Effect.runPromise(updateTaskList(params, ctx));
+    },
+    renderCall(args, theme) {
+      const count = Array.isArray(args.steps) ? args.steps.length : 0;
+      return new Text(
+        `${theme.fg("toolTitle", theme.bold("task list "))}${theme.fg("muted", `${count} step${count === 1 ? "" : "s"}`)}`,
+        0,
+        0,
+      );
+    },
+  });
+}

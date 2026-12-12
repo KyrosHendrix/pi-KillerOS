@@ -31,7 +31,7 @@ import {
 } from "../scripts/test-suite.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const modules = readdirSync(new URL("../killeros/", import.meta.url))
+const modules = readdirSync(new URL("../src/", import.meta.url))
   .filter((file) => file.endsWith(".ts"))
   .sort();
 const testFiles = readdirSync(new URL("./", import.meta.url))
@@ -52,19 +52,19 @@ test("changed-test selection maps every KillerOS module to existing tests", () =
       `${file} must exist`,
     );
   for (const module of modules) {
-    const selected = selectTests([`killeros/${module}`]).filter(
+    const selected = selectTests([`src/${module}`]).filter(
       (file) => file !== "test/RepositoryContracts.test.ts",
     );
     assert.ok(
       selected.length > 0,
-      `killeros/${module} must select at least one runtime test`,
+      `src/${module} must select at least one runtime test`,
     );
   }
 });
 
 test("every test file is selected by a change to the code it covers", () => {
   const sources = [
-    ...modules.map((module) => `killeros/${module}`),
+    ...modules.map((module) => `src/${module}`),
     ...hostFiles,
     "scripts/verify-release.ts",
     "scripts/release-notes.ts",
@@ -89,14 +89,14 @@ test("every test file is selected by a change to the code it covers", () => {
 });
 
 test("changed-test selection follows importers, support files, host files, and path references", () => {
-  const shared = selectTests(["killeros/safe-terminal-text.ts"]);
+  const shared = selectTests(["src/safe-terminal-text.ts"]);
   for (const file of [
     "test/Question.e2e.test.ts",
     "test/Footer.e2e.test.ts",
     "test/Handoff.e2e.test.ts",
   ])
     assert.ok(shared.includes(file), file);
-  const bounded = selectTests(["killeros/bounded-text.ts"]);
+  const bounded = selectTests(["src/bounded-text.ts"]);
   for (const file of [
     "test/BoundedText.e2e.test.ts",
     "test/Goals.e2e.test.ts",
@@ -107,7 +107,7 @@ test("changed-test selection follows importers, support files, host files, and p
     !bounded.includes("test/Footer.e2e.test.ts"),
     "A module must not select tests of code that does not import it",
   );
-  assert.deepEqual(selectTests(["killeros/codex-fast.ts"]), [
+  assert.deepEqual(selectTests(["src/codex-fast.ts"]), [
     "test/RepositoryContracts.test.ts",
     "test/runtime-fast.e2e.test.ts",
   ]);
@@ -141,7 +141,7 @@ test("changed-test selection follows importers, support files, host files, and p
 test("test:changed dry run prints the selection without running it", () => {
   const output = execFileSync(
     process.execPath,
-    [...cli, "--dry-run", "killeros/codex-fast.ts"],
+    [...cli, "--dry-run", "src/codex-fast.ts"],
     { cwd: root, encoding: "utf8" },
   );
   assert.match(output, /1 changed path\(s\) select 2 test file\(s\):/u);
@@ -154,7 +154,7 @@ test("test:changed dry run prints the selection without running it", () => {
 });
 
 test("KillerOS changes reach direct test importers and tests that use support files", () => {
-  const files = selectTests(["killeros/passive-git-status.ts"]);
+  const files = selectTests(["src/passive-git-status.ts"]);
   assert.ok(files.includes("test/PiExtensionContract.test.ts"));
   assert.ok(
     selectTests(["test/support/PackedPackage.ts"]).includes(
@@ -213,7 +213,7 @@ test("reachability uses old source paths and keeps only surviving test files", (
   assert.deepEqual(
     selectTests(
       parseNameStatus(
-        "R100\0test/removed.test.ts\0test/Theme.test.ts\0D\0killeros/codex-fast.ts\0",
+        "R100\0test/removed.test.ts\0test/Theme.test.ts\0D\0src/codex-fast.ts\0",
       ),
     ),
     [
@@ -240,7 +240,7 @@ const planOptions = {
 };
 
 test("CI uses concurrency to reduce shard wall time and the shards needed", () => {
-  const changed = ["killeros/codex-fast.ts"];
+  const changed = ["src/codex-fast.ts"];
   const timings = {
     "test/RepositoryContracts.test.ts": {
       "lockfile matches the exact Pi development pins": 10,
@@ -286,7 +286,7 @@ test("global CI inputs and the full override select the entire runnable suite", 
       file,
     );
   }
-  const changed = ["killeros/codex-fast.ts", "pnpm-lock.yaml"];
+  const changed = ["src/codex-fast.ts", "pnpm-lock.yaml"];
   const plan = ciPlan(changed, planOptions);
   assert.equal(plan.fullSuite, true);
   assert.match(plan.reason, /pnpm-lock\.yaml/u);
@@ -299,7 +299,7 @@ test("global CI inputs and the full override select the entire runnable suite", 
 });
 
 test("CI packs reachable tests by recorded time and caps its shard matrix", () => {
-  const changed = ["killeros/codex-fast.ts"];
+  const changed = ["src/codex-fast.ts"];
   const small = ciPlan(changed, planOptions);
   assert.deepEqual(small.shards, [1]);
   assert.deepEqual(small.lifecycles, []);

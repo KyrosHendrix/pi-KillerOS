@@ -1,41 +1,42 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerRequestActivity } from "./killeros/activity.ts";
+import { registerRequestActivity } from "./src/activity.ts";
 import {
   AUTO_COMPACT_COMMAND_SYNTAX,
   registerAutoCompaction,
-} from "./killeros/auto-compaction.ts";
+} from "./src/auto-compaction.ts";
 import {
   createSlashCommandResolver,
   registerAliases,
   registerSlashAutocomplete,
-} from "./killeros/commands.ts";
-import { registerFooter } from "./killeros/footer.ts";
+} from "./src/commands.ts";
+import { registerFooter } from "./src/footer.ts";
 import {
   GOAL_COMMAND_SYNTAX,
   registerGoalCommand,
-} from "./killeros/goal-command.ts";
-import { registerGoalInterface } from "./killeros/goal-interface.ts";
-import { registerGoalRuntime } from "./killeros/goal-runtime.ts";
-import { registerGoalSettlement } from "./killeros/goal-settlement.ts";
-import { HANDOFF_COMMAND_SYNTAX, registerHandoff } from "./killeros/handoff.ts";
-import { registerLifecycleHooks } from "./killeros/hooks.ts";
+} from "./src/goal-command.ts";
+import { registerGoalInterface } from "./src/goal-interface.ts";
+import { registerGoalRuntime } from "./src/goal-runtime.ts";
+import { registerGoalSettlement } from "./src/goal-settlement.ts";
+import { HANDOFF_COMMAND_SYNTAX, registerHandoff } from "./src/handoff.ts";
+import { registerLifecycleHooks } from "./src/hooks.ts";
 import {
   createCompletionNotifications,
   type CompletionNotificationDependencies,
-} from "./killeros/notifications.ts";
-import { registerCodexFastMode } from "./killeros/codex-fast.ts";
-import { registerPersonalInstructions } from "./killeros/personal-instructions.ts";
-import { registerQuestionTool } from "./killeros/question.ts";
-import { createGoalRuntime } from "./killeros/goal-model.ts";
-import { registerShellUi } from "./killeros/shell-ui.ts";
-import { registerWorkedFor } from "./killeros/worked-for.ts";
+} from "./src/notifications.ts";
+import { registerCodexFastMode } from "./src/codex-fast.ts";
+import { registerPersonalInstructions } from "./src/personal-instructions.ts";
+import { registerQuestionTool } from "./src/question.ts";
+import { createGoalRuntime } from "./src/goal-model.ts";
+import { registerShellUi } from "./src/shell-ui.ts";
+import { registerTaskList } from "./src/task-list.ts";
+import { registerWorkedFor } from "./src/worked-for.ts";
 
 export {
   contextPercentRemaining,
   formatCost,
   formatContextProgress,
-} from "./killeros/footer.ts";
-export { executeHook } from "./killeros/hooks.ts";
+} from "./src/footer.ts";
+export { executeHook } from "./src/hooks.ts";
 export interface KillerosOptions {
   completionNotifications?: CompletionNotificationDependencies;
   /** Output-token budget for /handoff summaries; invalid values fall back to killeros.json, then the default. */
@@ -64,6 +65,7 @@ export default function Killeros(
   registerGoalRuntime(pi, goalRuntime);
   registerPersonalInstructions(pi);
   registerQuestionTool(pi);
+  registerTaskList(pi);
   registerAliases(pi);
   registerHandoff(pi, goalRuntime, options.handoffMaxTokens);
   registerSlashAutocomplete(pi, commandResolver);

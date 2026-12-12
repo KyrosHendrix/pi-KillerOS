@@ -18,7 +18,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { parseGoalState } from "../killeros/goal-state.ts";
+import { parseGoalState } from "../src/goal-state.ts";
 import { shareLaunchCaches } from "./support/LaunchCaches.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";

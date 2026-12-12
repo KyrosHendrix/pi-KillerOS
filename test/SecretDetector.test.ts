@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   containsLikelySecret,
   likelySecretCategory,
-} from "../killeros/secret-detector.ts";
+} from "../src/secret-detector.ts";
 
 const repeat = (character: string, count: number): string =>
   character.repeat(count);

@@ -10,11 +10,11 @@ import {
   passiveGitEnv,
   passiveWorktreeSettings,
   type PassiveGitRunner,
-} from "../killeros/passive-git-status.ts";
+} from "../src/passive-git-status.ts";
 import { nodeExecutable } from "./support/NodeRuntime.ts";
 
 const moduleUrl = pathToFileURL(
-  path.join(import.meta.dirname, "..", "killeros", "passive-git-status.ts"),
+  path.join(import.meta.dirname, "..", "src", "passive-git-status.ts"),
 ).href;
 
 test("a process with a console keeps automatic Git children on it", () => {

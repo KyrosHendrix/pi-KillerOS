@@ -4,7 +4,7 @@ import {
   CUSTOM_INPUT_HISTORY_BYTES,
   CUSTOM_INPUT_HISTORY_LIMIT,
   createCustomInputHistory,
-} from "../killeros/question-ui.ts";
+} from "../src/question-ui.ts";
 
 test("custom answer history keeps the newest hundred distinct answers", () => {
   const history = createCustomInputHistory();

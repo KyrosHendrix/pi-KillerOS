@@ -8,7 +8,7 @@ import test, { after } from "node:test";
 import {
   beginChangeReceipt,
   disposeChangeReceipts,
-} from "../killeros/change-receipt.ts";
+} from "../src/change-receipt.ts";
 
 after(disposeChangeReceipts);
 

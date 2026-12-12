@@ -2720,6 +2720,11 @@ test(
     };
     try {
       initCleanRepository(family.project);
+      const gitBin = path.resolve(
+        git(family.project, "--exec-path").toString().trim(),
+        "../../bin",
+      );
+      family.env.PATH = `${gitBin}${path.delimiter}${family.env.PATH ?? ""}`;
       const config = path.join(family.project, ".git/config");
       const originalConfig = readFileSync(config, "utf8");
       await new Promise<void>((resolve, reject) => {
@@ -2734,7 +2739,7 @@ import {syncBuiltinESMExports} from "node:module";
 const original=cp.spawn;
 cp.spawn=function(file,args,...rest){
  const child=original.call(this,file,args,...rest);
- if(new Error().stack?.includes("change-receipt"))child.once("exit",(code,signal)=>{
+ if(/git(\\.exe)?$/iu.test(String(file)))child.once("exit",(code,signal)=>{
    if(signal){const output=${JSON.stringify(marker)}+"."+child.pid;
     fs.writeFileSync(output+".tmp",JSON.stringify({code,signal,pid:child.pid}));
     fs.renameSync(output+".tmp",output);}
@@ -2743,7 +2748,7 @@ cp.spawn=function(file,args,...rest){
 };syncBuiltinESMExports();
 const originalSetTimeout=globalThis.setTimeout;
 globalThis.setTimeout=function(callback,delay,...args){
- if(fs.existsSync(${JSON.stringify(shortenDeadline)})&&new Error().stack?.includes("change-receipt")){
+ if(delay===5000&&fs.existsSync(${JSON.stringify(shortenDeadline)})){
   fs.writeFileSync(${JSON.stringify(requestedDeadline)},String(delay));
   return originalSetTimeout.call(this,callback,1000,...args);
  }
@@ -2757,29 +2762,28 @@ export default function(pi){
       );
       const port = await provider.listen();
       writeProviderConfig(family.agent, port);
-      const releasePipe = async (): Promise<void> => {
-        for (let attempt = 0; attempt < 1500; attempt++) {
-          const completed = readdirSync(family.directory).find(
-            (name) =>
-              name.startsWith(path.basename(marker) + ".") &&
-              !name.endsWith(".tmp"),
+      const assertGitKilledThenRelease = async (): Promise<void> => {
+        const completed = readdirSync(family.directory).filter(
+          (name) =>
+            name.startsWith(path.basename(marker) + ".") &&
+            !name.endsWith(".tmp"),
+        );
+        assert.ok(
+          completed.length > 0,
+          "The native Git timeout terminated its child",
+        );
+        for (const name of completed) {
+          const exit: unknown = JSON.parse(
+            readFileSync(path.join(family.directory, name), "utf8"),
           );
-          if (completed) {
-            const exit: unknown = JSON.parse(
-              readFileSync(path.join(family.directory, completed), "utf8"),
-            );
-            assert.ok(isRecord(exit));
-            assert.equal(
-              exit.signal,
-              "SIGTERM",
-              "The real receipt deadline terminates its actual Git child",
-            );
-            await closePipe();
-            return;
-          }
-          await delay(10, undefined, { signal: t.signal });
+          assert.ok(isRecord(exit));
+          assert.equal(
+            exit.signal,
+            "SIGTERM",
+            "The real receipt deadline terminates its actual Git child",
+          );
         }
-        assert.fail("The native Git timeout never terminated its child");
+        await closePipe();
       };
       const history = runTurns({
         family,
@@ -2800,7 +2804,8 @@ export default function(pi){
               );
               writeFileSync(shortenDeadline, "");
             },
-            verify: (receipt) => {
+            verify: async (receipt) => {
+              await assertGitKilledThenRelease();
               assert.deepEqual(receipt.changes, {
                 state: "unavailable",
                 reason: "timeout",
@@ -2884,7 +2889,7 @@ export default function(pi){
           },
         ],
       });
-      const results = await Promise.allSettled([history, releasePipe()]);
+      const results = await Promise.allSettled([history]);
       const failures = results
         .filter((result) => result.status === "rejected")
         .map(

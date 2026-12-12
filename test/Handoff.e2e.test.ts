@@ -15,8 +15,8 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { parseGoalState } from "../killeros/goal-state.ts";
-import type { GoalState } from "../killeros/goal-model.ts";
+import { parseGoalState } from "../src/goal-state.ts";
+import type { GoalState } from "../src/goal-model.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 

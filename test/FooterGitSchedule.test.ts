@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import {
   scheduleGitStatusFallback,
   scheduleGitStatusWatch,
-} from "../killeros/footer.ts";
+} from "../src/footer.ts";
 
 type WatchHarness = {
   change: () => void;

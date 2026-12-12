@@ -4,7 +4,7 @@ KillerOS is a strict TypeScript extension for the Pi coding agent. It replaces t
 
 ## Start with the affected behavior
 
-`Killeros.ts` registers and connects features. Keep implementation in `killeros/`. Preserve registration order, especially goal settlement before request activity and completion notifications. `test/RepositoryContracts.test.ts` checks that order.
+`Killeros.ts` registers and connects features. Keep implementation in `src/`. Preserve registration order, especially goal settlement before request activity and completion notifications. `test/RepositoryContracts.test.ts` checks that order.
 
 Read `README.md` before changing commands, configuration, requirements, or mode behavior. It owns user guidance and the release process.
 
@@ -18,6 +18,10 @@ Before finishing, check each applicable mode and entry point:
 - Preserve Pi's `tuiMode`, `quietStartup`, and user keybindings. Editor movement must not consume fullscreen transcript navigation.
 - Use Pi's native thinking, sampling, MCP, and codemode configuration. KillerOS does not migrate credentials or manage those settings.
 
+## Write TypeScript with Effect v4
+
+Write all TypeScript with Effect v4, tests included. Convert existing non-Effect code only when you change it.
+
 ## Keep local files local
 
 `AGENTS.md` and `GLOSSARY.md` are tracked repository guidance. The root `.gitignore` ignores `docs/` and `.pi/`, so ADRs in `docs/adr/` stay local and Git cannot restore a deleted one. Do not force-add those directories or change their ignore rules unless asked.
@@ -30,7 +34,7 @@ Read the relevant implementation and tests before changing these behaviors. Keep
 
 ### Goals and compaction
 
-Start with `killeros/goal-runtime.ts`, `killeros/goal-command.ts`, `killeros/goal-settlement.ts`, and `killeros/auto-compaction.ts`.
+Start with `src/goal-runtime.ts`, `src/goal-command.ts`, `src/goal-settlement.ts`, and `src/auto-compaction.ts`.
 
 - Goal continuation requires an accepted turn decision. Compaction and provider retries must not grant turns or restart completed or blocked goals.
 - Keep a goal request goal-owned through settlement, even after it completes or blocks the goal. Otherwise compaction can restart it as ordinary work.
@@ -42,19 +46,19 @@ Check `test/Goals.e2e.test.ts`, `test/CompactionGoals.e2e.test.ts`, `test/GoalLi
 
 ### Receipts, notifications, and Git metadata
 
-Request activity and receipts live in `killeros/activity.ts` and `killeros/worked-for.ts`. Completion sounds live in `killeros/notifications.ts`.
+Request activity and receipts live in `src/activity.ts` and `src/worked-for.ts`. Completion sounds live in `src/notifications.ts`.
 
 - Finalize receipts and sounds at `agent_settled`, not an intermediate provider result.
 - Session replacement, reload, and committed tree navigation invalidate pending work and stale contexts. Cancelled navigation preserves valid pending work.
-- `killeros/passive-git-status.ts` owns Git scanning for the footer and `killeros/change-receipt.ts`. Fix Git correctness and executable safety there.
+- `src/passive-git-status.ts` owns Git scanning for the footer and `src/change-receipt.ts`. Fix Git correctness and executable safety there.
 - Passive scans must not execute repository filters or repository-owned Git shims. A failed scan means unavailable metadata, not an empty repository.
 
 Check `test/runtime-receipts.e2e.test.ts`, `test/Notifications.e2e.test.ts`, `test/runtime-receipt-git.e2e.test.ts`, and `test/runtime-receipt-conversion.e2e.test.ts`.
 
 ### Settings and fast mode
 
-- Update `killeros.json` through `killeros/settings.ts`. Derive each update from the latest settings under the writer lock and preserve unrelated fields. Never replace malformed settings while reporting success.
-- `killeros/codex-fast-state.ts` owns the process-local fast-mode preference. Do not persist it with KillerOS settings.
+- Update `killeros.json` through `src/settings.ts`. Derive each update from the latest settings under the writer lock and preserve unrelated fields. Never replace malformed settings while reporting success.
+- `src/codex-fast-state.ts` owns the process-local fast-mode preference. Do not persist it with KillerOS settings.
 - Fast mode changes only eligible requests' service tier. Preserve sampling, other payload fields, exact native model matching, endpoint restrictions, and Pi's provider retry behavior.
 - A footer label does not prove OpenAI accepted priority service. Azure's provider is `azure`; its Responses API is `azure-openai-responses`. Do not apply OpenAI priority service to Azure.
 
@@ -62,7 +66,7 @@ Check `test/Settings.e2e.test.ts` and `test/runtime-fast.e2e.test.ts`.
 
 ### Hooks, trust, and handoff
 
-`killeros/hooks.ts` and `killeros/personal-instructions.ts` enforce project trust and file boundaries. `killeros/handoff.ts` and `killeros/secret-detector.ts` validate continuation context.
+`src/hooks.ts` and `src/personal-instructions.ts` enforce project trust and file boundaries. `src/handoff.ts` and `src/secret-detector.ts` validate continuation context.
 
 - Hook timeout and cancellation cleanup must account for descendants after shell exit. Report bounded uncertainty when termination cannot be confirmed.
 - Process-tree tests must wait for complete PID contents, not just readiness-file creation.

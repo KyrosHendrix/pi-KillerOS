@@ -73,13 +73,13 @@
   },
   "overrides": [
     {
-      "files": ["killeros/**/*.ts"],
+      "files": ["src/**/*.ts"],
       "rules": {
         "killeros/no-comments": ["error", { "exceptions": false }]
       }
     },
     {
-      "files": ["Killeros.ts", "killeros/**/*.ts"],
+      "files": ["Killeros.ts", "src/**/*.ts"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -107,7 +107,7 @@
       }
     },
     {
-      "files": ["Killeros.ts", "killeros/**/*.ts", "scripts/**/*.ts"],
+      "files": ["Killeros.ts", "src/**/*.ts", "scripts/**/*.ts"],
       "rules": {
         "typescript/no-non-null-assertion": "error",
         "typescript/no-unsafe-type-assertion": "error"

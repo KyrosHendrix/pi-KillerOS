@@ -13,11 +13,8 @@ import {
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  passiveGitCommand,
-  passiveGitEnv,
-} from "../killeros/passive-git-status.ts";
-import { parseGoalState } from "../killeros/goal-state.ts";
+import { passiveGitCommand, passiveGitEnv } from "../src/passive-git-status.ts";
+import { parseGoalState } from "../src/goal-state.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { materializePackedConsumer } from "./support/PackedPackage.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";

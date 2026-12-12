@@ -17,6 +17,7 @@ _A goal turn settles with its receipt. The footer shows the model, remaining con
 - **Automatic compaction at your threshold.** `/auto-compact 20` compacts when 20% of the context window remains, then resumes the interrupted work.
 - **Receipts.** Every settled request shows its duration, token usage, output speed, and model, plus the files it changed and any tests, lints, or builds it ran.
 - **Session status in the footer.** Model, thinking level, remaining context, session time and cost, Git branch and changes, and goal status.
+- **Task list.** For work with three or more steps, the agent keeps a checklist above the editor and marks each step running or done as it goes. T3 Code shows the same list. The list belongs to the session branch, so it follows reloads, tree navigation, and compaction.
 - **Questions in the terminal.** The agent can ask a question with single-select and multi-select answers. You can filter the options or type your own answer.
 - **OpenAI fast mode.** `/codex-fast` asks OpenAI for priority service on eligible models and changes nothing else in the request.
 - **Project hooks and personal instructions.** In a trusted project, run shell commands on tool calls and settled requests, and add private instructions from `AGENTS.local.md`.
@@ -24,7 +25,7 @@ _A goal turn settles with its receipt. The footer shows the model, remaining con
 
 ## Install
 
-KillerOS supports Windows only. Requires native Windows Node.js 26.13.0 or later within Node 26 and Pi 1.8.0 or later below 2.0.0. Users on older Node or Pi versions must upgrade. For a managed Pi installation, run `pi update` and check the version with `pi --version`.
+KillerOS supports Windows only. Requires native Windows Node.js 26.13.0 or later within Node 26 and Pi 1.10.0 or later below 2.0.0. Users on older Node or Pi versions must upgrade. For a managed Pi installation, run `pi update` and check the version with `pi --version`.
 
 ```powershell
 pi install npm:killeros
@@ -72,11 +73,11 @@ To move to a fresh session from an idle one, with no active goal:
 
 ### What each Pi mode supports
 
-| Mode       | Questions | Goals | Automatic compaction |
-| ---------- | --------- | ----- | -------------------- |
-| TUI        | Yes       | Yes   | Yes                  |
-| RPC        | No        | Yes   | Yes                  |
-| Print/JSON | No        | No    | No                   |
+| Mode       | Questions | Goals | Automatic compaction | Task list        |
+| ---------- | --------- | ----- | -------------------- | ---------------- |
+| TUI        | Yes       | Yes   | Yes                  | Above the editor |
+| RPC        | No        | Yes   | Yes                  | In tool events   |
+| Print/JSON | No        | No    | No                   | Saved, not shown |
 
 ## Before you run
 
@@ -145,7 +146,7 @@ Personal instructions are private additions to the system prompt. KillerOS appen
 <summary><b>Pi settings KillerOS respects</b></summary>
 
 - KillerOS leaves Pi's `tuiMode` and `quietStartup` preferences unchanged. Pi defaults to fullscreen. Use `--tui-mode regular` or `"tuiMode": "regular"` for terminal-owned scrollback. Your keybindings still apply.
-- Pi's native `--tools` and `--exclude-tools` support `*` patterns. Quote patterns such as `"killeros_*"` so the shell does not expand them. An explicit allowlist must include `question` for questions and permit `killeros_goal_update` for goals. Excluding the goal tool pauses goals. Use `--exclude-tools` rather than `-name` modifiers. See [tool selection](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md#tools).
+- Pi's native `--tools` and `--exclude-tools` support `*` patterns. Quote patterns such as `"killeros_*"` so the shell does not expand them. An explicit allowlist must include `question` for questions, `killeros_task_list` for the Task list, and permit `killeros_goal_update` for goals. Excluding the goal tool pauses goals. Use `--exclude-tools` rather than `-name` modifiers. See [tool selection](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md#tools).
 - In Pi codemode, `tools.read()` returns an image block for images that you can pass to `image()`. See [codemode](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md#call-tools).
 - Use `/thinking` and `samplingParamsByThinkingLevel` for [native sampling](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md#configure-sampling-by-thinking-level). Use `.pi/mcp.json` for [trusted project MCP overrides](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md#configure-servers).
 - A nonempty `--tools` list with no `mcp__` entry preserves MCP tool availability. For example, `--tools codemode` does not disable MCP connections. Use `--no-mcp` to disable MCP connections. See [MCP tool exposure](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md#control-tool-exposure).
@@ -230,18 +231,19 @@ node --test --test-force-exit --experimental-strip-types test/RepositoryContract
 
 `pnpm test` runs the full suite through `scripts/test-suite.ts` under Node's test runner. Application scenarios drive the real Pi CLI through `test/support/`.
 
-| Path                          | Owns                                                         |
-| ----------------------------- | ------------------------------------------------------------ |
-| `Killeros.ts`                 | Registers every feature in order.                            |
-| `killeros/goal-*.ts`          | Goal commands, state, turns, and settlement.                 |
-| `killeros/auto-compaction.ts` | Automatic compaction and the `/auto-compact` command.        |
-| `killeros/handoff.ts`         | `/handoff`, with `secret-detector.ts` for credential checks. |
-| `killeros/worked-for.ts`      | Receipts, with `change-receipt.ts` and `checks.ts`.          |
-| `killeros/footer.ts`          | The footer, with `passive-git-status.ts` for Git scans.      |
-| `killeros/shell-ui.ts`        | Header, editor, theme, and working indicator.                |
-| `killeros/hooks.ts`           | Project hooks, trust checks, and process cleanup.            |
-| `killeros/settings.ts`        | Locked reads and writes of `killeros.json`.                  |
-| `themes/killeros.json`        | The KillerOS theme.                                          |
+| Path                     | Owns                                                         |
+| ------------------------ | ------------------------------------------------------------ |
+| `Killeros.ts`            | Registers every feature in order.                            |
+| `src/goal-*.ts`          | Goal commands, state, turns, and settlement.                 |
+| `src/auto-compaction.ts` | Automatic compaction and the `/auto-compact` command.        |
+| `src/handoff.ts`         | `/handoff`, with `secret-detector.ts` for credential checks. |
+| `src/worked-for.ts`      | Receipts, with `change-receipt.ts` and `checks.ts`.          |
+| `src/footer.ts`          | The footer, with `passive-git-status.ts` for Git scans.      |
+| `src/shell-ui.ts`        | Header, editor, theme, and working indicator.                |
+| `src/task-list.ts`       | The Task list tool and its widget above the editor.          |
+| `src/hooks.ts`           | Project hooks, trust checks, and process cleanup.            |
+| `src/settings.ts`        | Locked reads and writes of `killeros.json`.                  |
+| `themes/killeros.json`   | The KillerOS theme.                                          |
 
 CI plans Windows test shards from recorded test times. Pull requests run the tests that cover the diff; changes to shared test inputs, pushes to `main`, and scheduled and manual runs run the full suite. When the latest compatible Pi packages differ from the lockfile, CI also checks and tests that set. A successful same-repository PR into `main` publishes a `tested-full-tree-v2` artifact, which a push to `main` reuses only when the merged tree and Pi package versions match. CodeQL runs in a separate workflow.
 

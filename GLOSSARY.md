@@ -144,6 +144,10 @@ OpenAI's faster, more expensive service tier. Asking for it does not prove that 
 **Question**:
 A single-select or multi-select prompt that the agent shows the user in the terminal.
 
+**Task list**:
+The ordered steps of the current work that the agent keeps up to date, each pending, running, or completed, with at most one running. Each update replaces the whole list, and the list belongs to the session branch. It is neither a **Request** nor a **Goal**, and its steps are not **Goal turns**.
+_Avoid_: todo list, plan, checklist
+
 **Completion sound**:
 The sound KillerOS plays when a **Request** reaches **Settlement**.
 _Avoid_: completion notification, alert

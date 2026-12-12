@@ -75,11 +75,11 @@ function computeCacheKey(npmCli: string): string | undefined {
     add("package.json", path.join(repositoryRoot, "package.json"));
     add("Killeros.ts", path.join(repositoryRoot, "Killeros.ts"));
     for (const relative of collectKillerosFiles(
-      path.join(repositoryRoot, "killeros"),
+      path.join(repositoryRoot, "src"),
     ).sort()) {
       add(
-        `killeros/${relative}`,
-        path.join(repositoryRoot, "killeros", ...relative.split("/")),
+        `src/${relative}`,
+        path.join(repositoryRoot, "src", ...relative.split("/")),
       );
     }
     add(

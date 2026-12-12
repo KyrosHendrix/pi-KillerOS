@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { passiveGitCommand } from "../../killeros/passive-git-status.ts";
+import { passiveGitCommand } from "../../src/passive-git-status.ts";
 import { nodeExecutable } from "./NodeRuntime.ts";
 import { PiTerminalProcess } from "./PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./ScenarioFailure.ts";
