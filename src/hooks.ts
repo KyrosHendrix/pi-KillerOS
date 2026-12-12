@@ -11,6 +11,7 @@ import {
 import { Cause, Deferred, Effect, Exit, Predicate, Schema } from "effect";
 import { errorMessage, reportError } from "./errors.ts";
 import { readUnlinkedFileEffect, UnstableFileError } from "./file-identity.ts";
+import { terminateWindowsProcessTreeEffect } from "./process-tree.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 type KillerosHookEvent = "tool_call" | "tool_result" | "agent_settled";
@@ -297,38 +298,6 @@ function appendBounded(output: HookOutputBuffer, chunk: Buffer | string): void {
   output.text += output.decoder.write(captured);
 }
 
-const terminateWindowsHookTreeEffect = Effect.fnUntraced(function* (
-  child: HookChildProcess,
-) {
-  const spawnExit = yield* Effect.exit(
-    Effect.try({
-      try: () => {
-        const taskkill = process.env.SystemRoot
-          ? path.join(process.env.SystemRoot, "System32", "taskkill.exe")
-          : "taskkill";
-        return spawn(taskkill, ["/pid", String(child.pid), "/T", "/F"], {
-          shell: false,
-          stdio: "ignore",
-          windowsHide: true,
-        });
-      },
-      catch: (cause) => cause,
-    }),
-  );
-  if (Exit.isFailure(spawnExit)) return false;
-  const killer = spawnExit.value;
-  return yield* Effect.callback<boolean>((resume) => {
-    let settled = false;
-    const done = (confirmed: boolean): void => {
-      if (settled) return;
-      settled = true;
-      resume(Effect.succeed(confirmed));
-    };
-    killer.once("error", () => done(false));
-    killer.once("close", (code) => done(code === 0));
-  });
-});
-
 function terminateHookProcessEffect(
   child: HookChildProcess,
   force: boolean,
@@ -503,7 +472,7 @@ export const executeHookEffect = Effect.fn("hooks.executeHook")(function* (
     const taskkillEffect: Effect.Effect<{
       kind: "confirmed";
       confirmed: boolean;
-    }> = terminateWindowsHookTreeEffect(child).pipe(
+    }> = terminateWindowsProcessTreeEffect(child.pid).pipe(
       Effect.map((confirmed): { kind: "confirmed"; confirmed: boolean } => ({
         kind: "confirmed",
         confirmed,
