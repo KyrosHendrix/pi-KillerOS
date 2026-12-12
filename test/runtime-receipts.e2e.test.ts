@@ -581,7 +581,7 @@ function seededReceipts(): RecordValue[] {
         files: [
           {
             kind: "modified",
-            path: "killeros/worked-for.ts",
+            path: "src/worked-for.ts",
             additions: 46,
             deletions: 12,
           },

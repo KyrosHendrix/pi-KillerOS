@@ -163,7 +163,7 @@ async function runPackedMode(
 import assert from "node:assert/strict";
 import {appendFileSync, readFileSync} from "node:fs";
 import * as entry from "killeros/Killeros.ts";
-import {resolveGitFileChanges} from "killeros/killeros/passive-git-status.ts";
+import {resolveGitFileChanges} from "killeros/src/passive-git-status.ts";
 const history = ${JSON.stringify(history)};
 const save = value => appendFileSync(history, JSON.stringify(value) + "\\n");
 export default function(pi) {

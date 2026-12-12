@@ -27,7 +27,7 @@
   },
   "files": [
     "Killeros.ts",
-    "killeros/*.ts",
+    "src/*.ts",
     "themes/killeros.json",
     "README.md",
     "CHANGELOG.md"

@@ -108,6 +108,7 @@ export const moduleTests = {
   ],
   "settings.ts": ["test/Settings.e2e.test.ts"],
   "shell-ui.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
+  "task-list.ts": ["test/TaskList.e2e.test.ts"],
   "worked-for.ts": ["test/runtime-receipts.e2e.test.ts"],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -192,14 +193,14 @@ function closure(start: string, graph: Map<string, Set<string>>): Set<string> {
 }
 
 export function selectTests(changed: readonly string[]): string[] {
-  const modules = filesIn("killeros");
+  const modules = filesIn("src");
   const testSources = filesIn("test");
   const moduleImporters = importers(modules);
   const testImporters = importers(testSources);
   const tests = new Set(testFiles());
   const selected = new Set<string>([contracts]);
   for (const file of changed.map(posix)) {
-    if (file.startsWith("killeros/")) {
+    if (file.startsWith("src/")) {
       for (const module of closure(file, moduleImporters)) {
         for (const test of owners[path.basename(module)] ?? [])
           selected.add(test);

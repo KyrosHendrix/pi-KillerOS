@@ -174,7 +174,7 @@ test(
                 function: {
                   name: "codemode",
                   arguments: JSON.stringify({
-                    code: 'for (const name of ["question", "killeros_goal_update"]) { try { await tools[name]({}); text("Unexpected nested call"); } catch(error) { text(error.message); } }',
+                    code: 'for (const name of ["question", "killeros_goal_update", "killeros_task_list"]) { try { await tools[name]({}); text("Unexpected nested call"); } catch(error) { text(error.message); } }',
                   }),
                 },
               },
@@ -437,7 +437,7 @@ test(
       await run("Save native tools");
       assert.equal(count, 1);
       await close();
-      expectedTools = ["grep", "question", "codemode"];
+      expectedTools = ["grep", "question", "killeros_task_list", "codemode"];
       await start(["--tools", "+codemode,-read"]);
       await inventory();
       assert.equal(
@@ -513,6 +513,7 @@ test(
       const output = JSON.stringify(nested.content);
       assert.match(output, /tools\.question does not exist/u);
       assert.match(output, /tools\.killeros_goal_update does not exist/u);
+      assert.match(output, /tools\.killeros_task_list does not exist/u);
       assert.doesNotMatch(output, /Unexpected nested call/u);
       await close();
       expectedTools = ["read"];

@@ -13,7 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { resolveGitFileChanges } from "../killeros/passive-git-status.ts";
+import { resolveGitFileChanges } from "../src/passive-git-status.ts";
 import { nodeExecutable } from "./support/NodeRuntime.ts";
 
 type HostileRepository = {

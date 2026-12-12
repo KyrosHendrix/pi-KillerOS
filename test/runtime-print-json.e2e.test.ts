@@ -278,7 +278,7 @@ async function runHistory(
         });
         assert.deepEqual(
           toolNames,
-          ["question"],
+          ["question", "killeros_task_list"],
           "No goal tool may activate in print or JSON mode",
         );
         const last = body.messages.at(-1);

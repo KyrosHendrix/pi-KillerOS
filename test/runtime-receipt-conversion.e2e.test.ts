@@ -6,12 +6,12 @@ import test from "node:test";
 import {
   beginChangeReceipt,
   disposeChangeReceipts,
-} from "../killeros/change-receipt.ts";
+} from "../src/change-receipt.ts";
 import {
   inspectWorktreeWithoutFilters,
   passiveGitCommand,
   passiveGitEnv,
-} from "../killeros/passive-git-status.ts";
+} from "../src/passive-git-status.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import {
   repositoryRoot,

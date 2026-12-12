@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
-import { DEFAULT_AUTO_COMPACTION_PERCENT_REMAINING } from "../killeros/auto-compaction.ts";
+import { DEFAULT_AUTO_COMPACTION_PERCENT_REMAINING } from "../src/auto-compaction.ts";
 import { lifecycles } from "../scripts/test-suite.ts";
 import Killeros from "../Killeros.ts";
 
@@ -407,7 +407,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       path.join(fixture, "scripts/no-comments.allowlist.json"),
       JSON.stringify({
         "Killeros.ts": [allowed],
-        "killeros/banned.ts": [allowed],
+        "src/banned.ts": [allowed],
       }),
     );
     writeFileSync(
@@ -418,7 +418,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       ".pi/verification/probe.ts",
       "docs/probe.ts",
       "Killeros.ts",
-      "killeros/probe.ts",
+      "src/probe.ts",
       "scripts/probe.ts",
       "test/probe.ts",
     ]) {
@@ -502,7 +502,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
       ".pi/verification/probe.ts",
       "docs/probe.ts",
       "Killeros.ts",
-      "killeros/probe.ts",
+      "src/probe.ts",
       "scripts/probe.ts",
       "test/probe.ts",
     ];
@@ -518,7 +518,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
     }
     for (const file of [
       "Killeros.ts",
-      "killeros/probe.ts",
+      "src/probe.ts",
       "scripts/probe.ts",
       "test/probe.ts",
     ]) {
@@ -534,7 +534,7 @@ test("Oxlint lint enforces repository rules and ignores", () => {
         2,
         batch.output,
       );
-      if (file === "Killeros.ts" || file.startsWith("killeros/")) {
+      if (file === "Killeros.ts" || file.startsWith("src/")) {
         assert.match(
           output,
           /no-restricted-imports[\s\S]*?spawnSync[\s\S]*?Start child processes asynchronously; a synchronous call freezes Pi's terminal\./u,
@@ -684,10 +684,10 @@ test("Oxlint lint enforces repository rules and ignores", () => {
     assert.equal(moved.status, 1, moved.output);
     assert.match(moved.output, /killeros\(no-comments\)/u);
 
-    writeFileSync(path.join(fixture, "killeros/banned.ts"), accepted);
-    const banned = lint("killeros/banned.ts");
+    writeFileSync(path.join(fixture, "src/banned.ts"), accepted);
+    const banned = lint("src/banned.ts");
     assert.equal(banned.status, 1, banned.output);
-    assert.match(banned.output, /Comments are banned in killeros\/banned\.ts/u);
+    assert.match(banned.output, /Comments are banned in src\/banned\.ts/u);
     assert.match(banned.output, /Remove this source comment/u);
 
     const allowlist: unknown = JSON.parse(
