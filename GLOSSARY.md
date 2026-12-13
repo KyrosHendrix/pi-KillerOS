@@ -115,10 +115,7 @@ A recognized test, lint, type-check, or build command that the agent ran during 
 ## Trust
 
 **Trusted project**:
-A project folder the user has trusted in Pi. **Project hooks** and **Personal instructions** apply only there.
-
-**Project hook**:
-A shell command that a **Trusted project** configures to run on a tool call, a tool result, or **Settlement**.
+A project folder the user has trusted in Pi. **Personal instructions** apply only there.
 
 **Personal instructions**:
 Private, untracked additions to the system prompt that a **Trusted project** supplies.

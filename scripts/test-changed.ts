@@ -77,7 +77,6 @@ export const moduleTests = {
     "test/HandoffTerminal.e2e.test.ts",
     "test/GoalHandoff.e2e.test.ts",
   ],
-  "hooks.ts": ["test/Hooks.e2e.test.ts", "test/Hooks.system.test.ts"],
   "notifications.ts": ["test/Notifications.e2e.test.ts"],
   "personal-instructions.ts": ["test/PersonalInstructions.e2e.test.ts"],
   "pi-context.ts": [],

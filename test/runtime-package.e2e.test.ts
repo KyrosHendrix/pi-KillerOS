@@ -147,7 +147,8 @@ import * as entry from "killeros/Killeros.ts";
 const history = ${JSON.stringify(history)};
 const save = value => appendFileSync(history, JSON.stringify(value) + "\\n");
 export default function(pi) {
-  for (const name of ["default", "contextPercentRemaining", "formatCost", "formatContextProgress", "executeHook"]) assert.equal(typeof entry[name], "function", name);
+  for (const name of ["default", "contextPercentRemaining", "formatCost", "formatContextProgress"]) assert.equal(typeof entry[name], "function", name);
+  assert.equal("executeHook" in entry, false);
   for (const [tokens, contextWindow, expected] of [[89600,128000,30],[64000,128000,50],[200000,128000,0],[-1,128000,100],[null,128000,null],[1,0,null]]) {
     assert.equal(entry.contextPercentRemaining({getContextUsage:()=>({tokens,contextWindow})}), expected);
   }

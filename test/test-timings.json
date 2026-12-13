@@ -214,46 +214,6 @@
     "Escape cancels TUI generation and aborts the provider request without replacing the session": 1.4,
     "handoff owns terminal input while generating and leaves a visible idle child": 1.5
   },
-  "test/Hooks.e2e.test.ts": {
-    "Hook output on stderr handles incomplete UTF-8 (false)": 2,
-    "Hook output on stderr handles incomplete UTF-8 (true)": 1.6,
-    "Hook output on stderr is bounded at 16384 bytes": 1.7,
-    "Hook output on stdout handles incomplete UTF-8 (false)": 4.5,
-    "Hook output on stdout handles incomplete UTF-8 (true)": 1.8,
-    "Hook output on stdout is bounded at 16384 bytes": 1.9,
-    "Hook payload serialization failures are reported for bigint-input.txt": 2.2,
-    "Hook payload serialization failures are reported for circular-input.txt": 1.4,
-    "Hook payloads are truncated to the bounded UTF-8 size": 1.3,
-    "Project hook configuration accepts a configuration at the 65536 byte limit": 1.7,
-    "Project hook configuration accepts a valid trusted tool_call hook": 5.2,
-    "Project hook configuration enforces the timeoutMs upper bound": 1.7,
-    "Project hook configuration ignores a matcher on agent_settled hooks": 1.4,
-    "Project hook configuration ignores hooks from an untrusted project": 1.1,
-    "Project hook configuration ignores invalid tool_call entries and runs the valid entry": 4.3,
-    "Project hook configuration rejects a configuration past the 65536 byte limit": 1.5,
-    "Project hook configuration rejects a configuration whose source exceeds the byte limit": 1.1,
-    "Project hook configuration rejects a hard-linked configuration file": 1.5,
-    "Project hook configuration rejects a symlinked configuration file": 1.4,
-    "Project hook configuration rejects a symlinked project .pi directory": 1.2,
-    "Project hook configuration rejects invalid root \"hooks\"": 1.9,
-    "Project hook configuration rejects invalid root []": 2,
-    "Project hook configuration rejects invalid root 1": 1.5,
-    "Project hook configuration rejects invalid root null": 4.2,
-    "Project hook configuration rejects invalid root true": 3.6,
-    "Project hook failure blocks tool execution in the terminal": 3.1,
-    "Project hook failure blocks tool execution without leaking hook output": 5.4
-  },
-  "test/Hooks.system.test.ts": {
-    "Exported executeHook cancellation (during-spawn) releases its timers": 0.1,
-    "Exported executeHook cancellation (running) releases its timers": 0.1,
-    "Exported executeHook completes real children and spawns none when pre-aborted": 0.3,
-    "Exported executeHook reports a surviving child on timeout and cancellation and releases its timers": 5.1,
-    "Windows hook cleanup terminates descendants (disabled-cleanup)": 2.5,
-    "Windows hook cleanup terminates descendants (shell-close-cancel)": 0.3,
-    "Windows hook cleanup terminates descendants (shell-close)": 0.4,
-    "Windows hook cleanup terminates descendants with empty PATH": 3.1,
-    "Windows hook cleanup terminates natural shell tree descendants": 0.4
-  },
   "test/Notifications.e2e.test.ts": {
     "Cancellation after a normal agent result suppresses the settlement bell": 1.8,
     "Completion sound rings once at final settlement and never for aborts or retries": 3.9,
@@ -298,7 +258,6 @@
     "release-notes CLI fails cleanly for missing sections, unreadable files, and bad usage": 0.4
   },
   "test/RepositoryContracts.test.ts": {
-    "agent_settled handlers run receipt, goal settlement, activity, sound, then project hooks": 0.5,
     "all shipped TypeScript entry points use strict checking": 0,
     "CI runs pnpm quality jobs in parallel and aggregates their results": 0,
     "CI, CodeQL, and releases pin remote actions and Node.js": 0,
@@ -318,7 +277,8 @@
     "publication boundary requires directory publication with lifecycle scripts explicitly enabled": 0,
     "quality checks validate current metadata and test the release-pinned npm lifecycle": 0,
     "unreleased notes state only the current Pi minimum": 0,
-    "Windows CI jobs use a fail-closed shallow fetch without persisting credentials": 0
+    "Windows CI jobs use a fail-closed shallow fetch without persisting credentials": 0,
+    "agent_settled handlers run receipt, goal settlement, activity, then sound": 0.5
   },
   "test/runtime-fast.e2e.test.ts": {
     "real Pi /codex-fast controls process-local state, status, and footer": 5.4,
