@@ -1443,6 +1443,13 @@ test("GitHub releases require green current main and consistent package provenan
       release.indexOf("- name: Publish package to npm"),
   );
   assert.doesNotMatch(release, /sync-dev|refs\/heads\/dev|ref: dev/u);
+  assert.ok(
+    release.indexOf("- name: Publish package to npm") <
+      release.indexOf("- name: Wait until npm serves the package") &&
+      release.indexOf("- name: Wait until npm serves the package") <
+        release.indexOf("- name: Create release"),
+    "The GitHub release must wait until npm serves the package",
+  );
   assert.match(
     readme,
     /CI and CodeQL must both pass for the same commit on `main` before publication/u,
