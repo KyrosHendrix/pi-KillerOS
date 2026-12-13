@@ -4,6 +4,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+## [4.2.1] - 2026-12-13
+
 ### Changed
 
 - The agent now keeps a Task list for longer work, or whenever you ask for one, instead of for any work with three or more steps. It skips routine work, may mark several steps completed at once, and revises the remaining steps when findings change the work.
