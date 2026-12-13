@@ -129,6 +129,7 @@ The `Quality` job records a `tested-full-tree-v2` artifact only after successful
 - Update `README.md` when commands, configuration, requirements, or mode behavior change. Keep detailed user guidance there.
 - After implementing and verifying a spec, move it from `docs/spec/` to `docs/implemented-spec/`. Leave unfinished and unrelated specs in place.
 - Add entries under `CHANGELOG.md`'s `[Unreleased]` only for changes a package user can notice or must act on: new capabilities, behavior changes, fixes, requirement or setup changes, and security fixes. Skip internal upkeep with no user-visible effect: tests, CI and release tooling, lint rules, refactors, documentation edits, repository instructions, plans, specs, and changelog policy.
+- Never edit a released `CHANGELOG.md` section, even an entry for a feature you are changing. Its notes must match what that version shipped. Record the change as a new `[Unreleased]` entry instead. A diff hunk can hide the section heading, so check which section the line belongs to.
 - Bump versions only when asked. Follow [the README release process](README.md#release-process). `.github/workflows/release.yml` implements publication; `scripts/verify-release.ts` validates it. Do not bypass the publish guard or push version tags manually.
 
 ## Keep this guidance useful
