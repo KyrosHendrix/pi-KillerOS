@@ -55,7 +55,7 @@ A goal gets **20 turns at a time**. Each turn can make multiple paid requests to
 
 ### See the work as it happens
 
-- **Follow the checklist.** For work with three or more steps, Pi can show a task list above the editor. It stays with your session branch through reloads and compaction.
+- **Follow the progress.** For longer work, or whenever you ask for one, Pi can show a task list above the editor. Routine work skips it. The list stays with your session branch through reloads and compaction.
 - **Answer questions in the terminal.** Pi offers single-select and multi-select answers. Filter the choices or type your own.
 - **Get the receipt.** Every settled request shows its outcome, duration, token usage, and model. See which tests, builds, and other recognized checks passed or failed.
 - **Keep an eye on cost.** The footer shows session time and cost alongside the model, thinking level, remaining context, and goal progress.

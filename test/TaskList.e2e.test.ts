@@ -27,6 +27,14 @@ const lists: Record<string, { text: string; status: string }[]> = {
     { text: "Build the fix", status: "running" },
     { text: "Verify the release", status: "pending" },
   ],
+  TLPAIR: [
+    { text: "Run the unit check", status: "running" },
+    { text: "Run the lint check", status: "pending" },
+  ],
+  TLBOTH: [
+    { text: "Run the unit check", status: "completed" },
+    { text: "Run the lint check", status: "completed" },
+  ],
   TLBAD: [
     { text: "Inspect the parser", status: "running" },
     { text: "Build the fix", status: "running" },
@@ -71,7 +79,7 @@ function reply(body: JsonObject, contextTokens: number | undefined): string {
   let delta: JsonObject = { content: "Work recorded." };
   let finish = "stop";
   let usage: JsonObject | undefined;
-  const token = /\b(TL1|TL2|TLBAD)\b/u.exec(lastText)?.[1];
+  const token = /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD)\b/u.exec(lastText)?.[1];
   if (!Array.isArray(body.tools) || body.tools.length === 0)
     delta = {
       content: /continuation documents/u.test(all)
@@ -115,7 +123,11 @@ interface Fixture {
 
 async function withFixture(
   t: TestContext,
-  options: { contextTokens?: number; autoCompaction?: boolean },
+  options: {
+    contextTokens?: number;
+    autoCompaction?: boolean;
+    requests?: JsonObject[];
+  },
   body: (fixture: Fixture) => Promise<void>,
 ): Promise<void> {
   const directory = mkdtempSync(
@@ -131,6 +143,7 @@ async function withFixture(
           Buffer.concat(chunks).toString("utf8"),
         );
         assert.ok(isRecord(parsed));
+        options.requests?.push(parsed);
         response.writeHead(200, {
           "content-type": "text/event-stream",
           connection: "close",
@@ -493,5 +506,95 @@ test(
         await rpc.close();
       }
     });
+  },
+);
+
+const taskListEnd = async (
+  rpc: PiRpcProcess,
+  message: string,
+  signal: AbortSignal,
+): Promise<PiRpcRecord> => {
+  const after = rpc.currentSequence;
+  await rpc.command("prompt", { message }, { signal });
+  let end: PiRpcRecord | undefined;
+  await rpc.waitFor(
+    (event) => {
+      if (
+        event.type === "tool_execution_end" &&
+        event.toolName === "killeros_task_list"
+      )
+        end = event;
+      return event.type === "agent_settled";
+    },
+    { after, signal, timeoutMs: 30_000 },
+  );
+  assert.ok(end);
+  assert.equal(end.isError, false);
+  return end;
+};
+
+test(
+  "the model receives value-based Task list guidance and may group completions",
+  { timeout: 120_000 },
+  async (t) => {
+    const requests: JsonObject[] = [];
+    await withFixture(t, { requests }, async (fixture) => {
+      const rpc = new PiRpcProcess({
+        cliPath: cli,
+        cwd: fixture.project,
+        env: fixture.env,
+        args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
+      });
+      try {
+        await taskListEnd(
+          rpc,
+          "TLPAIR Fix the typo in README.md and give me a Task list.",
+          t.signal,
+        );
+        const end = await taskListEnd(
+          rpc,
+          "TLBOTH Both checks passed together.",
+          t.signal,
+        );
+        assert.ok(isRecord(end.result));
+        const details = end.result.details;
+        assert.ok(isRecord(details) && Array.isArray(details.steps));
+        assert.deepEqual(
+          details.steps.map((step) => (isRecord(step) ? step.status : "")),
+          ["completed", "completed"],
+        );
+      } finally {
+        await rpc.close();
+      }
+    });
+    const request = requests.find((body) => Array.isArray(body.tools));
+    assert.ok(request && Array.isArray(request.messages));
+    const instructions = request.messages
+      .filter((m) => isRecord(m) && m.role !== "user")
+      .map(messageText)
+      .join("\n");
+    const tool = (request.tools as unknown[]).find(
+      (entry) =>
+        isRecord(entry) &&
+        isRecord(entry.function) &&
+        entry.function.name === "killeros_task_list",
+    );
+    assert.ok(isRecord(tool) && isRecord(tool.function));
+    const guidance = `${instructions}\n${String(tool.function.description)}`;
+    for (const policy of [
+      /killeros_task_list when visible progress helps the user follow longer work or work with dependent phases/u,
+      /Skip it for routine work, however many steps/u,
+      /When the user asks for a Task list, use killeros_task_list even for short or simple work/u,
+      /One update may mark several finished steps completed/u,
+      /revise the remaining steps in killeros_task_list/u,
+      /Mark a step completed only when it is finished; a failed check is not completed/u,
+    ])
+      assert.match(guidance, policy);
+    for (const rejected of [
+      /task.list[^\n]*\b(?:\d+|three|two|four) or more\b/iu,
+      /as soon as it is done/iu,
+      /instead of batching/iu,
+    ])
+      assert.doesNotMatch(guidance, rejected);
   },
 );
