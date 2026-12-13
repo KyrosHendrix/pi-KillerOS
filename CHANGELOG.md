@@ -4,11 +4,15 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Changed
+
+- The agent now keeps a Task list for longer work, or whenever you ask for one, instead of for any work with three or more steps. It skips routine work, may mark several steps completed at once, and revises the remaining steps when findings change the work.
+
 ## [4.2.0] - 2026-12-13
 
 ### New Features
 
-- Add the Task list: for longer work, or whenever you ask for one, the agent keeps a list of pending, running, and completed steps above the editor. It skips routine work, may mark several steps completed at once, and revises the remaining steps when findings change the work. It follows the session branch through reloads, tree navigation, and compaction. T3 Code shows each update as an ordinary tool call, not as a checklist.
+- Add the Task list: for work with three or more steps, the agent keeps a checklist of pending, running, and completed steps above the editor. It follows the session branch through reloads, tree navigation, and compaction. T3 Code shows each update as an ordinary tool call, not as a checklist.
 
 ### Changed
 
