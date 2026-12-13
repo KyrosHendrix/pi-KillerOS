@@ -18,7 +18,7 @@ jobs:
     name: Create GitHub Release
     if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
     permissions:
       actions: read
       contents: write
@@ -150,6 +150,21 @@ jobs:
         env:
           KILLEROS_RELEASE: 'true'
         run: npm publish . --ignore-scripts=false
+
+      - name: Wait until npm serves the package
+        if: steps.metadata.outputs.publish == 'true'
+        timeout-minutes: 30
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          TARBALL="https://registry.npmjs.org/killeros/-/killeros-${VERSION}.tgz"
+          until [[ "$(npm view "killeros@${VERSION}" dist.tarball 2>/dev/null)" == "$TARBALL" ]] && curl -fs -o /dev/null "$TARBALL"; do
+            echo "Waiting for npm to serve killeros@${VERSION}."
+            sleep 20
+          done
+          echo "npm serves killeros@${VERSION}."
 
       - name: Create release
         if: steps.metadata.outputs.publish == 'true'

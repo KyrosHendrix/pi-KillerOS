@@ -274,7 +274,7 @@ A push to `main` runs the full checks unless a successful same-repository PR int
 
 Start a release branch from `main`. Update the package version, both install pins in this README, and the changelog. Open a PR into `main`, wait for required checks and review, then use a merge commit.
 
-CI and CodeQL must both pass for the same commit on `main` before publication. The [release workflow](.github/workflows/release.yml) publishes to npm and creates the GitHub release. Do not push version tags manually.
+CI and CodeQL must both pass for the same commit on `main` before publication. The [release workflow](.github/workflows/release.yml) publishes to npm, waits until npm serves the package, then creates the GitHub release. Do not push version tags manually.
 
 ---
 
