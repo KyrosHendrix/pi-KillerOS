@@ -18,7 +18,6 @@ import { registerGoalInterface } from "./src/goal-interface.ts";
 import { registerGoalRuntime } from "./src/goal-runtime.ts";
 import { registerGoalSettlement } from "./src/goal-settlement.ts";
 import { HANDOFF_COMMAND_SYNTAX, registerHandoff } from "./src/handoff.ts";
-import { registerLifecycleHooks } from "./src/hooks.ts";
 import {
   createCompletionNotifications,
   type CompletionNotificationDependencies,
@@ -36,7 +35,6 @@ export {
   formatCost,
   formatContextProgress,
 } from "./src/footer.ts";
-export { executeHook } from "./src/hooks.ts";
 export interface KillerosOptions {
   completionNotifications?: CompletionNotificationDependencies;
   /** Output-token budget for /handoff summaries; invalid values fall back to killeros.json, then the default. */
@@ -71,7 +69,6 @@ export default function Killeros(
   registerSlashAutocomplete(pi, commandResolver);
   const updateFooterPreference = registerFooter(pi, goalRuntime);
   registerCodexFastMode(pi);
-  const registerSettledHooks = registerLifecycleHooks(pi);
   registerWorkedFor(pi);
   const goalCompaction = registerGoalSettlement(pi, goalRuntime);
   registerAutoCompaction(pi, {
@@ -80,5 +77,4 @@ export default function Killeros(
   });
   registerRequestActivity(pi);
   completionNotifications.register();
-  registerSettledHooks();
 }

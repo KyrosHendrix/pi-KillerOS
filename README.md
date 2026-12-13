@@ -141,7 +141,7 @@ Select a Nerd Font in your terminal to display the tab icon.
 
 ## Your data and permissions
 
-Your configured provider receives the source context you share with Pi. Handoff checks catch some credentials, not every secret. Extensions and hooks run with your permissions. **Review project hooks before you use `/trust`.**
+Your configured provider receives the source context you share with Pi. Handoff checks catch some credentials, not every secret. Extensions run with your permissions. **Review a project's `AGENTS.local.md` before you use `/trust`.**
 
 <details>
 <summary><b>Where settings and history live</b></summary>
@@ -165,37 +165,11 @@ Pi session files hold goal history as `killeros-goal` entries and receipts as `k
 </details>
 
 <details>
-<summary><b>Run project hooks and add personal instructions</b></summary>
+<summary><b>Add personal instructions</b></summary>
 
-Both features require a trusted project. Use `/trust` to save your decision. KillerOS warns when it ignores hooks.
+Personal instructions require a trusted project. Use `/trust` to save your decision.
 
-Put hooks in `.pi/killeros-hooks.json` in the project folder. The file can be up to 64 KiB. Replace these example commands with scripts your project provides:
-
-```json
-{
-  "hooks": {
-    "tool_call": [
-      { "matcher": "^bash$", "command": "node scripts/check-command.js" }
-    ],
-    "tool_result": [
-      {
-        "matcher": "^(write|edit)$",
-        "command": "npm run lint --silent",
-        "timeoutMs": 60000
-      }
-    ],
-    "agent_settled": [{ "command": "npm run format --silent" }]
-  }
-}
-```
-
-- `command` runs in the project folder. `timeoutMs` defaults to 30000 and accepts 1 to 300000.
-- `matcher` is a regular expression for the tool name. Omit it or use `"*"` to match every tool. Only `tool_call` and `tool_result` accept it.
-- A `tool_call` hook blocks the call and shows its output if it times out or exits with a nonzero code. KillerOS reports other hook failures without blocking tools.
-- Hooks receive `KILLEROS_EVENT`, `KILLEROS_TOOL`, and `KILLEROS_PAYLOAD`. The JSON payload contains the input for `tool_call` or `input` and `isError` for `tool_result`. Hooks receive a truncated preview above 8,000 characters.
-- `agent_settled` hooks run after the receipt and completion sound. The next goal turn waits for them to finish.
-
-For personal instructions, put up to 32 KiB of text in `AGENTS.local.md` in the project folder. KillerOS adds it to the system prompt. Keep it out of version control. To reuse another file, put a single `@path` line in `AGENTS.local.md`. The path must point inside Pi's agent directory and may start with `~/`.
+Put up to 32 KiB of text in `AGENTS.local.md` in the project folder. KillerOS adds it to the system prompt. Keep it out of version control. To reuse another file, put a single `@path` line in `AGENTS.local.md`. The path must point inside Pi's agent directory and may start with `~/`.
 
 </details>
 
@@ -287,7 +261,6 @@ node --test --test-force-exit --experimental-strip-types test/RepositoryContract
 | `src/footer.ts`          | Session and goal status.                                     |
 | `src/shell-ui.ts`        | Header, editor, theme, and working indicator.                |
 | `src/task-list.ts`       | Task list tool and widget.                                   |
-| `src/hooks.ts`           | Project hooks, trust checks, and process cleanup.            |
 | `src/settings.ts`        | Locked updates to `killeros.json`.                           |
 | `themes/killeros.json`   | Terminal colors.                                             |
 

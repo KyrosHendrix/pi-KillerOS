@@ -1533,7 +1533,7 @@ test("public guidance documents native wildcard filtering, image reads, and MCP 
   assert.match(readme, /mcp\.md#control-tool-exposure/u);
 });
 
-test("agent_settled handlers run receipt, goal settlement, activity, sound, then project hooks", () => {
+test("agent_settled handlers run receipt, goal settlement, activity, then sound", () => {
   const handlers: unknown[] = [];
   const host: unknown = new Proxy(() => undefined, {
     get: (_target, key) =>
@@ -1599,12 +1599,12 @@ test("agent_settled handlers run receipt, goal settlement, activity, sound, then
       "goal-settlement",
       "activity",
       "notifications",
-      "hooks",
     ];
+    assert.ok(!defining.includes("hooks"), "Project hooks are removed");
     assert.deepEqual(
       defining.filter((module) => order.includes(module)),
       order,
-      "A slow project hook must not delay the receipt or sound, and its file edits must stay out of the agent's receipt",
+      "Goal settlement must precede request activity and the completion sound",
     );
   } finally {
     Reflect.deleteProperty(globalThis, probe);

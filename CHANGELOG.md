@@ -7,6 +7,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 ### Changed
 
 - The agent now keeps a Task list for longer work, or whenever you ask for one, instead of for any work with three or more steps. It skips routine work, may mark several steps completed at once, and revises the remaining steps when findings change the work.
+- Removed project hooks and the `executeHook` export. KillerOS now ignores `.pi/killeros-hooks.json` and runs no project commands. To run commands at tool calls or tool results, use the `tool_call` and `tool_result` handlers of a Pi extension.
 
 ## [4.2.0] - 2026-12-13
 

@@ -15,7 +15,7 @@ export function sameFileIdentity(
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-export class UnstableFileError extends Schema.TaggedError<UnstableFileError>()(
+class UnstableFileError extends Schema.TaggedError<UnstableFileError>()(
   "UnstableFileError",
   {
     reason: Schema.Literals(["not-regular", "changed"]),
