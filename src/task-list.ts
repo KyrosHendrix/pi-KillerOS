@@ -144,11 +144,13 @@ export function registerTaskList(pi: ExtensionAPI): void {
     name: TASK_LIST_TOOL,
     label: "Task list",
     description:
-      "Replace the Task list: the ordered steps of the current work, each pending, running, or completed. Send the whole list every time.",
-    promptSnippet: "Track the steps of multi-step work in a Task list",
+      "Replace the Task list: the ordered steps of the current work, each pending, running, or completed, with at most one running. Send the whole list every time.",
+    promptSnippet: "Show the user progress on longer work in a Task list",
     promptGuidelines: [
-      "Use killeros_task_list for work with 3 or more distinct steps; skip it for single-step or trivial requests.",
-      "Keep exactly one step running while you work on it, and mark each step completed as soon as it is done instead of batching completions.",
+      "Use killeros_task_list when visible progress helps the user follow longer work or work with dependent phases. Skip it for routine work, however many steps that work takes.",
+      "When the user asks for a Task list, use killeros_task_list even for short or simple work.",
+      "Update killeros_task_list at meaningful points in the work. One update may mark several finished steps completed.",
+      "When findings change the work, revise the remaining steps in killeros_task_list. Mark a step completed only when it is finished; a failed check is not completed.",
     ],
     parameters: TaskListParams,
     exposure: "model-only",
