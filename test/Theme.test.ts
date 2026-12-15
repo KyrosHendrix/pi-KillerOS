@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { Effect } from "effect";
 
 type ThemeJson = {
   colors: Record<string, string>;
@@ -30,32 +31,38 @@ function readThemeFixture(): ThemeJson {
   return { colors: value.colors, vars: value.vars };
 }
 
-test("uses one neutral background for every tool state", () => {
-  const killerosTheme = readThemeFixture();
-  assert.equal(killerosTheme.colors.toolPendingBg, "surface");
-  assert.equal(killerosTheme.colors.toolSuccessBg, "surface");
-  assert.equal(killerosTheme.colors.toolErrorBg, "surface");
-});
+test("uses one neutral background for every tool state", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const killerosTheme = readThemeFixture();
+      assert.equal(killerosTheme.colors.toolPendingBg, "surface");
+      assert.equal(killerosTheme.colors.toolSuccessBg, "surface");
+      assert.equal(killerosTheme.colors.toolErrorBg, "surface");
+    }),
+  ));
 
-test("uses achromatic neutrals", () => {
-  const killerosTheme = readThemeFixture();
-  for (const name of [
-    "canvas",
-    "surface",
-    "surfaceRaised",
-    "line",
-    "lineMuted",
-    "text",
-    "muted",
-    "dim",
-  ]) {
-    const match = /^#(..)(..)(..)$/.exec(killerosTheme.vars[name]);
-    assert.ok(match);
-    const [, red, green, blue] = match;
-    assert.equal(red, green, `${name} must not have a color cast`);
-    assert.equal(green, blue, `${name} must not have a color cast`);
-  }
-});
+test("uses achromatic neutrals", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const killerosTheme = readThemeFixture();
+      for (const name of [
+        "canvas",
+        "surface",
+        "surfaceRaised",
+        "line",
+        "lineMuted",
+        "text",
+        "muted",
+        "dim",
+      ]) {
+        const match = /^#(..)(..)(..)$/.exec(killerosTheme.vars[name]);
+        assert.ok(match);
+        const [, red, green, blue] = match;
+        assert.equal(red, green, `${name} must not have a color cast`);
+        assert.equal(green, blue, `${name} must not have a color cast`);
+      }
+    }),
+  ));
 
 function relativeLuminance(hex: string): number {
   const channels = [1, 3, 5]
@@ -74,20 +81,23 @@ function contrastRatio(foreground: string, background: string): number {
   return (values[0] + 0.05) / (values[1] + 0.05);
 }
 
-test("reasoning text meets normal-text contrast on KillerOS surfaces", () => {
-  const killerosTheme = readThemeFixture();
-  for (const role of ["thinkingMinimal", "thinkingLow"]) {
-    const foreground = killerosTheme.colors[role].startsWith("#")
-      ? killerosTheme.colors[role]
-      : killerosTheme.vars[killerosTheme.colors[role]];
-    for (const background of [
-      killerosTheme.vars.surface,
-      killerosTheme.vars.surfaceRaised,
-    ]) {
-      assert.ok(
-        contrastRatio(foreground, background) >= 4.5,
-        `${role} must reach 4.5:1`,
-      );
-    }
-  }
-});
+test("reasoning text meets normal-text contrast on KillerOS surfaces", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const killerosTheme = readThemeFixture();
+      for (const role of ["thinkingMinimal", "thinkingLow"]) {
+        const foreground = killerosTheme.colors[role].startsWith("#")
+          ? killerosTheme.colors[role]
+          : killerosTheme.vars[killerosTheme.colors[role]];
+        for (const background of [
+          killerosTheme.vars.surface,
+          killerosTheme.vars.surfaceRaised,
+        ]) {
+          assert.ok(
+            contrastRatio(foreground, background) >= 4.5,
+            `${role} must reach 4.5:1`,
+          );
+        }
+      }
+    }),
+  ));

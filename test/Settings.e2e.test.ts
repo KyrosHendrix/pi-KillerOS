@@ -20,6 +20,7 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -65,7 +66,7 @@ type ProviderProbe = {
   baseUrl: string;
   get requestCount(): number;
   get faults(): readonly string[];
-  close(): Promise<void>;
+  close: Effect.Effect<void>;
 };
 type CommandAttempt = {
   owner: RpcOwner;
@@ -261,69 +262,80 @@ function jsonObject(text: string, label: string): RecordValue {
   return requireRecord(value, label);
 }
 
-function waitForJsonFile(
+const waitForJsonFile = Effect.fnUntraced(function* (
   filePath: string,
   signal: AbortSignal,
   label: string,
-  timeoutMs = 30_000,
-): Promise<RecordValue> {
-  return new Promise<RecordValue>((resolve, reject) => {
-    let settled = false;
-    let watcher: ReturnType<typeof watch> | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (error: unknown, value?: RecordValue): void => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      watcher?.close();
-      signal.removeEventListener("abort", onAbort);
-      if (error !== undefined) {
-        reject(
-          error instanceof Error
-            ? error
-            : new Error("Settings file wait failed with a non-Error value", {
-                cause: error,
-              }),
-        );
-      } else if (value !== undefined) resolve(value);
-      else reject(new Error(`${label} completed without a value`));
-    };
-    const onAbort = (): void =>
-      finish(new Error(`${label} wait cancelled`, { cause: signal.reason }));
-    const read = (): void => {
-      try {
-        finish(undefined, jsonObject(readFileSync(filePath, "utf8"), label));
-      } catch (error) {
-        if (isErrorCode(error, "ENOENT")) return;
-        finish(error);
-      }
-    };
+  timeoutMs: number = 30_000,
+) {
+  return yield* Effect.promise(
+    () =>
+      new Promise<RecordValue>((resolve, reject) => {
+        let settled = false;
+        let watcher: ReturnType<typeof watch> | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (error: unknown, value?: RecordValue): void => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          watcher?.close();
+          signal.removeEventListener("abort", onAbort);
+          if (error !== undefined) {
+            reject(
+              error instanceof Error
+                ? error
+                : new Error(
+                    "Settings file wait failed with a non-Error value",
+                    {
+                      cause: error,
+                    },
+                  ),
+            );
+          } else if (value !== undefined) resolve(value);
+          else reject(new Error(`${label} completed without a value`));
+        };
+        const onAbort = (): void =>
+          finish(
+            new Error(`${label} wait cancelled`, { cause: signal.reason }),
+          );
+        const read = (): void => {
+          try {
+            finish(
+              undefined,
+              jsonObject(readFileSync(filePath, "utf8"), label),
+            );
+          } catch (error) {
+            if (isErrorCode(error, "ENOENT")) return;
+            finish(error);
+          }
+        };
 
-    if (signal.aborted) {
-      onAbort();
-      return;
-    }
-    try {
-      watcher = watch(path.dirname(filePath), (_event, filename) => {
-        if (
-          filename === null ||
-          filename.toString() === path.basename(filePath)
-        )
-          read();
-      });
-    } catch (error) {
-      finish(error);
-      return;
-    }
-    watcher.on("error", (error) => finish(error));
-    signal.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(
-      () => finish(new Error(`Timed out waiting for ${label}`)),
-      timeoutMs,
-    );
-    read();
-  });
-}
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        try {
+          watcher = watch(path.dirname(filePath), (_event, filename) => {
+            if (
+              filename === null ||
+              filename.toString() === path.basename(filePath)
+            )
+              read();
+          });
+        } catch (error) {
+          finish(error);
+          return;
+        }
+        watcher.on("error", (error) => finish(error));
+        signal.addEventListener("abort", onAbort, { once: true });
+        timer = setTimeout(
+          () => finish(new Error(`Timed out waiting for ${label}`)),
+          timeoutMs,
+        );
+        read();
+      }),
+  );
+});
 
 function outcome<T>(promise: Promise<T>): Promise<PromiseOutcome<T>> {
   return promise.then(
@@ -382,12 +394,12 @@ function isolatedEnvironment(
   return env;
 }
 
-function createProviderProbe(): Promise<ProviderProbe> {
+const createProviderProbe = Effect.fnUntraced(function* () {
   const requests: Array<{ method: string; url: string }> = [];
   const faults: string[] = [];
   const activeHandlers = new Set<Promise<void>>();
   const server: Server = createServer((request, response) => {
-    const handler = handleRequest(request, response);
+    const handler = Effect.runPromise(handleRequest(request, response));
     activeHandlers.add(handler);
     void handler.then(
       () => activeHandlers.delete(handler),
@@ -399,25 +411,33 @@ function createProviderProbe(): Promise<ProviderProbe> {
     );
   });
 
-  async function handleRequest(
+  const handleRequest = Effect.fnUntraced(function* (
     request: import("node:http").IncomingMessage,
     response: ServerResponse,
-  ): Promise<void> {
-    try {
-      requests.push({ method: request.method ?? "", url: request.url ?? "" });
-      let bytes = 0;
-      for await (const chunk of request) {
-        if (!(chunk instanceof Uint8Array))
-          throw new Error("Provider probe received a non-byte request chunk");
-        bytes += chunk.byteLength;
-        if (bytes > 1_048_576)
-          throw new Error("Unexpected provider request exceeded 1 MiB");
-      }
-      if (!response.destroyed && !response.writableEnded) {
-        response.writeHead(503, { connection: "close" });
-        response.end("Settings scenarios must not call the provider");
-      }
-    } catch (error) {
+  ) {
+    const outcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        requests.push({ method: request.method ?? "", url: request.url ?? "" });
+        let bytes = 0;
+        yield* Effect.promise(async () => {
+          for await (const chunk of request) {
+            if (!(chunk instanceof Uint8Array))
+              throw new Error(
+                "Provider probe received a non-byte request chunk",
+              );
+            bytes += chunk.byteLength;
+            if (bytes > 1_048_576)
+              throw new Error("Unexpected provider request exceeded 1 MiB");
+          }
+        });
+        if (!response.destroyed && !response.writableEnded) {
+          response.writeHead(503, { connection: "close" });
+          response.end("Settings scenarios must not call the provider");
+        }
+      }),
+    );
+    if (Exit.isFailure(outcome)) {
+      const error = Cause.squash(outcome.cause);
       if (faults.length < 8)
         faults.push(error instanceof Error ? error.message : String(error));
       if (!response.destroyed && !response.writableEnded) {
@@ -425,44 +445,50 @@ function createProviderProbe(): Promise<ProviderProbe> {
         response.end("Provider probe failed");
       }
     }
-  }
-
-  return new Promise<ProviderProbe>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        reject(new Error("Provider probe did not receive a TCP address"));
-        return;
-      }
-      resolve({
-        baseUrl: `http://127.0.0.1:${address.port}/v1`,
-        get requestCount() {
-          return requests.length;
-        },
-        get faults() {
-          return faults;
-        },
-        async close() {
-          if (server.listening) {
-            await new Promise<void>((closeResolve, closeReject) => {
-              server.close((error) =>
-                error ? closeReject(error) : closeResolve(),
-              );
-            });
-          }
-          await Promise.all([...activeHandlers]);
-          assert.deepEqual(
-            faults,
-            [],
-            "Provider probe must not record fixture faults",
-          );
-        },
-      });
-    });
   });
-}
+
+  return yield* Effect.promise(
+    () =>
+      new Promise<ProviderProbe>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", reject);
+          const address = server.address();
+          if (!address || typeof address === "string") {
+            reject(new Error("Provider probe did not receive a TCP address"));
+            return;
+          }
+          resolve({
+            baseUrl: `http://127.0.0.1:${address.port}/v1`,
+            get requestCount() {
+              return requests.length;
+            },
+            get faults() {
+              return faults;
+            },
+            close: Effect.gen(function* () {
+              if (server.listening) {
+                yield* Effect.promise(
+                  () =>
+                    new Promise<void>((closeResolve, closeReject) => {
+                      server.close((error) =>
+                        error ? closeReject(error) : closeResolve(),
+                      );
+                    }),
+                );
+              }
+              yield* Effect.promise(() => Promise.all([...activeHandlers]));
+              assert.deepEqual(
+                faults,
+                [],
+                "Provider probe must not record fixture faults",
+              );
+            }),
+          });
+        });
+      }),
+  );
+});
 
 function writePiConfiguration(
   agentDirectory: string,
@@ -676,11 +702,11 @@ function makeTerminalOwner(options: {
   };
 }
 
-async function initializeRpc(
+const initializeRpc = Effect.fnUntraced(function* (
   owner: RpcOwner,
   signal: AbortSignal,
-): Promise<void> {
-  const ready = await waitForJsonFile(
+) {
+  const ready = yield* waitForJsonFile(
     owner.readinessPath,
     signal,
     `${owner.label} readiness`,
@@ -690,20 +716,16 @@ async function initializeRpc(
     owner.pid,
   );
   assert.equal(requireString(ready, "mode"), "rpc");
-  const stateResponse = await owner.process.command(
-    "get_state",
-    {},
-    { timeoutMs: 30_000, signal },
+  const stateResponse = yield* Effect.promise(() =>
+    owner.process.command("get_state", {}, { timeoutMs: 30_000, signal }),
   );
   const state = requireRecord(
     stateResponse.data,
     `${owner.label} startup state`,
   );
   assertIdle(state, `${owner.label} startup`);
-  const commandResponse = await owner.process.command(
-    "get_commands",
-    {},
-    { timeoutMs: 30_000, signal },
+  const commandResponse = yield* Effect.promise(() =>
+    owner.process.command("get_commands", {}, { timeoutMs: 30_000, signal }),
   );
   const commandData = requireRecord(
     commandResponse.data,
@@ -719,24 +741,26 @@ async function initializeRpc(
         command.name === "auto-compact" && command.source === "extension",
     ),
   );
-}
+});
 
-async function initializeTerminal(
+const initializeTerminal = Effect.fnUntraced(function* (
   owner: TerminalOwner,
   signal: AbortSignal,
-): Promise<void> {
-  const ready = await waitForJsonFile(
+) {
+  const ready = yield* waitForJsonFile(
     owner.readinessPath,
     signal,
     `${owner.label} readiness`,
   );
   owner.pid = requirePid(ready.pid, `${owner.label} readiness PID`);
   assert.equal(requireString(ready, "mode"), "tui");
-  await owner.process.waitForScreen(
-    (screen) => screen.includes("KillerOS") || screen.includes("›"),
-    { signal, timeoutMs: 30_000 },
+  yield* Effect.promise(() =>
+    owner.process.waitForScreen(
+      (screen) => screen.includes("KillerOS") || screen.includes("›"),
+      { signal, timeoutMs: 30_000 },
+    ),
   );
-}
+});
 
 function assertIdle(state: RecordValue, label: string): void {
   assert.equal(state.isStreaming, false, `${label}: Pi must not be streaming`);
@@ -772,13 +796,13 @@ function beginRpcCommand(
   };
 }
 
-async function finishRpcCommand(
+const finishRpcCommand = Effect.fnUntraced(function* (
   attempt: CommandAttempt,
   notification: (message: string) => boolean,
   expectedType: "info" | "error",
   signal: AbortSignal,
-): Promise<void> {
-  const result = await attempt.response;
+) {
+  const result = yield* Effect.promise(() => attempt.response);
   if (result.kind === "rejected") {
     throw new Error(`${attempt.owner.label} ${attempt.message} prompt failed`, {
       cause: result.error,
@@ -793,23 +817,27 @@ async function finishRpcCommand(
     "handled",
     `${attempt.owner.label}: extension command must be acknowledged as handled`,
   );
-  const notify = await attempt.owner.process.waitFor(
-    (record) =>
-      record.type === "extension_ui_request" &&
-      record.method === "notify" &&
-      typeof record.message === "string" &&
-      notification(record.message),
-    { after: attempt.cursor, timeoutMs: 20_000, signal },
+  const notify = yield* Effect.promise(() =>
+    attempt.owner.process.waitFor(
+      (record) =>
+        record.type === "extension_ui_request" &&
+        record.method === "notify" &&
+        typeof record.message === "string" &&
+        notification(record.message),
+      { after: attempt.cursor, timeoutMs: 20_000, signal },
+    ),
   );
   assert.equal(
     notify.notifyType ?? "info",
     expectedType,
     `${attempt.owner.label}: command notification type`,
   );
-  const stateResponse = await attempt.owner.process.command(
-    "get_state",
-    {},
-    { timeoutMs: 30_000, signal },
+  const stateResponse = yield* Effect.promise(() =>
+    attempt.owner.process.command(
+      "get_state",
+      {},
+      { timeoutMs: 30_000, signal },
+    ),
   );
   assertIdle(
     requireRecord(
@@ -818,28 +846,28 @@ async function finishRpcCommand(
     ),
     `${attempt.owner.label} post-command`,
   );
-}
+});
 
-async function runRpcCommand(
+const runRpcCommand = Effect.fnUntraced(function* (
   owner: RpcOwner,
   message: string,
   expectedNotification: (message: string) => boolean,
   signal: AbortSignal,
-): Promise<void> {
-  await finishRpcCommand(
+) {
+  yield* finishRpcCommand(
     beginRpcCommand(owner, message, signal),
     expectedNotification,
     "info",
     signal,
   );
-}
+});
 
-async function waitForGate(
+const waitForGate = Effect.fnUntraced(function* (
   gate: Gate,
   owner: OwnedProcess,
   signal: AbortSignal,
-): Promise<RecordValue> {
-  const acknowledgment = await waitForJsonFile(
+) {
+  const acknowledgment = yield* waitForJsonFile(
     gate.acknowledgmentPath,
     signal,
     `${gate.label} acknowledgment`,
@@ -858,7 +886,7 @@ async function waitForGate(
     pid,
   );
   return acknowledgment;
-}
+});
 
 function settingsSidecars(agentDirectory: string): string[] {
   return readdirSync(agentDirectory)
@@ -1018,10 +1046,10 @@ function createExitedPidChild(options: {
   return pid;
 }
 
-async function closeOwnedProcess(owner: OwnedProcess): Promise<void> {
+const closeOwnedProcess = Effect.fnUntraced(function* (owner: OwnedProcess) {
   if (owner.kind === "rpc") {
     if (owner.result) return;
-    owner.result = await owner.process.close();
+    owner.result = yield* Effect.promise(() => owner.process.close());
     if (owner.intentionalKill) {
       assert.equal(
         owner.result.forced,
@@ -1059,7 +1087,7 @@ async function closeOwnedProcess(owner: OwnedProcess): Promise<void> {
     return;
   }
   if (owner.result) return;
-  owner.result = await owner.process.close();
+  owner.result = yield* Effect.promise(() => owner.process.close());
   assert.equal(
     owner.result.code,
     0,
@@ -1075,66 +1103,72 @@ async function closeOwnedProcess(owner: OwnedProcess): Promise<void> {
     undefined,
     `${owner.label}: native terminal cleanup must succeed`,
   );
-}
+});
 
-async function cleanupResources(options: {
+const cleanupResources = Effect.fnUntraced(function* (options: {
   gates: Gate[];
   owners: OwnedProcess[];
   provider?: ProviderProbe;
   directory?: string;
-}): Promise<unknown[]> {
+}) {
   const errors: unknown[] = [];
   for (const gate of options.gates) {
-    try {
-      releaseGate(gate);
-    } catch (error) {
-      errors.push(error);
+    const gateOutcome = yield* Effect.exit(
+      Effect.sync(() => releaseGate(gate)),
+    );
+    if (Exit.isFailure(gateOutcome)) {
+      errors.push(Cause.squash(gateOutcome.cause));
     }
   }
   for (const owner of [...options.owners].reverse()) {
-    try {
-      await closeOwnedProcess(owner);
-    } catch (error) {
-      errors.push(error);
+    const ownerOutcome = yield* Effect.exit(closeOwnedProcess(owner));
+    if (Exit.isFailure(ownerOutcome)) {
+      errors.push(Cause.squash(ownerOutcome.cause));
     }
   }
   if (options.provider) {
-    try {
-      await options.provider.close();
-    } catch (error) {
-      errors.push(error);
+    const providerOutcome = yield* Effect.exit(options.provider.close);
+    if (Exit.isFailure(providerOutcome)) {
+      errors.push(Cause.squash(providerOutcome.cause));
     }
   }
   if (options.directory && existsSync(options.directory)) {
-    try {
-      await removeDirectoryEventually(options.directory);
-      assert.equal(
-        existsSync(options.directory),
-        false,
-        "The owned settings fixture directory must be removed",
-      );
-    } catch (error) {
-      errors.push(error);
-      try {
-        await removeDirectoryEventually(options.directory);
+    const directory = options.directory;
+    const directoryOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        yield* Effect.promise(() => removeDirectoryEventually(directory));
         assert.equal(
-          existsSync(options.directory),
+          existsSync(directory),
           false,
-          "The owned settings fixture directory must be removed on cleanup retry",
+          "The owned settings fixture directory must be removed",
         );
-      } catch (retryError) {
-        errors.push(retryError);
+      }),
+    );
+    if (Exit.isFailure(directoryOutcome)) {
+      errors.push(Cause.squash(directoryOutcome.cause));
+      const retryOutcome = yield* Effect.exit(
+        Effect.gen(function* () {
+          yield* Effect.promise(() => removeDirectoryEventually(directory));
+          assert.equal(
+            existsSync(directory),
+            false,
+            "The owned settings fixture directory must be removed on cleanup retry",
+          );
+        }),
+      );
+      if (Exit.isFailure(retryOutcome)) {
+        errors.push(Cause.squash(retryOutcome.cause));
       }
     }
   }
   return errors;
-}
+});
 
-async function throwWithFailureEvidence(options: {
+const throwWithFailureEvidence = Effect.fnUntraced(function* (options: {
   message: string;
   errors: unknown[];
   diagnostics: string;
-}): Promise<never> {
+}) {
   let reportDirectory: string;
   try {
     mkdirSync(evidenceRoot, { recursive: true });
@@ -1154,19 +1188,24 @@ async function throwWithFailureEvidence(options: {
     });
   } catch (error) {
     if (!existsSync(path.join(reportDirectory, "failure.txt"))) {
-      try {
-        if (readdirSync(reportDirectory).length === 0)
-          await removeDirectoryEventually(reportDirectory);
-      } catch (cleanupError) {
+      const cleanupOutcome = yield* Effect.exit(
+        Effect.gen(function* () {
+          if (readdirSync(reportDirectory).length === 0)
+            yield* Effect.promise(() =>
+              removeDirectoryEventually(reportDirectory),
+            );
+        }),
+      );
+      if (Exit.isFailure(cleanupOutcome)) {
         throw new AggregateError(
-          [error, cleanupError],
+          [error, Cause.squash(cleanupOutcome.cause)],
           `${options.message}; empty failure evidence cleanup failed`,
         );
       }
     }
     throw error;
   }
-}
+});
 
 function processSnapshot(owners: OwnedProcess[]): RecordValue[] {
   return owners.map((owner) =>
@@ -1188,38 +1227,48 @@ function processSnapshot(owners: OwnedProcess[]): RecordValue[] {
   );
 }
 
-async function waitForTuiScreen(
+const waitForTuiScreen = Effect.fnUntraced(function* (
   owner: TerminalOwner,
   predicate: (screen: string) => boolean,
   after: number,
   signal: AbortSignal,
   label: string,
-): Promise<string> {
-  return await owner.process
-    .waitForScreen(predicate, { signal, after, timeoutMs: 20_000 })
-    .catch((error: unknown) => {
-      throw new Error(
-        `${owner.label}: timed out or exited before ${label}\n${owner.process.diagnostics()}`,
-        { cause: error },
-      );
-    });
-}
+) {
+  const outcome = yield* Effect.exit(
+    Effect.promise(() =>
+      owner.process.waitForScreen(predicate, {
+        signal,
+        after,
+        timeoutMs: 20_000,
+      }),
+    ),
+  );
+  if (Exit.isFailure(outcome)) {
+    throw new Error(
+      `${owner.label}: timed out or exited before ${label}\n${owner.process.diagnostics()}`,
+      { cause: Cause.squash(outcome.cause) },
+    );
+  }
+  return outcome.value;
+});
 
-async function waitForTuiNotificationSelection(
+const waitForTuiNotificationSelection = Effect.fnUntraced(function* (
   owner: TerminalOwner,
   signal: AbortSignal,
-): Promise<void> {
-  const selectionAfter = await startTuiNotificationSelection(owner, signal);
-  await finishTuiNotificationSelection(owner, selectionAfter, signal);
-}
+) {
+  const selectionAfter = yield* startTuiNotificationSelection(owner, signal);
+  yield* finishTuiNotificationSelection(owner, selectionAfter, signal);
+});
 
-async function startTuiNotificationSelection(
+const startTuiNotificationSelection = Effect.fnUntraced(function* (
   owner: TerminalOwner,
   signal: AbortSignal,
-): Promise<number> {
+) {
   const after = owner.process.sequence;
-  await owner.process.submitEditorText("/notification", { signal });
-  const dialog = await waitForTuiScreen(
+  yield* Effect.promise(() =>
+    owner.process.submitEditorText("/notification", { signal }),
+  );
+  const dialog = yield* waitForTuiScreen(
     owner,
     (screen) =>
       screen.includes("Completion sound") &&
@@ -1233,1102 +1282,1230 @@ async function startTuiNotificationSelection(
   const selectionAfter = owner.process.sequence;
   owner.process.write("\r");
   return selectionAfter;
-}
+});
 
-async function finishTuiNotificationSelection(
+const finishTuiNotificationSelection = Effect.fnUntraced(function* (
   owner: TerminalOwner,
   selectionAfter: number,
   signal: AbortSignal,
-): Promise<void> {
-  await waitForTuiScreen(
+) {
+  yield* waitForTuiScreen(
     owner,
     (screen) => screen.includes("Completion sound: On"),
     selectionAfter,
     signal,
     "the saved notification choice",
   );
-}
+});
 
-async function runTuiCommand(
+const runTuiCommand = Effect.fnUntraced(function* (
   owner: TerminalOwner,
   command: string,
   predicate: (screen: string) => boolean,
   signal: AbortSignal,
   label: string,
-): Promise<string> {
+) {
   const after = owner.process.sequence;
-  await owner.process.submitEditorText(command, { signal });
-  return await waitForTuiScreen(owner, predicate, after, signal, label);
-}
+  yield* Effect.promise(() =>
+    owner.process.submitEditorText(command, { signal }),
+  );
+  return yield* waitForTuiScreen(owner, predicate, after, signal, label);
+});
 
-async function saveFailureIfNeeded(options: {
+const saveFailureIfNeeded = Effect.fnUntraced(function* (options: {
   message: string;
   primaryError: unknown;
   cleanupErrors: unknown[];
   diagnostics: RecordValue;
-}): Promise<void> {
+}) {
   const errors = [
     ...(options.primaryError === undefined ? [] : [options.primaryError]),
     ...options.cleanupErrors,
   ];
   if (errors.length === 0) return;
-  await throwWithFailureEvidence({
+  yield* throwWithFailureEvidence({
     message: options.message,
     errors,
     diagnostics: boundedJson(options.diagnostics),
   });
-}
+});
 
 test(
   "Settings /notification update derives from the current file and preserves unrelated fields",
   { timeout: 180_000 },
-  async (t: TestContext) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const environmentBefore = captureEnvironment();
-    const directory = mkdtempSync(
-      path.join(repositoryRoot, "node_modules", ".killeros-settings-set-01-"),
-    );
-    const agentDirectory = path.join(directory, "agent");
-    const notificationProject = path.join(directory, "notification-project");
-    const compactionProject = path.join(directory, "compaction-project");
-    mkdirSync(notificationProject);
-    mkdirSync(compactionProject);
-    const owners: OwnedProcess[] = [];
-    const gates: Gate[] = [];
-    let provider: ProviderProbe | undefined;
-    let settingsPath = "";
-    let primaryError: unknown;
-    try {
-      provider = await createProviderProbe();
-      settingsPath = writePiConfiguration(agentDirectory, provider.baseUrl, {
-        futureSetting: { retained: "settings-e2e" },
-        autoCompaction: { enabled: true, percentRemaining: 40 },
-        completionSound: false,
-      });
-      const extensionPath = writeExternalIoExtension(directory);
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const environmentBefore = captureEnvironment();
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-settings-set-01-",
+          ),
+        );
+        const agentDirectory = path.join(directory, "agent");
+        const notificationProject = path.join(
+          directory,
+          "notification-project",
+        );
+        const compactionProject = path.join(directory, "compaction-project");
+        mkdirSync(notificationProject);
+        mkdirSync(compactionProject);
+        const owners: OwnedProcess[] = [];
+        const gates: Gate[] = [];
+        let provider: ProviderProbe | undefined;
+        let settingsPath = "";
+        let primaryError: unknown;
+        const body = Effect.gen(function* () {
+          provider = yield* createProviderProbe();
+          settingsPath = writePiConfiguration(
+            agentDirectory,
+            provider.baseUrl,
+            {
+              futureSetting: { retained: "settings-e2e" },
+              autoCompaction: { enabled: true, percentRemaining: 40 },
+              completionSound: false,
+            },
+          );
+          const extensionPath = writeExternalIoExtension(directory);
 
-      const notificationProjectHome = path.join(directory, "notification-home");
-      const notificationReady = path.join(
-        notificationProjectHome,
-        "notification.ready.json",
-      );
-      mkdirSync(notificationProjectHome);
-      const notification = makeTerminalOwner({
-        label: "notification setting",
-        home: notificationProjectHome,
-        project: notificationProject,
-        agentDirectory,
-        sessionPath: path.join(notificationProject, "session.jsonl"),
-        extensionPath,
-        readinessPath: notificationReady,
-      });
-      owners.push(notification);
-      await initializeTerminal(notification, t.signal);
-      await waitForTuiNotificationSelection(notification, t.signal);
-      assert.deepEqual(
-        settingsAt(settingsPath, "notification settings after /notification"),
-        {
-          futureSetting: { retained: "settings-e2e" },
-          autoCompaction: { enabled: true, percentRemaining: 40 },
-          completionSound: true,
-        },
-      );
-      assertNoSettingsSidecars(
-        agentDirectory,
-        "successful /notification update",
-      );
-      await closeOwnedProcess(notification);
-      assert.equal(
-        provider.requestCount,
-        0,
-        "Settings commands must not start model requests",
-      );
-      assert.deepEqual(provider.faults, []);
-      assert.equal(
-        captureEnvironment(),
-        environmentBefore,
-        "The test must not mutate the runner environment",
-      );
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: "SET-01",
-          processModes: ["tui"],
-          piLaunches: owners.length,
-          providerRequests: provider.requestCount,
-          publicCommandVectors: ["/notification => On"],
-          settingsSidecarsAfterCompletion: settingsSidecars(agentDirectory),
-        }),
-      );
-    } catch (error) {
-      primaryError = error;
-    }
+          const notificationProjectHome = path.join(
+            directory,
+            "notification-home",
+          );
+          const notificationReady = path.join(
+            notificationProjectHome,
+            "notification.ready.json",
+          );
+          mkdirSync(notificationProjectHome);
+          const notification = makeTerminalOwner({
+            label: "notification setting",
+            home: notificationProjectHome,
+            project: notificationProject,
+            agentDirectory,
+            sessionPath: path.join(notificationProject, "session.jsonl"),
+            extensionPath,
+            readinessPath: notificationReady,
+          });
+          owners.push(notification);
+          yield* initializeTerminal(notification, t.signal);
+          yield* waitForTuiNotificationSelection(notification, t.signal);
+          assert.deepEqual(
+            settingsAt(
+              settingsPath,
+              "notification settings after /notification",
+            ),
+            {
+              futureSetting: { retained: "settings-e2e" },
+              autoCompaction: { enabled: true, percentRemaining: 40 },
+              completionSound: true,
+            },
+          );
+          assertNoSettingsSidecars(
+            agentDirectory,
+            "successful /notification update",
+          );
+          yield* closeOwnedProcess(notification);
+          assert.equal(
+            provider.requestCount,
+            0,
+            "Settings commands must not start model requests",
+          );
+          assert.deepEqual(provider.faults, []);
+          assert.equal(
+            captureEnvironment(),
+            environmentBefore,
+            "The test must not mutate the runner environment",
+          );
+          t.diagnostic(
+            JSON.stringify({
+              scenarioId: "SET-01",
+              processModes: ["tui"],
+              piLaunches: owners.length,
+              providerRequests: provider.requestCount,
+              publicCommandVectors: ["/notification => On"],
+              settingsSidecarsAfterCompletion: settingsSidecars(agentDirectory),
+            }),
+          );
+        });
+        const outcome = yield* Effect.exit(body);
+        if (Exit.isFailure(outcome)) {
+          primaryError = Cause.squash(outcome.cause);
+        }
 
-    const cleanupErrors = await cleanupResources({
-      gates,
-      owners,
-      provider,
-      directory,
-    });
-    await saveFailureIfNeeded({
-      message:
-        "SET-01 /notification settings update scenario failed or did not clean up naturally",
-      primaryError,
-      cleanupErrors,
-      diagnostics: {
-        scenarioId: "SET-01",
-        mode: "tui",
-        node: process.version,
-        settingsPath,
-        settings:
-          settingsPath && existsSync(settingsPath)
-            ? readFileSync(settingsPath, "utf8").slice(0, 4_000)
-            : "missing",
-        providerRequests: provider?.requestCount ?? 0,
-        providerFaults: provider?.faults.slice(0, 8) ?? [],
-        processes: processSnapshot(owners),
-      },
-    });
-  },
+        const cleanupErrors = yield* cleanupResources({
+          gates,
+          owners,
+          provider,
+          directory,
+        });
+        yield* saveFailureIfNeeded({
+          message:
+            "SET-01 /notification settings update scenario failed or did not clean up naturally",
+          primaryError,
+          cleanupErrors,
+          diagnostics: {
+            scenarioId: "SET-01",
+            mode: "tui",
+            node: process.version,
+            settingsPath,
+            settings:
+              settingsPath && existsSync(settingsPath)
+                ? readFileSync(settingsPath, "utf8").slice(0, 4_000)
+                : "missing",
+            providerRequests: provider?.requestCount ?? 0,
+            providerFaults: provider?.faults.slice(0, 8) ?? [],
+            processes: processSnapshot(owners),
+          },
+        });
+      }),
+    ),
 );
 
 test(
   "Settings /auto-compact update derives from the current file, preserves unrelated fields, and leaves malformed settings byte-identical",
   { timeout: 180_000 },
-  async (t: TestContext) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const environmentBefore = captureEnvironment();
-    const directory = mkdtempSync(
-      path.join(
-        repositoryRoot,
-        "node_modules",
-        ".killeros-settings-set-01-compaction-",
-      ),
-    );
-    const agentDirectory = path.join(directory, "agent");
-    const compactionProject = path.join(directory, "compaction-project");
-    mkdirSync(compactionProject);
-    const owners: OwnedProcess[] = [];
-    const gates: Gate[] = [];
-    let provider: ProviderProbe | undefined;
-    let settingsPath = "";
-    let primaryError: unknown;
-    try {
-      provider = await createProviderProbe();
-      settingsPath = writePiConfiguration(agentDirectory, provider.baseUrl, {
-        futureSetting: { retained: "settings-e2e" },
-        autoCompaction: { enabled: true, percentRemaining: 40 },
-        completionSound: true,
-      });
-      const extensionPath = writeExternalIoExtension(directory);
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const environmentBefore = captureEnvironment();
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-settings-set-01-compaction-",
+          ),
+        );
+        const agentDirectory = path.join(directory, "agent");
+        const compactionProject = path.join(directory, "compaction-project");
+        mkdirSync(compactionProject);
+        const owners: OwnedProcess[] = [];
+        const gates: Gate[] = [];
+        let provider: ProviderProbe | undefined;
+        let settingsPath = "";
+        let primaryError: unknown;
+        const body = Effect.gen(function* () {
+          provider = yield* createProviderProbe();
+          settingsPath = writePiConfiguration(
+            agentDirectory,
+            provider.baseUrl,
+            {
+              futureSetting: { retained: "settings-e2e" },
+              autoCompaction: { enabled: true, percentRemaining: 40 },
+              completionSound: true,
+            },
+          );
+          const extensionPath = writeExternalIoExtension(directory);
 
-      const compactionHome = path.join(directory, "compaction-home");
-      const compactionReady = path.join(
-        compactionHome,
-        "compaction.ready.json",
-      );
-      mkdirSync(compactionHome);
-      const compaction = makeTerminalOwner({
-        label: "auto-compaction setting",
-        home: compactionHome,
-        project: compactionProject,
-        agentDirectory,
-        sessionPath: path.join(compactionProject, "session.jsonl"),
-        extensionPath,
-        readinessPath: compactionReady,
-      });
-      owners.push(compaction);
-      await initializeTerminal(compaction, t.signal);
-      await runTuiCommand(
-        compaction,
-        "/auto-compact 70",
-        (screen) =>
-          screen.includes("Automatic compaction threshold: 70% remaining (on)"),
-        t.signal,
-        "the successful auto-compaction setting notification",
-      );
-      assert.deepEqual(
-        settingsAt(settingsPath, "settings after /auto-compact 70"),
-        {
-          futureSetting: { retained: "settings-e2e" },
-          autoCompaction: { enabled: true, percentRemaining: 70 },
-          completionSound: true,
-        },
-      );
-      assertNoSettingsSidecars(
-        agentDirectory,
-        "successful /auto-compact update",
-      );
-
-      const malformed = '{"futureSetting":"keep","autoCompaction":';
-      writeFileSync(settingsPath, malformed, "utf8");
-      await runTuiCommand(
-        compaction,
-        "/auto-compact off",
-        (screen) =>
-          screen.includes("Automatic compaction setting could not be saved"),
-        t.signal,
-        "the malformed-settings error notification",
-      );
-      assert.equal(
-        readFileSync(settingsPath, "utf8"),
-        malformed,
-        "A failed public update must leave malformed settings byte-identical",
-      );
-      assertNoSettingsSidecars(
-        agentDirectory,
-        "failed malformed-settings update",
-      );
-      assert.equal(
-        provider.requestCount,
-        0,
-        "Settings commands must not start model requests",
-      );
-      assert.deepEqual(provider.faults, []);
-      assert.equal(
-        captureEnvironment(),
-        environmentBefore,
-        "The test must not mutate the runner environment",
-      );
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: "SET-01B",
-          processModes: ["tui"],
-          piLaunches: owners.length,
-          providerRequests: provider.requestCount,
-          publicCommandVectors: [
+          const compactionHome = path.join(directory, "compaction-home");
+          const compactionReady = path.join(
+            compactionHome,
+            "compaction.ready.json",
+          );
+          mkdirSync(compactionHome);
+          const compaction = makeTerminalOwner({
+            label: "auto-compaction setting",
+            home: compactionHome,
+            project: compactionProject,
+            agentDirectory,
+            sessionPath: path.join(compactionProject, "session.jsonl"),
+            extensionPath,
+            readinessPath: compactionReady,
+          });
+          owners.push(compaction);
+          yield* initializeTerminal(compaction, t.signal);
+          yield* runTuiCommand(
+            compaction,
             "/auto-compact 70",
-            "/auto-compact off with malformed settings",
-          ],
-          settingsSidecarsAfterCompletion: settingsSidecars(agentDirectory),
-        }),
-      );
-    } catch (error) {
-      primaryError = error;
-    }
+            (screen) =>
+              screen.includes(
+                "Automatic compaction threshold: 70% remaining (on)",
+              ),
+            t.signal,
+            "the successful auto-compaction setting notification",
+          );
+          assert.deepEqual(
+            settingsAt(settingsPath, "settings after /auto-compact 70"),
+            {
+              futureSetting: { retained: "settings-e2e" },
+              autoCompaction: { enabled: true, percentRemaining: 70 },
+              completionSound: true,
+            },
+          );
+          assertNoSettingsSidecars(
+            agentDirectory,
+            "successful /auto-compact update",
+          );
 
-    const cleanupErrors = await cleanupResources({
-      gates,
-      owners,
-      provider,
-      directory,
-    });
-    await saveFailureIfNeeded({
-      message:
-        "SET-01B /auto-compact settings update scenario failed or did not clean up naturally",
-      primaryError,
-      cleanupErrors,
-      diagnostics: {
-        scenarioId: "SET-01B",
-        mode: "tui",
-        node: process.version,
-        settingsPath,
-        settings:
-          settingsPath && existsSync(settingsPath)
-            ? readFileSync(settingsPath, "utf8").slice(0, 4_000)
-            : "missing",
-        providerRequests: provider?.requestCount ?? 0,
-        providerFaults: provider?.faults.slice(0, 8) ?? [],
-        processes: processSnapshot(owners),
-      },
-    });
-  },
+          const malformed = '{"futureSetting":"keep","autoCompaction":';
+          writeFileSync(settingsPath, malformed, "utf8");
+          yield* runTuiCommand(
+            compaction,
+            "/auto-compact off",
+            (screen) =>
+              screen.includes(
+                "Automatic compaction setting could not be saved",
+              ),
+            t.signal,
+            "the malformed-settings error notification",
+          );
+          assert.equal(
+            readFileSync(settingsPath, "utf8"),
+            malformed,
+            "A failed public update must leave malformed settings byte-identical",
+          );
+          assertNoSettingsSidecars(
+            agentDirectory,
+            "failed malformed-settings update",
+          );
+          assert.equal(
+            provider.requestCount,
+            0,
+            "Settings commands must not start model requests",
+          );
+          assert.deepEqual(provider.faults, []);
+          assert.equal(
+            captureEnvironment(),
+            environmentBefore,
+            "The test must not mutate the runner environment",
+          );
+          t.diagnostic(
+            JSON.stringify({
+              scenarioId: "SET-01B",
+              processModes: ["tui"],
+              piLaunches: owners.length,
+              providerRequests: provider.requestCount,
+              publicCommandVectors: [
+                "/auto-compact 70",
+                "/auto-compact off with malformed settings",
+              ],
+              settingsSidecarsAfterCompletion: settingsSidecars(agentDirectory),
+            }),
+          );
+        });
+        const outcome = yield* Effect.exit(body);
+        if (Exit.isFailure(outcome)) {
+          primaryError = Cause.squash(outcome.cause);
+        }
+
+        const cleanupErrors = yield* cleanupResources({
+          gates,
+          owners,
+          provider,
+          directory,
+        });
+        yield* saveFailureIfNeeded({
+          message:
+            "SET-01B /auto-compact settings update scenario failed or did not clean up naturally",
+          primaryError,
+          cleanupErrors,
+          diagnostics: {
+            scenarioId: "SET-01B",
+            mode: "tui",
+            node: process.version,
+            settingsPath,
+            settings:
+              settingsPath && existsSync(settingsPath)
+                ? readFileSync(settingsPath, "utf8").slice(0, 4_000)
+                : "missing",
+            providerRequests: provider?.requestCount ?? 0,
+            providerFaults: provider?.faults.slice(0, 8) ?? [],
+            processes: processSnapshot(owners),
+          },
+        });
+      }),
+    ),
 );
 
 test(
   "An exited settings writer does not leave the settings lock stuck",
   { timeout: 180_000 },
-  async (t: TestContext) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const directory = mkdtempSync(
-      path.join(repositoryRoot, "node_modules", ".killeros-settings-set-02-"),
-    );
-    const agentDirectory = path.join(directory, "agent");
-    const writerProject = path.join(directory, "writer-project");
-    const survivorProject = path.join(directory, "survivor-project");
-    mkdirSync(writerProject);
-    mkdirSync(survivorProject);
-    const owners: OwnedProcess[] = [];
-    const gates: Gate[] = [];
-    let provider: ProviderProbe | undefined;
-    let settingsPath = "";
-    let primaryError: unknown;
-    let intentionalKillIssued = false;
-    try {
-      provider = await createProviderProbe();
-      settingsPath = writePiConfiguration(agentDirectory, provider.baseUrl, {
-        futureSetting: "keep",
-        autoCompaction: { enabled: true, percentRemaining: 40 },
-      });
-      const extensionPath = writeExternalIoExtension(directory);
-      const writerGate = makeGate(
-        writerProject,
-        "abandoned-writer",
-        "readFileSync",
-      );
-      gates.push(writerGate);
-      const writerHome = path.join(directory, "writer-home");
-      mkdirSync(writerHome);
-      const writer = makeRpcOwner({
-        label: "abandoned settings writer",
-        home: writerHome,
-        project: writerProject,
-        agentDirectory,
-        sessionPath: path.join(writerProject, "session.jsonl"),
-        extensionPath,
-        readinessPath: path.join(writerProject, "abandoned-writer.ready.json"),
-        additionalEnvironment: gateEnvironment(
-          writerGate,
-          "read-gate",
-          settingsPath,
-        ),
-      });
-      owners.push(writer);
-      await initializeRpc(writer, t.signal);
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-settings-set-02-",
+          ),
+        );
+        const agentDirectory = path.join(directory, "agent");
+        const writerProject = path.join(directory, "writer-project");
+        const survivorProject = path.join(directory, "survivor-project");
+        mkdirSync(writerProject);
+        mkdirSync(survivorProject);
+        const owners: OwnedProcess[] = [];
+        const gates: Gate[] = [];
+        let provider: ProviderProbe | undefined;
+        let settingsPath = "";
+        let primaryError: unknown;
+        let intentionalKillIssued = false;
+        const body = Effect.gen(function* () {
+          provider = yield* createProviderProbe();
+          settingsPath = writePiConfiguration(
+            agentDirectory,
+            provider.baseUrl,
+            {
+              futureSetting: "keep",
+              autoCompaction: { enabled: true, percentRemaining: 40 },
+            },
+          );
+          const extensionPath = writeExternalIoExtension(directory);
+          const writerGate = makeGate(
+            writerProject,
+            "abandoned-writer",
+            "readFileSync",
+          );
+          gates.push(writerGate);
+          const writerHome = path.join(directory, "writer-home");
+          mkdirSync(writerHome);
+          const writer = makeRpcOwner({
+            label: "abandoned settings writer",
+            home: writerHome,
+            project: writerProject,
+            agentDirectory,
+            sessionPath: path.join(writerProject, "session.jsonl"),
+            extensionPath,
+            readinessPath: path.join(
+              writerProject,
+              "abandoned-writer.ready.json",
+            ),
+            additionalEnvironment: gateEnvironment(
+              writerGate,
+              "read-gate",
+              settingsPath,
+            ),
+          });
+          owners.push(writer);
+          yield* initializeRpc(writer, t.signal);
 
-      const survivorHome = path.join(directory, "survivor-home");
-      mkdirSync(survivorHome);
-      const survivorReady = path.join(survivorProject, "survivor.ready.json");
-      const survivor = makeRpcOwner({
-        label: "settings lock survivor",
-        home: survivorHome,
-        project: survivorProject,
-        agentDirectory,
-        sessionPath: path.join(survivorProject, "session.jsonl"),
-        extensionPath,
-        readinessPath: survivorReady,
-      });
-      owners.push(survivor);
-      await initializeRpc(survivor, t.signal);
+          const survivorHome = path.join(directory, "survivor-home");
+          mkdirSync(survivorHome);
+          const survivorReady = path.join(
+            survivorProject,
+            "survivor.ready.json",
+          );
+          const survivor = makeRpcOwner({
+            label: "settings lock survivor",
+            home: survivorHome,
+            project: survivorProject,
+            agentDirectory,
+            sessionPath: path.join(survivorProject, "session.jsonl"),
+            extensionPath,
+            readinessPath: survivorReady,
+          });
+          owners.push(survivor);
+          yield* initializeRpc(survivor, t.signal);
 
-      const abandonedAttempt = beginRpcCommand(
-        writer,
-        "/auto-compact off",
-        t.signal,
-      );
-      const acknowledgment = await waitForGate(writerGate, writer, t.signal);
-      assert.equal(acknowledgment.operation, "readFileSync");
-      assert.equal(acknowledgment.settingsPath, path.resolve(settingsPath));
-      assert.equal(
-        acknowledgment.lockPath,
-        path.resolve(`${settingsPath}.lock`),
-      );
-      assert.equal(
-        requirePid(acknowledgment.pid, "abandoned writer adapter PID"),
-        writer.pid,
-      );
-      assert.equal(
-        requirePid(acknowledgment.lockPid, "settings lock owner PID"),
-        writer.pid,
-      );
-      assert.equal(
-        isPidRunning(writer.pid),
-        true,
-        "The settings lock owner must be the live owned Pi process",
-      );
-      assert.equal(
-        requirePid(
-          settingsAt(`${settingsPath}.lock`, "lock owner record").pid,
-          "settings lock PID",
-        ),
-        writer.pid,
-      );
-      assertOnlySettingsLock(
-        agentDirectory,
-        "writer paused after lock acquisition",
-      );
-      assert.deepEqual(
-        settingsAt(
-          settingsPath,
-          "settings before intentional writer termination",
-        ),
-        {
-          futureSetting: "keep",
-          autoCompaction: { enabled: true, percentRemaining: 40 },
-        },
-      );
+          const abandonedAttempt = beginRpcCommand(
+            writer,
+            "/auto-compact off",
+            t.signal,
+          );
+          const acknowledgment = yield* waitForGate(
+            writerGate,
+            writer,
+            t.signal,
+          );
+          assert.equal(acknowledgment.operation, "readFileSync");
+          assert.equal(acknowledgment.settingsPath, path.resolve(settingsPath));
+          assert.equal(
+            acknowledgment.lockPath,
+            path.resolve(`${settingsPath}.lock`),
+          );
+          assert.equal(
+            requirePid(acknowledgment.pid, "abandoned writer adapter PID"),
+            writer.pid,
+          );
+          assert.equal(
+            requirePid(acknowledgment.lockPid, "settings lock owner PID"),
+            writer.pid,
+          );
+          assert.equal(
+            isPidRunning(writer.pid),
+            true,
+            "The settings lock owner must be the live owned Pi process",
+          );
+          assert.equal(
+            requirePid(
+              settingsAt(`${settingsPath}.lock`, "lock owner record").pid,
+              "settings lock PID",
+            ),
+            writer.pid,
+          );
+          assertOnlySettingsLock(
+            agentDirectory,
+            "writer paused after lock acquisition",
+          );
+          assert.deepEqual(
+            settingsAt(
+              settingsPath,
+              "settings before intentional writer termination",
+            ),
+            {
+              futureSetting: "keep",
+              autoCompaction: { enabled: true, percentRemaining: 40 },
+            },
+          );
 
-      writer.intentionalKill = true;
-      process.kill(writer.pid, "SIGKILL");
-      intentionalKillIssued = true;
-      await closeOwnedProcess(writer);
-      const abandonedResult = await abandonedAttempt.response;
-      assert.equal(
-        abandonedResult.kind,
-        "rejected",
-        "The killed public command must not receive a success response",
-      );
-      assert.equal(provider.requestCount, 0);
+          writer.intentionalKill = true;
+          process.kill(writer.pid, "SIGKILL");
+          intentionalKillIssued = true;
+          yield* closeOwnedProcess(writer);
+          const abandonedResult = yield* Effect.promise(
+            () => abandonedAttempt.response,
+          );
+          assert.equal(
+            abandonedResult.kind,
+            "rejected",
+            "The killed public command must not receive a success response",
+          );
+          assert.equal(provider.requestCount, 0);
 
-      await runRpcCommand(
-        survivor,
-        "/auto-compact 70",
-        (message) =>
-          message === "Automatic compaction threshold: 70% remaining (on)",
-        t.signal,
-      );
-      assert.deepEqual(
-        settingsAt(settingsPath, "settings after stale-lock recovery"),
-        {
-          futureSetting: "keep",
-          autoCompaction: { enabled: true, percentRemaining: 70 },
-        },
-      );
-      assertNoSettingsSidecars(agentDirectory, "recovered settings write");
-      assert.deepEqual(provider.faults, []);
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: "SET-02",
-          processModes: ["rpc", "rpc"],
-          piLaunches: owners.length,
-          intentionalWriterPid: writer.pid,
-          intentionalKillIssued,
-          publicCommands: [
-            "/auto-compact off (killed after lock acquisition)",
-            "/auto-compact 70 (survivor)",
-          ],
-          providerRequests: provider.requestCount,
-          settingsSidecarsAfterRecovery: settingsSidecars(agentDirectory),
-        }),
-      );
-    } catch (error) {
-      primaryError = error;
-    }
+          yield* runRpcCommand(
+            survivor,
+            "/auto-compact 70",
+            (message) =>
+              message === "Automatic compaction threshold: 70% remaining (on)",
+            t.signal,
+          );
+          assert.deepEqual(
+            settingsAt(settingsPath, "settings after stale-lock recovery"),
+            {
+              futureSetting: "keep",
+              autoCompaction: { enabled: true, percentRemaining: 70 },
+            },
+          );
+          assertNoSettingsSidecars(agentDirectory, "recovered settings write");
+          assert.deepEqual(provider.faults, []);
+          t.diagnostic(
+            JSON.stringify({
+              scenarioId: "SET-02",
+              processModes: ["rpc", "rpc"],
+              piLaunches: owners.length,
+              intentionalWriterPid: writer.pid,
+              intentionalKillIssued,
+              publicCommands: [
+                "/auto-compact off (killed after lock acquisition)",
+                "/auto-compact 70 (survivor)",
+              ],
+              providerRequests: provider.requestCount,
+              settingsSidecarsAfterRecovery: settingsSidecars(agentDirectory),
+            }),
+          );
+        });
+        const outcome = yield* Effect.exit(body);
+        if (Exit.isFailure(outcome)) {
+          primaryError = Cause.squash(outcome.cause);
+        }
 
-    const cleanupErrors = await cleanupResources({
-      gates,
-      owners,
-      provider,
-      directory,
-    });
-    await saveFailureIfNeeded({
-      message:
-        "SET-02 abandoned settings lock scenario failed or did not clean up naturally",
-      primaryError,
-      cleanupErrors,
-      diagnostics: {
-        scenarioId: "SET-02",
-        mode: "rpc",
-        node: process.version,
-        settingsPath,
-        intentionalKillIssued,
-        settings:
-          settingsPath && existsSync(settingsPath)
-            ? readFileSync(settingsPath, "utf8").slice(0, 4_000)
-            : "missing",
-        providerRequests: provider?.requestCount ?? 0,
-        providerFaults: provider?.faults.slice(0, 8) ?? [],
-        processes: processSnapshot(owners),
-      },
-    });
-  },
+        const cleanupErrors = yield* cleanupResources({
+          gates,
+          owners,
+          provider,
+          directory,
+        });
+        yield* saveFailureIfNeeded({
+          message:
+            "SET-02 abandoned settings lock scenario failed or did not clean up naturally",
+          primaryError,
+          cleanupErrors,
+          diagnostics: {
+            scenarioId: "SET-02",
+            mode: "rpc",
+            node: process.version,
+            settingsPath,
+            intentionalKillIssued,
+            settings:
+              settingsPath && existsSync(settingsPath)
+                ? readFileSync(settingsPath, "utf8").slice(0, 4_000)
+                : "missing",
+            providerRequests: provider?.requestCount ?? 0,
+            providerFaults: provider?.faults.slice(0, 8) ?? [],
+            processes: processSnapshot(owners),
+          },
+        });
+      }),
+    ),
 );
 
 test(
   "Concurrent settings writers preserve every successful write",
   { timeout: 360_000 },
-  async (t: TestContext) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const environmentBefore = captureEnvironment();
-    const directory = mkdtempSync(
-      path.join(repositoryRoot, "node_modules", ".killeros-settings-set-03-"),
-    );
-    const contentionAgent = path.join(directory, "contention-agent");
-    const owners: OwnedProcess[] = [];
-    const gates: Gate[] = [];
-    let provider: ProviderProbe | undefined;
-    let contentionSettingsPath = "";
-    let primaryError: unknown;
-    const phaseCounts = {
-      contentionRpcWriters: 0,
-      contentionTuiWriters: 0,
-      publicCommandVectors: 0,
-    };
-
-    try {
-      provider = await createProviderProbe();
-      contentionSettingsPath = writePiConfiguration(
-        contentionAgent,
-        provider.baseUrl,
-        {
-          futureSetting: { retained: true },
-          autoCompaction: { enabled: true, percentRemaining: 40 },
-          completionSound: false,
-        },
-      );
-      const extensionPath = writeExternalIoExtension(directory);
-
-      const rpcWriters: RpcOwner[] = [];
-      const rpcGates: Gate[] = [];
-      for (let index = 0; index < 11; index += 1) {
-        const label = `contention-rpc-${index + 1}`;
-        const project = path.join(directory, label);
-        const home = path.join(directory, `${label}-home`);
-        mkdirSync(project);
-        mkdirSync(home);
-        const gate = makeGate(project, `${label}-link`, "linkSync");
-        gates.push(gate);
-        rpcGates.push(gate);
-        const owner = makeRpcOwner({
-          label,
-          home,
-          project,
-          agentDirectory: contentionAgent,
-          sessionPath: path.join(project, "session.jsonl"),
-          extensionPath,
-          readinessPath: path.join(project, `${label}.ready.json`),
-          additionalEnvironment: gateEnvironment(
-            gate,
-            "link-gate",
-            contentionSettingsPath,
-          ),
-        });
-        rpcWriters.push(owner);
-        owners.push(owner);
-      }
-      phaseCounts.contentionRpcWriters = rpcWriters.length;
-
-      const tuiProject = path.join(directory, "contention-tui");
-      const tuiHome = path.join(directory, "contention-tui-home");
-      mkdirSync(tuiProject);
-      mkdirSync(tuiHome);
-      const tuiGate = makeGate(tuiProject, "contention-tui-link", "linkSync");
-      gates.push(tuiGate);
-      const tuiReady = path.join(tuiProject, "contention-tui.ready.json");
-      const tuiWriter = makeTerminalOwner({
-        label: "contention TUI notification writer",
-        home: tuiHome,
-        project: tuiProject,
-        agentDirectory: contentionAgent,
-        sessionPath: path.join(tuiProject, "session.jsonl"),
-        extensionPath,
-        readinessPath: tuiReady,
-        additionalEnvironment: gateEnvironment(
-          tuiGate,
-          "link-gate",
-          contentionSettingsPath,
-        ),
-      });
-      owners.push(tuiWriter);
-      phaseCounts.contentionTuiWriters = 1;
-
-      await Promise.all([
-        ...rpcWriters.map((owner) => initializeRpc(owner, t.signal)),
-        initializeTerminal(tuiWriter, t.signal),
-      ]);
-
-      const firstWaveCommands = rpcWriters.map((owner, index) => {
-        const message =
-          index % 2 === 0 ? "/auto-compact off" : "/auto-compact 70";
-        phaseCounts.publicCommandVectors += 1;
-        return beginRpcCommand(owner, message, t.signal);
-      });
-      const tuiSelectionAfter = await startTuiNotificationSelection(
-        tuiWriter,
-        t.signal,
-      );
-      phaseCounts.publicCommandVectors += 1;
-
-      const acknowledgments = await Promise.all([
-        ...rpcWriters.map((owner, index) => {
-          const gate = rpcGates[index];
-          assert.ok(
-            gate,
-            `RPC writer ${index + 1} must have its own lock barrier`,
-          );
-          return waitForGate(gate, owner, t.signal);
-        }),
-        waitForGate(tuiGate, tuiWriter, t.signal),
-      ]);
-      for (const acknowledgment of acknowledgments) {
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
         assert.equal(
-          requireString(acknowledgment, "destination"),
-          path.resolve(`${contentionSettingsPath}.lock`),
-          "Every contention barrier must pause the real lock-link operation for the shared settings file",
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
         );
-      }
-      assert.equal(
-        acknowledgments.length,
-        12,
-        "All eleven RPC writers and the TUI writer must reach the acknowledged barrier",
-      );
-      for (const gate of gates.slice(0, 12)) releaseGate(gate);
+        const environmentBefore = captureEnvironment();
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-settings-set-03-",
+          ),
+        );
+        const contentionAgent = path.join(directory, "contention-agent");
+        const owners: OwnedProcess[] = [];
+        const gates: Gate[] = [];
+        let provider: ProviderProbe | undefined;
+        let contentionSettingsPath = "";
+        let primaryError: unknown;
+        const phaseCounts = {
+          contentionRpcWriters: 0,
+          contentionTuiWriters: 0,
+          publicCommandVectors: 0,
+        };
 
-      await Promise.all(
-        firstWaveCommands.map((attempt) =>
-          finishRpcCommand(
-            attempt,
-            (message) =>
-              message.startsWith("Automatic compaction:") ||
-              message.startsWith("Automatic compaction threshold:"),
-            "info",
+        const body = Effect.gen(function* () {
+          provider = yield* createProviderProbe();
+          contentionSettingsPath = writePiConfiguration(
+            contentionAgent,
+            provider.baseUrl,
+            {
+              futureSetting: { retained: true },
+              autoCompaction: { enabled: true, percentRemaining: 40 },
+              completionSound: false,
+            },
+          );
+          const extensionPath = writeExternalIoExtension(directory);
+
+          const rpcWriters: RpcOwner[] = [];
+          const rpcGates: Gate[] = [];
+          for (let index = 0; index < 11; index += 1) {
+            const label = `contention-rpc-${index + 1}`;
+            const project = path.join(directory, label);
+            const home = path.join(directory, `${label}-home`);
+            mkdirSync(project);
+            mkdirSync(home);
+            const gate = makeGate(project, `${label}-link`, "linkSync");
+            gates.push(gate);
+            rpcGates.push(gate);
+            const owner = makeRpcOwner({
+              label,
+              home,
+              project,
+              agentDirectory: contentionAgent,
+              sessionPath: path.join(project, "session.jsonl"),
+              extensionPath,
+              readinessPath: path.join(project, `${label}.ready.json`),
+              additionalEnvironment: gateEnvironment(
+                gate,
+                "link-gate",
+                contentionSettingsPath,
+              ),
+            });
+            rpcWriters.push(owner);
+            owners.push(owner);
+          }
+          phaseCounts.contentionRpcWriters = rpcWriters.length;
+
+          const tuiProject = path.join(directory, "contention-tui");
+          const tuiHome = path.join(directory, "contention-tui-home");
+          mkdirSync(tuiProject);
+          mkdirSync(tuiHome);
+          const tuiGate = makeGate(
+            tuiProject,
+            "contention-tui-link",
+            "linkSync",
+          );
+          gates.push(tuiGate);
+          const tuiReady = path.join(tuiProject, "contention-tui.ready.json");
+          const tuiWriter = makeTerminalOwner({
+            label: "contention TUI notification writer",
+            home: tuiHome,
+            project: tuiProject,
+            agentDirectory: contentionAgent,
+            sessionPath: path.join(tuiProject, "session.jsonl"),
+            extensionPath,
+            readinessPath: tuiReady,
+            additionalEnvironment: gateEnvironment(
+              tuiGate,
+              "link-gate",
+              contentionSettingsPath,
+            ),
+          });
+          owners.push(tuiWriter);
+          phaseCounts.contentionTuiWriters = 1;
+
+          yield* Effect.all(
+            [
+              ...rpcWriters.map((owner) => initializeRpc(owner, t.signal)),
+              initializeTerminal(tuiWriter, t.signal),
+            ],
+            { concurrency: "unbounded" },
+          );
+
+          const firstWaveCommands = rpcWriters.map((owner, index) => {
+            const message =
+              index % 2 === 0 ? "/auto-compact off" : "/auto-compact 70";
+            phaseCounts.publicCommandVectors += 1;
+            return beginRpcCommand(owner, message, t.signal);
+          });
+          const tuiSelectionAfter = yield* startTuiNotificationSelection(
+            tuiWriter,
             t.signal,
-          ),
-        ),
-      );
-      await finishTuiNotificationSelection(
-        tuiWriter,
-        tuiSelectionAfter,
-        t.signal,
-      );
-      assertPublicContentionSettings(
-        contentionSettingsPath,
-        contentionAgent,
-        "first public contention wave",
-      );
+          );
+          phaseCounts.publicCommandVectors += 1;
 
-      const secondWave = rpcWriters.map((owner, index) => {
-        const message =
-          index % 2 === 0 ? "/auto-compact 70" : "/auto-compact off";
-        phaseCounts.publicCommandVectors += 1;
-        return runRpcCommand(
-          owner,
-          message,
-          (notification) =>
-            message.endsWith("70")
-              ? notification.startsWith(
-                  "Automatic compaction threshold: 70% remaining (",
-                )
-              : notification.startsWith("Automatic compaction: off"),
-          t.signal,
-        );
-      });
-      await Promise.all(secondWave);
-      assertPublicContentionSettings(
-        contentionSettingsPath,
-        contentionAgent,
-        "second public contention wave",
-      );
+          const acknowledgments = yield* Effect.all(
+            [
+              ...rpcWriters.map((owner, index) => {
+                const gate = rpcGates[index];
+                assert.ok(
+                  gate,
+                  `RPC writer ${index + 1} must have its own lock barrier`,
+                );
+                return waitForGate(gate, owner, t.signal);
+              }),
+              waitForGate(tuiGate, tuiWriter, t.signal),
+            ],
+            { concurrency: "unbounded" },
+          );
+          for (const acknowledgment of acknowledgments) {
+            assert.equal(
+              requireString(acknowledgment, "destination"),
+              path.resolve(`${contentionSettingsPath}.lock`),
+              "Every contention barrier must pause the real lock-link operation for the shared settings file",
+            );
+          }
+          assert.equal(
+            acknowledgments.length,
+            12,
+            "All eleven RPC writers and the TUI writer must reach the acknowledged barrier",
+          );
+          for (const gate of gates.slice(0, 12)) releaseGate(gate);
 
-      const normalizer = rpcWriters.at(0);
-      assert.ok(
-        normalizer,
-        "The contention phase must retain an owned RPC process for final normalization",
-      );
-      phaseCounts.publicCommandVectors += 1;
-      await runRpcCommand(
-        normalizer,
-        "/auto-compact 70",
-        (notification) =>
-          notification.startsWith(
-            "Automatic compaction threshold: 70% remaining (",
-          ),
-        t.signal,
-      );
-      phaseCounts.publicCommandVectors += 1;
-      await runRpcCommand(
-        normalizer,
-        "/auto-compact off",
-        (notification) =>
-          notification === "Automatic compaction: off (threshold 70%)",
-        t.signal,
-      );
-      assert.deepEqual(
-        settingsAt(
-          contentionSettingsPath,
-          "settings after all twelve contention writers",
-        ),
-        {
-          futureSetting: { retained: true },
-          autoCompaction: { enabled: false, percentRemaining: 70 },
-          completionSound: true,
-        },
-      );
-      assertNoSettingsSidecars(
-        contentionAgent,
-        "completed concurrent public updates",
-      );
-      assert.equal(
-        owners.length,
-        12,
-        "The contention scenario must launch twelve Pi processes",
-      );
-      assert.equal(
-        provider.requestCount,
-        0,
-        "Public settings commands must not start model requests",
-      );
-      assert.deepEqual(provider.faults, []);
-      assert.equal(
-        captureEnvironment(),
-        environmentBefore,
-        "The test must not mutate the runner environment",
-      );
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: "SET-03",
-          processModes: ["rpc", "tui"],
-          piLaunches: owners.length,
-          phaseCounts,
-          publicCommandVectors: [
-            "11 RPC writers each run /auto-compact off and /auto-compact 70",
-            "one TUI writer selects /notification On",
-            "two final normalization commands preserve enabled=false and percentRemaining=70",
-          ],
-          providerRequests: provider.requestCount,
-          contentionSettings: settingsAt(
+          yield* Effect.all(
+            firstWaveCommands.map((attempt) =>
+              finishRpcCommand(
+                attempt,
+                (message) =>
+                  message.startsWith("Automatic compaction:") ||
+                  message.startsWith("Automatic compaction threshold:"),
+                "info",
+                t.signal,
+              ),
+            ),
+            { concurrency: "unbounded" },
+          );
+          yield* finishTuiNotificationSelection(
+            tuiWriter,
+            tuiSelectionAfter,
+            t.signal,
+          );
+          assertPublicContentionSettings(
             contentionSettingsPath,
-            "contention final state",
-          ),
-          contentionSidecars: settingsSidecars(contentionAgent),
-        }),
-      );
-    } catch (error) {
-      primaryError = error;
-    }
+            contentionAgent,
+            "first public contention wave",
+          );
 
-    const cleanupErrors = await cleanupResources({
-      gates,
-      owners,
-      provider,
-      directory,
-    });
-    await saveFailureIfNeeded({
-      message:
-        "SET-03 concurrent settings writers scenario failed or did not clean up naturally",
-      primaryError,
-      cleanupErrors,
-      diagnostics: {
-        scenarioId: "SET-03",
-        mode: "rpc and tui",
-        node: process.version,
-        contentionSettingsPath,
-        phaseCounts,
-        contentionSettings:
-          contentionSettingsPath && existsSync(contentionSettingsPath)
-            ? readFileSync(contentionSettingsPath, "utf8").slice(0, 4_000)
-            : "missing",
-        providerRequests: provider?.requestCount ?? 0,
-        providerFaults: provider?.faults.slice(0, 8) ?? [],
-        processes: processSnapshot(owners),
-      },
-    });
-  },
+          const secondWave = rpcWriters.map((owner, index) => {
+            const message =
+              index % 2 === 0 ? "/auto-compact 70" : "/auto-compact off";
+            phaseCounts.publicCommandVectors += 1;
+            return runRpcCommand(
+              owner,
+              message,
+              (notification) =>
+                message.endsWith("70")
+                  ? notification.startsWith(
+                      "Automatic compaction threshold: 70% remaining (",
+                    )
+                  : notification.startsWith("Automatic compaction: off"),
+              t.signal,
+            );
+          });
+          yield* Effect.all(secondWave, { concurrency: "unbounded" });
+          assertPublicContentionSettings(
+            contentionSettingsPath,
+            contentionAgent,
+            "second public contention wave",
+          );
+
+          const normalizer = rpcWriters.at(0);
+          assert.ok(
+            normalizer,
+            "The contention phase must retain an owned RPC process for final normalization",
+          );
+          phaseCounts.publicCommandVectors += 1;
+          yield* runRpcCommand(
+            normalizer,
+            "/auto-compact 70",
+            (notification) =>
+              notification.startsWith(
+                "Automatic compaction threshold: 70% remaining (",
+              ),
+            t.signal,
+          );
+          phaseCounts.publicCommandVectors += 1;
+          yield* runRpcCommand(
+            normalizer,
+            "/auto-compact off",
+            (notification) =>
+              notification === "Automatic compaction: off (threshold 70%)",
+            t.signal,
+          );
+          assert.deepEqual(
+            settingsAt(
+              contentionSettingsPath,
+              "settings after all twelve contention writers",
+            ),
+            {
+              futureSetting: { retained: true },
+              autoCompaction: { enabled: false, percentRemaining: 70 },
+              completionSound: true,
+            },
+          );
+          assertNoSettingsSidecars(
+            contentionAgent,
+            "completed concurrent public updates",
+          );
+          assert.equal(
+            owners.length,
+            12,
+            "The contention scenario must launch twelve Pi processes",
+          );
+          assert.equal(
+            provider.requestCount,
+            0,
+            "Public settings commands must not start model requests",
+          );
+          assert.deepEqual(provider.faults, []);
+          assert.equal(
+            captureEnvironment(),
+            environmentBefore,
+            "The test must not mutate the runner environment",
+          );
+          t.diagnostic(
+            JSON.stringify({
+              scenarioId: "SET-03",
+              processModes: ["rpc", "tui"],
+              piLaunches: owners.length,
+              phaseCounts,
+              publicCommandVectors: [
+                "11 RPC writers each run /auto-compact off and /auto-compact 70",
+                "one TUI writer selects /notification On",
+                "two final normalization commands preserve enabled=false and percentRemaining=70",
+              ],
+              providerRequests: provider.requestCount,
+              contentionSettings: settingsAt(
+                contentionSettingsPath,
+                "contention final state",
+              ),
+              contentionSidecars: settingsSidecars(contentionAgent),
+            }),
+          );
+        });
+        const outcome = yield* Effect.exit(body);
+        if (Exit.isFailure(outcome)) {
+          primaryError = Cause.squash(outcome.cause);
+        }
+
+        const cleanupErrors = yield* cleanupResources({
+          gates,
+          owners,
+          provider,
+          directory,
+        });
+        yield* saveFailureIfNeeded({
+          message:
+            "SET-03 concurrent settings writers scenario failed or did not clean up naturally",
+          primaryError,
+          cleanupErrors,
+          diagnostics: {
+            scenarioId: "SET-03",
+            mode: "rpc and tui",
+            node: process.version,
+            contentionSettingsPath,
+            phaseCounts,
+            contentionSettings:
+              contentionSettingsPath && existsSync(contentionSettingsPath)
+                ? readFileSync(contentionSettingsPath, "utf8").slice(0, 4_000)
+                : "missing",
+            providerRequests: provider?.requestCount ?? 0,
+            providerFaults: provider?.faults.slice(0, 8) ?? [],
+            processes: processSnapshot(owners),
+          },
+        });
+      }),
+    ),
 );
 
 test(
   "Stale observers cannot remove a new settings lock",
   { timeout: 180_000 },
-  async (t: TestContext) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const environmentBefore = captureEnvironment();
-    const directory = mkdtempSync(
-      path.join(
-        repositoryRoot,
-        "node_modules",
-        ".killeros-settings-set-03-stale-",
-      ),
-    );
-    const owners: OwnedProcess[] = [];
-    const gates: Gate[] = [];
-    let provider: ProviderProbe | undefined;
-    let staleSettingsPath = "";
-    let primaryError: unknown;
-    const phaseCounts = {
-      staleRaceRpcWriters: 0,
-      ownedDeadPidChildren: 0,
-      publicCommandVectors: 0,
-    };
-    let exitedPid: number | undefined;
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const environmentBefore = captureEnvironment();
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-settings-set-03-stale-",
+          ),
+        );
+        const owners: OwnedProcess[] = [];
+        const gates: Gate[] = [];
+        let provider: ProviderProbe | undefined;
+        let staleSettingsPath = "";
+        let primaryError: unknown;
+        const phaseCounts = {
+          staleRaceRpcWriters: 0,
+          ownedDeadPidChildren: 0,
+          publicCommandVectors: 0,
+        };
+        let exitedPid: number | undefined;
 
-    try {
-      provider = await createProviderProbe();
-      const extensionPath = writeExternalIoExtension(directory);
+        const body = Effect.gen(function* () {
+          provider = yield* createProviderProbe();
+          const extensionPath = writeExternalIoExtension(directory);
 
-      const staleAgent = path.join(directory, "stale-agent");
-      const staleObserverProject = path.join(directory, "stale-observer");
-      const replacementProject = path.join(directory, "stale-replacement");
-      const deadPidHome = path.join(directory, "dead-pid-home");
-      const deadPidAgent = path.join(directory, "dead-pid-agent");
-      const observerHome = path.join(directory, "stale-observer-home");
-      const replacementHome = path.join(directory, "stale-replacement-home");
-      mkdirSync(staleObserverProject);
-      mkdirSync(replacementProject);
-      mkdirSync(observerHome);
-      mkdirSync(replacementHome);
-      staleSettingsPath = writePiConfiguration(staleAgent, provider.baseUrl, {
-        futureSetting: { staleRace: true },
-        autoCompaction: { enabled: true, percentRemaining: 40 },
-      });
-      exitedPid = createExitedPidChild({
-        home: deadPidHome,
-        agentDirectory: deadPidAgent,
-        cwd: directory,
-      });
-      phaseCounts.ownedDeadPidChildren = 1;
-      writeFileSync(
-        `${staleSettingsPath}.lock`,
-        `${JSON.stringify({ pid: exitedPid })}\n`,
-        "utf8",
-      );
-      assert.equal(
-        requirePid(
-          settingsAt(`${staleSettingsPath}.lock`, "seeded stale lock").pid,
-          "seeded stale owner PID",
-        ),
-        exitedPid,
-      );
-      assertPidGone(exitedPid, "seeded stale lock owner");
+          const staleAgent = path.join(directory, "stale-agent");
+          const staleObserverProject = path.join(directory, "stale-observer");
+          const replacementProject = path.join(directory, "stale-replacement");
+          const deadPidHome = path.join(directory, "dead-pid-home");
+          const deadPidAgent = path.join(directory, "dead-pid-agent");
+          const observerHome = path.join(directory, "stale-observer-home");
+          const replacementHome = path.join(
+            directory,
+            "stale-replacement-home",
+          );
+          mkdirSync(staleObserverProject);
+          mkdirSync(replacementProject);
+          mkdirSync(observerHome);
+          mkdirSync(replacementHome);
+          staleSettingsPath = writePiConfiguration(
+            staleAgent,
+            provider.baseUrl,
+            {
+              futureSetting: { staleRace: true },
+              autoCompaction: { enabled: true, percentRemaining: 40 },
+            },
+          );
+          exitedPid = createExitedPidChild({
+            home: deadPidHome,
+            agentDirectory: deadPidAgent,
+            cwd: directory,
+          });
+          phaseCounts.ownedDeadPidChildren = 1;
+          writeFileSync(
+            `${staleSettingsPath}.lock`,
+            `${JSON.stringify({ pid: exitedPid })}\n`,
+            "utf8",
+          );
+          assert.equal(
+            requirePid(
+              settingsAt(`${staleSettingsPath}.lock`, "seeded stale lock").pid,
+              "seeded stale owner PID",
+            ),
+            exitedPid,
+          );
+          assertPidGone(exitedPid, "seeded stale lock owner");
 
-      const staleObserverGate = makeGate(
-        staleObserverProject,
-        "stale-observer",
-        "process.kill",
-      );
-      const replacementGate = makeGate(
-        replacementProject,
-        "stale-replacement",
-        "readFileSync",
-      );
-      gates.push(staleObserverGate, replacementGate);
-      const observerTracePath = path.join(
-        staleObserverProject,
-        "replacement-pid-probe.json",
-      );
-      const replacement = makeRpcOwner({
-        label: "replacement settings writer",
-        home: replacementHome,
-        project: replacementProject,
-        agentDirectory: staleAgent,
-        sessionPath: path.join(replacementProject, "session.jsonl"),
-        extensionPath,
-        readinessPath: path.join(
-          replacementProject,
-          "stale-replacement.ready.json",
-        ),
-        additionalEnvironment: gateEnvironment(
-          replacementGate,
-          "read-gate",
-          staleSettingsPath,
-        ),
-      });
-      const observer = makeRpcOwner({
-        label: "delayed stale-lock observer",
-        home: observerHome,
-        project: staleObserverProject,
-        agentDirectory: staleAgent,
-        sessionPath: path.join(staleObserverProject, "session.jsonl"),
-        extensionPath,
-        readinessPath: path.join(
-          staleObserverProject,
-          "stale-observer.ready.json",
-        ),
-        additionalEnvironment: {
-          ...gateEnvironment(
-            staleObserverGate,
+          const staleObserverGate = makeGate(
+            staleObserverProject,
             "stale-observer",
+            "process.kill",
+          );
+          const replacementGate = makeGate(
+            replacementProject,
+            "stale-replacement",
+            "readFileSync",
+          );
+          gates.push(staleObserverGate, replacementGate);
+          const observerTracePath = path.join(
+            staleObserverProject,
+            "replacement-pid-probe.json",
+          );
+          const replacement = makeRpcOwner({
+            label: "replacement settings writer",
+            home: replacementHome,
+            project: replacementProject,
+            agentDirectory: staleAgent,
+            sessionPath: path.join(replacementProject, "session.jsonl"),
+            extensionPath,
+            readinessPath: path.join(
+              replacementProject,
+              "stale-replacement.ready.json",
+            ),
+            additionalEnvironment: gateEnvironment(
+              replacementGate,
+              "read-gate",
+              staleSettingsPath,
+            ),
+          });
+          const observer = makeRpcOwner({
+            label: "delayed stale-lock observer",
+            home: observerHome,
+            project: staleObserverProject,
+            agentDirectory: staleAgent,
+            sessionPath: path.join(staleObserverProject, "session.jsonl"),
+            extensionPath,
+            readinessPath: path.join(
+              staleObserverProject,
+              "stale-observer.ready.json",
+            ),
+            additionalEnvironment: {
+              ...gateEnvironment(
+                staleObserverGate,
+                "stale-observer",
+                staleSettingsPath,
+              ),
+              KILLEROS_SETTINGS_STALE_PID: String(exitedPid),
+              KILLEROS_SETTINGS_TRACE: observerTracePath,
+              KILLEROS_SETTINGS_REPLACEMENT_PID: String(replacement.pid),
+            },
+          });
+          owners.push(observer, replacement);
+          phaseCounts.staleRaceRpcWriters = 2;
+          assert.equal(
+            isPidRunning(replacement.pid),
+            true,
+            "The replacement PID must belong to a live owned Pi process",
+          );
+
+          yield* Effect.all(
+            [
+              initializeRpc(observer, t.signal),
+              initializeRpc(replacement, t.signal),
+            ],
+            { concurrency: "unbounded" },
+          );
+          phaseCounts.publicCommandVectors += 1;
+          const observerAttempt = beginRpcCommand(
+            observer,
+            "/auto-compact off",
+            t.signal,
+          );
+          const staleAcknowledgment = yield* waitForGate(
+            staleObserverGate,
+            observer,
+            t.signal,
+          );
+          assert.equal(
+            requirePid(staleAcknowledgment.targetPid, "stale PID probe target"),
+            exitedPid,
+          );
+          assert.equal(staleAcknowledgment.signal, 0);
+          assert.equal(staleAcknowledgment.errorCode, "ESRCH");
+          assert.equal(
+            requirePid(
+              settingsAt(
+                `${staleSettingsPath}.lock`,
+                "stale lock during held observation",
+              ).pid,
+              "stale lock PID",
+            ),
+            exitedPid,
+          );
+
+          phaseCounts.publicCommandVectors += 1;
+          const replacementAttempt = beginRpcCommand(
+            replacement,
+            "/auto-compact 70",
+            t.signal,
+          );
+          const replacementAcknowledgment = yield* waitForGate(
+            replacementGate,
+            replacement,
+            t.signal,
+          );
+          assert.equal(
+            replacementAcknowledgment.settingsPath,
+            path.resolve(staleSettingsPath),
+          );
+          assert.equal(
+            replacementAcknowledgment.lockPath,
+            path.resolve(`${staleSettingsPath}.lock`),
+          );
+          assert.equal(
+            requirePid(
+              replacementAcknowledgment.lockPid,
+              "replacement lock owner PID",
+            ),
+            replacement.pid,
+          );
+          assert.equal(
+            requirePid(
+              settingsAt(
+                `${staleSettingsPath}.lock`,
+                "replacement lock while writer is paused",
+              ).pid,
+              "replacement lock PID",
+            ),
+            replacement.pid,
+          );
+          assertSettingsLockAndWaitingOwner(
+            staleAgent,
+            observer.pid,
+            "replacement writer paused while holding its new lock",
+          );
+
+          releaseGate(staleObserverGate);
+          const replacementProbe = yield* waitForJsonFile(
+            observerTracePath,
+            t.signal,
+            "stale observer replacement-PID probe",
+          );
+          assert.equal(
+            requirePid(replacementProbe.pid, "stale observer Pi PID"),
+            observer.pid,
+          );
+          assert.equal(
+            requirePid(
+              replacementProbe.targetPid,
+              "replacement process probe PID",
+            ),
+            replacement.pid,
+          );
+          assert.equal(replacementProbe.signal, 0);
+          assert.equal(replacementProbe.result, "returned");
+          assert.equal(
+            requirePid(
+              settingsAt(
+                `${staleSettingsPath}.lock`,
+                "lock after delayed stale observer resumes",
+              ).pid,
+              "lock after stale observer resumes",
+            ),
+            replacement.pid,
+          );
+          assertSettingsLockAndWaitingOwner(
+            staleAgent,
+            observer.pid,
+            "delayed stale observer must not remove the replacement lock",
+          );
+
+          releaseGate(replacementGate);
+          yield* Effect.all(
+            [
+              finishRpcCommand(
+                observerAttempt,
+                (message) =>
+                  message === "Automatic compaction: off (threshold 70%)",
+                "info",
+                t.signal,
+              ),
+              finishRpcCommand(
+                replacementAttempt,
+                (message) =>
+                  message ===
+                  "Automatic compaction threshold: 70% remaining (on)",
+                "info",
+                t.signal,
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.deepEqual(
+            settingsAt(
+              staleSettingsPath,
+              "settings after delayed stale-lock observer race",
+            ),
+            {
+              futureSetting: { staleRace: true },
+              autoCompaction: { enabled: false, percentRemaining: 70 },
+            },
+          );
+          assertNoSettingsSidecars(
+            staleAgent,
+            "completed stale-owner race writes",
+          );
+          assert.equal(
+            owners.length,
+            2,
+            "The stale-race scenario must launch two Pi processes",
+          );
+          assert.equal(
+            provider.requestCount,
+            0,
+            "Public settings commands must not start model requests",
+          );
+          assert.deepEqual(provider.faults, []);
+          assert.equal(
+            captureEnvironment(),
+            environmentBefore,
+            "The test must not mutate the runner environment",
+          );
+          t.diagnostic(
+            JSON.stringify({
+              scenarioId: "SET-03B",
+              processModes: ["rpc"],
+              piLaunches: owners.length,
+              phaseCounts,
+              exitedPid,
+              publicCommandVectors: [
+                "stale-observer RPC /auto-compact off",
+                "replacement RPC /auto-compact 70",
+              ],
+              providerRequests: provider.requestCount,
+              staleRaceSettings: settingsAt(
+                staleSettingsPath,
+                "stale-race final state",
+              ),
+              staleRaceSidecars: settingsSidecars(staleAgent),
+            }),
+          );
+        });
+        const outcome = yield* Effect.exit(body);
+        if (Exit.isFailure(outcome)) {
+          primaryError = Cause.squash(outcome.cause);
+        }
+
+        const cleanupErrors = yield* cleanupResources({
+          gates,
+          owners,
+          provider,
+          directory,
+        });
+        yield* saveFailureIfNeeded({
+          message:
+            "SET-03B stale-observer settings scenario failed or did not clean up naturally",
+          primaryError,
+          cleanupErrors,
+          diagnostics: {
+            scenarioId: "SET-03B",
+            mode: "rpc",
+            node: process.version,
             staleSettingsPath,
-          ),
-          KILLEROS_SETTINGS_STALE_PID: String(exitedPid),
-          KILLEROS_SETTINGS_TRACE: observerTracePath,
-          KILLEROS_SETTINGS_REPLACEMENT_PID: String(replacement.pid),
-        },
-      });
-      owners.push(observer, replacement);
-      phaseCounts.staleRaceRpcWriters = 2;
-      assert.equal(
-        isPidRunning(replacement.pid),
-        true,
-        "The replacement PID must belong to a live owned Pi process",
-      );
-
-      await Promise.all([
-        initializeRpc(observer, t.signal),
-        initializeRpc(replacement, t.signal),
-      ]);
-      phaseCounts.publicCommandVectors += 1;
-      const observerAttempt = beginRpcCommand(
-        observer,
-        "/auto-compact off",
-        t.signal,
-      );
-      const staleAcknowledgment = await waitForGate(
-        staleObserverGate,
-        observer,
-        t.signal,
-      );
-      assert.equal(
-        requirePid(staleAcknowledgment.targetPid, "stale PID probe target"),
-        exitedPid,
-      );
-      assert.equal(staleAcknowledgment.signal, 0);
-      assert.equal(staleAcknowledgment.errorCode, "ESRCH");
-      assert.equal(
-        requirePid(
-          settingsAt(
-            `${staleSettingsPath}.lock`,
-            "stale lock during held observation",
-          ).pid,
-          "stale lock PID",
-        ),
-        exitedPid,
-      );
-
-      phaseCounts.publicCommandVectors += 1;
-      const replacementAttempt = beginRpcCommand(
-        replacement,
-        "/auto-compact 70",
-        t.signal,
-      );
-      const replacementAcknowledgment = await waitForGate(
-        replacementGate,
-        replacement,
-        t.signal,
-      );
-      assert.equal(
-        replacementAcknowledgment.settingsPath,
-        path.resolve(staleSettingsPath),
-      );
-      assert.equal(
-        replacementAcknowledgment.lockPath,
-        path.resolve(`${staleSettingsPath}.lock`),
-      );
-      assert.equal(
-        requirePid(
-          replacementAcknowledgment.lockPid,
-          "replacement lock owner PID",
-        ),
-        replacement.pid,
-      );
-      assert.equal(
-        requirePid(
-          settingsAt(
-            `${staleSettingsPath}.lock`,
-            "replacement lock while writer is paused",
-          ).pid,
-          "replacement lock PID",
-        ),
-        replacement.pid,
-      );
-      assertSettingsLockAndWaitingOwner(
-        staleAgent,
-        observer.pid,
-        "replacement writer paused while holding its new lock",
-      );
-
-      releaseGate(staleObserverGate);
-      const replacementProbe = await waitForJsonFile(
-        observerTracePath,
-        t.signal,
-        "stale observer replacement-PID probe",
-      );
-      assert.equal(
-        requirePid(replacementProbe.pid, "stale observer Pi PID"),
-        observer.pid,
-      );
-      assert.equal(
-        requirePid(replacementProbe.targetPid, "replacement process probe PID"),
-        replacement.pid,
-      );
-      assert.equal(replacementProbe.signal, 0);
-      assert.equal(replacementProbe.result, "returned");
-      assert.equal(
-        requirePid(
-          settingsAt(
-            `${staleSettingsPath}.lock`,
-            "lock after delayed stale observer resumes",
-          ).pid,
-          "lock after stale observer resumes",
-        ),
-        replacement.pid,
-      );
-      assertSettingsLockAndWaitingOwner(
-        staleAgent,
-        observer.pid,
-        "delayed stale observer must not remove the replacement lock",
-      );
-
-      releaseGate(replacementGate);
-      await Promise.all([
-        finishRpcCommand(
-          observerAttempt,
-          (message) => message === "Automatic compaction: off (threshold 70%)",
-          "info",
-          t.signal,
-        ),
-        finishRpcCommand(
-          replacementAttempt,
-          (message) =>
-            message === "Automatic compaction threshold: 70% remaining (on)",
-          "info",
-          t.signal,
-        ),
-      ]);
-      assert.deepEqual(
-        settingsAt(
-          staleSettingsPath,
-          "settings after delayed stale-lock observer race",
-        ),
-        {
-          futureSetting: { staleRace: true },
-          autoCompaction: { enabled: false, percentRemaining: 70 },
-        },
-      );
-      assertNoSettingsSidecars(staleAgent, "completed stale-owner race writes");
-      assert.equal(
-        owners.length,
-        2,
-        "The stale-race scenario must launch two Pi processes",
-      );
-      assert.equal(
-        provider.requestCount,
-        0,
-        "Public settings commands must not start model requests",
-      );
-      assert.deepEqual(provider.faults, []);
-      assert.equal(
-        captureEnvironment(),
-        environmentBefore,
-        "The test must not mutate the runner environment",
-      );
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: "SET-03B",
-          processModes: ["rpc"],
-          piLaunches: owners.length,
-          phaseCounts,
-          exitedPid,
-          publicCommandVectors: [
-            "stale-observer RPC /auto-compact off",
-            "replacement RPC /auto-compact 70",
-          ],
-          providerRequests: provider.requestCount,
-          staleRaceSettings: settingsAt(
-            staleSettingsPath,
-            "stale-race final state",
-          ),
-          staleRaceSidecars: settingsSidecars(staleAgent),
-        }),
-      );
-    } catch (error) {
-      primaryError = error;
-    }
-
-    const cleanupErrors = await cleanupResources({
-      gates,
-      owners,
-      provider,
-      directory,
-    });
-    await saveFailureIfNeeded({
-      message:
-        "SET-03B stale-observer settings scenario failed or did not clean up naturally",
-      primaryError,
-      cleanupErrors,
-      diagnostics: {
-        scenarioId: "SET-03B",
-        mode: "rpc",
-        node: process.version,
-        staleSettingsPath,
-        phaseCounts,
-        exitedPid,
-        staleRaceSettings:
-          staleSettingsPath && existsSync(staleSettingsPath)
-            ? readFileSync(staleSettingsPath, "utf8").slice(0, 4_000)
-            : "missing",
-        providerRequests: provider?.requestCount ?? 0,
-        providerFaults: provider?.faults.slice(0, 8) ?? [],
-        processes: processSnapshot(owners),
-      },
-    });
-  },
+            phaseCounts,
+            exitedPid,
+            staleRaceSettings:
+              staleSettingsPath && existsSync(staleSettingsPath)
+                ? readFileSync(staleSettingsPath, "utf8").slice(0, 4_000)
+                : "missing",
+            providerRequests: provider?.requestCount ?? 0,
+            providerFaults: provider?.faults.slice(0, 8) ?? [],
+            processes: processSnapshot(owners),
+          },
+        });
+      }),
+    ),
 );

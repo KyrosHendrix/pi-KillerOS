@@ -18,6 +18,7 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -197,15 +198,17 @@ class LocalToolProvider {
       this.releaseParallel = resolve;
     });
     this.server = createServer((request, response) => {
-      void this.handle(request, response).catch((error: unknown) => {
-        this.faults.push(
-          error instanceof Error ? error.message : String(error),
-        );
-        if (!response.destroyed && !response.writableEnded) {
-          response.writeHead(500, { connection: "close" });
-          response.end("runtime-tools fixture rejected request");
-        }
-      });
+      void Effect.runPromise(this.handle(request, response)).catch(
+        (error: unknown) => {
+          this.faults.push(
+            error instanceof Error ? error.message : String(error),
+          );
+          if (!response.destroyed && !response.writableEnded) {
+            response.writeHead(500, { connection: "close" });
+            response.end("runtime-tools fixture rejected request");
+          }
+        },
+      );
     });
     this.server.requestTimeout = 20_000;
     this.server.headersTimeout = 10_000;
@@ -241,160 +244,202 @@ class LocalToolProvider {
     this.releaseParallel = undefined;
   }
 
-  async listen(): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error): void => reject(error);
-      this.server.once("error", onError);
-      this.server.listen(0, "127.0.0.1", () => {
-        this.server.off("error", onError);
-        resolve();
-      });
-    });
+  listen(): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: LocalToolProvider) {
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              const onError = (error: Error): void => reject(error);
+              this.server.once("error", onError);
+              this.server.listen(0, "127.0.0.1", () => {
+                this.server.off("error", onError);
+                resolve();
+              });
+            }),
+        );
+      }.bind(this),
+    );
   }
 
-  async waitForEvent(
+  waitForEvent(
     predicate: (event: FixtureEvent) => boolean,
     label: string,
     signal: AbortSignal,
     after = 0,
-  ): Promise<FixtureEvent> {
-    const existing = this.events.slice(after).find(predicate);
-    if (existing) return existing;
-    if (signal.aborted)
-      throw new Error(`${label} wait was cancelled`, { cause: signal.reason });
-    return await new Promise<FixtureEvent>((resolve, reject) => {
-      const waiter = {
-        predicate,
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          this.eventWaiters.delete(waiter);
-          signal.removeEventListener("abort", waiter.abort);
-          reject(new Error(`Timed out waiting for ${label}`));
-        }, 20_000),
-        signal,
-        abort: (): void => {
-          clearTimeout(waiter.timer);
-          this.eventWaiters.delete(waiter);
-          signal.removeEventListener("abort", waiter.abort);
-          reject(
-            new Error(`${label} wait was cancelled`, { cause: signal.reason }),
-          );
-        },
-      };
-      this.eventWaiters.add(waiter);
-      signal.addEventListener("abort", waiter.abort, { once: true });
-    });
-  }
-
-  async close(): Promise<void> {
-    this.releaseFirstProbe();
-    this.releaseParallelProbe();
-    for (const waiter of this.eventWaiters) {
-      clearTimeout(waiter.timer);
-      waiter.signal.removeEventListener("abort", waiter.abort);
-      waiter.reject(
-        new Error("The runtime-tools fixture closed before an event arrived"),
-      );
-    }
-    this.eventWaiters.clear();
-    if (this.server.listening) {
-      await new Promise<void>((resolve, reject) => {
-        this.server.close((error) => (error ? reject(error) : resolve()));
-        this.server.closeAllConnections();
-      });
-    }
-  }
-
-  private async handle(
-    request: import("node:http").IncomingMessage,
-    response: import("node:http").ServerResponse,
-  ): Promise<void> {
-    assert.equal(
-      request.method,
-      "POST",
-      "the runtime-tools fixture only accepts POST requests",
-    );
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of request) {
-      assert.ok(chunk instanceof Uint8Array);
-      size += chunk.length;
-      assert.ok(size <= 1_048_576, "fixture request bodies must stay bounded");
-      chunks.push(Buffer.from(chunk));
-    }
-    const body = record(
-      JSON.parse(Buffer.concat(chunks).toString("utf8")),
-      "fixture request body",
-    );
-    if (request.url === "/event") {
-      this.events.push(body);
-      for (const waiter of this.eventWaiters) {
-        if (!waiter.predicate(body)) continue;
-        clearTimeout(waiter.timer);
-        waiter.signal.removeEventListener("abort", waiter.abort);
-        this.eventWaiters.delete(waiter);
-        waiter.resolve(body);
-      }
-      if (body.type === "probe-start" && body.index === 1)
-        await this.firstProbeGate;
-      if (body.type === "parallel-start" && body.index === 1)
-        await this.parallelProbeGate;
-      response.writeHead(204, { connection: "close" });
-      response.end();
-      return;
-    }
-    assert.equal(
-      request.url,
-      "/v1/chat/completions",
-      "the runtime-tools fixture only serves OpenAI completions",
-    );
-    assert.equal(request.headers.authorization, `Bearer ${fixtureKey}`);
-    assert.equal(body.model, "local-model");
-    objectSchemas(body);
-    this.requests.push(body);
-    testCounts.providerRequests++;
-    const step = this.steps.shift();
-    assert.ok(
-      step,
-      `Unexpected ${this.name} provider request ${this.requests.length}`,
-    );
-    const id = `${this.name}-${this.requests.length}`;
-    const delta =
-      step.kind === "calls"
-        ? {
-            tool_calls: step.calls.map((call, index) => {
-              const callId = `${id}-call-${index}`;
-              this.callNames.set(callId, call.name);
-              return {
-                index,
-                id: callId,
-                type: "function",
-                function: {
-                  name: call.name,
-                  arguments: JSON.stringify(call.arguments),
+  ): Effect.Effect<FixtureEvent> {
+    return Effect.gen(
+      function* (this: LocalToolProvider) {
+        const existing = this.events.slice(after).find(predicate);
+        if (existing) return existing;
+        if (signal.aborted)
+          throw new Error(`${label} wait was cancelled`, {
+            cause: signal.reason,
+          });
+        return yield* Effect.promise(
+          () =>
+            new Promise<FixtureEvent>((resolve, reject) => {
+              const waiter = {
+                predicate,
+                resolve,
+                reject,
+                timer: setTimeout(() => {
+                  this.eventWaiters.delete(waiter);
+                  signal.removeEventListener("abort", waiter.abort);
+                  reject(new Error(`Timed out waiting for ${label}`));
+                }, 20_000),
+                signal,
+                abort: (): void => {
+                  clearTimeout(waiter.timer);
+                  this.eventWaiters.delete(waiter);
+                  signal.removeEventListener("abort", waiter.abort);
+                  reject(
+                    new Error(`${label} wait was cancelled`, {
+                      cause: signal.reason,
+                    }),
+                  );
                 },
               };
+              this.eventWaiters.add(waiter);
+              signal.addEventListener("abort", waiter.abort, { once: true });
             }),
+        );
+      }.bind(this),
+    );
+  }
+
+  close(): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: LocalToolProvider) {
+        this.releaseFirstProbe();
+        this.releaseParallelProbe();
+        for (const waiter of this.eventWaiters) {
+          clearTimeout(waiter.timer);
+          waiter.signal.removeEventListener("abort", waiter.abort);
+          waiter.reject(
+            new Error(
+              "The runtime-tools fixture closed before an event arrived",
+            ),
+          );
+        }
+        this.eventWaiters.clear();
+        if (this.server.listening) {
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                this.server.close((error) =>
+                  error ? reject(error) : resolve(),
+                );
+                this.server.closeAllConnections();
+              }),
+          );
+        }
+      }.bind(this),
+    );
+  }
+
+  private handle(
+    request: import("node:http").IncomingMessage,
+    response: import("node:http").ServerResponse,
+  ): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: LocalToolProvider) {
+        assert.equal(
+          request.method,
+          "POST",
+          "the runtime-tools fixture only accepts POST requests",
+        );
+        const chunks: Buffer[] = [];
+        let size = 0;
+        yield* Effect.promise(async () => {
+          for await (const chunk of request) {
+            assert.ok(chunk instanceof Uint8Array);
+            size += chunk.length;
+            assert.ok(
+              size <= 1_048_576,
+              "fixture request bodies must stay bounded",
+            );
+            chunks.push(Buffer.from(chunk));
           }
-        : { content: step.content };
-    response.writeHead(200, {
-      "content-type": "text/event-stream",
-      connection: "close",
-    });
-    response.end(
-      `data: ${JSON.stringify({
-        id,
-        model: "local-model",
-        choices: [
-          {
-            index: 0,
-            delta,
-            finish_reason: step.kind === "calls" ? "tool_calls" : "stop",
-          },
-        ],
-        usage: { prompt_tokens: 500, completion_tokens: 20, total_tokens: 520 },
-      })}\n\ndata: [DONE]\n\n`,
+        });
+        const body = record(
+          JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          "fixture request body",
+        );
+        if (request.url === "/event") {
+          this.events.push(body);
+          for (const waiter of this.eventWaiters) {
+            if (!waiter.predicate(body)) continue;
+            clearTimeout(waiter.timer);
+            waiter.signal.removeEventListener("abort", waiter.abort);
+            this.eventWaiters.delete(waiter);
+            waiter.resolve(body);
+          }
+          if (body.type === "probe-start" && body.index === 1)
+            yield* Effect.promise(() => this.firstProbeGate);
+          if (body.type === "parallel-start" && body.index === 1)
+            yield* Effect.promise(() => this.parallelProbeGate);
+          response.writeHead(204, { connection: "close" });
+          response.end();
+          return;
+        }
+        assert.equal(
+          request.url,
+          "/v1/chat/completions",
+          "the runtime-tools fixture only serves OpenAI completions",
+        );
+        assert.equal(request.headers.authorization, `Bearer ${fixtureKey}`);
+        assert.equal(body.model, "local-model");
+        objectSchemas(body);
+        this.requests.push(body);
+        testCounts.providerRequests++;
+        const step = this.steps.shift();
+        assert.ok(
+          step,
+          `Unexpected ${this.name} provider request ${this.requests.length}`,
+        );
+        const id = `${this.name}-${this.requests.length}`;
+        const delta =
+          step.kind === "calls"
+            ? {
+                tool_calls: step.calls.map((call, index) => {
+                  const callId = `${id}-call-${index}`;
+                  this.callNames.set(callId, call.name);
+                  return {
+                    index,
+                    id: callId,
+                    type: "function",
+                    function: {
+                      name: call.name,
+                      arguments: JSON.stringify(call.arguments),
+                    },
+                  };
+                }),
+              }
+            : { content: step.content };
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          connection: "close",
+        });
+        response.end(
+          `data: ${JSON.stringify({
+            id,
+            model: "local-model",
+            choices: [
+              {
+                index: 0,
+                delta,
+                finish_reason: step.kind === "calls" ? "tool_calls" : "stop",
+              },
+            ],
+            usage: {
+              prompt_tokens: 500,
+              completion_tokens: 20,
+              total_tokens: 520,
+            },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      }.bind(this),
     );
   }
 }
@@ -410,7 +455,7 @@ type FamilyOptions = {
 };
 
 type PromptRun = {
-  finish: (marker: string) => Promise<void>;
+  finish: (marker: string) => Effect.Effect<void>;
   cursor: number;
   settlementIndex: number;
 };
@@ -524,478 +569,606 @@ class PiFamily {
     );
   }
 
-  async waitForVisibleError(marker: string, after: number): Promise<void> {
-    assert.ok(this.terminal, "visible error control requires the native TUI");
-    await this.terminal.waitForScreen((screen) => screen.includes(marker), {
-      after,
-      signal: this.options.signal,
-      timeoutMs: 30_000,
-    });
-  }
-
-  async clearVisibleErrorForControl(marker: string): Promise<void> {
-    assert.ok(this.terminal, "visible error control requires the native TUI");
-    const eventCursor = this.provider.events.length;
-    const screenCursor = this.terminal.sequence;
-    await this.terminal.submitEditorText("/new", {
-      signal: this.options.signal,
-    });
-    await this.provider.waitForEvent(
-      (event) => event.type === "tool-metadata",
-      "new session after visible error",
-      this.options.signal,
-      eventCursor,
-    );
-    await this.terminal.waitForScreen(
-      (screen) => !screen.includes(marker) && screen.includes("❯"),
-      { after: screenCursor, signal: this.options.signal, timeoutMs: 30_000 },
+  waitForVisibleError(marker: string, after: number): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        assert.ok(
+          this.terminal,
+          "visible error control requires the native TUI",
+        );
+        const terminal = this.terminal;
+        yield* Effect.promise(() =>
+          terminal.waitForScreen((screen) => screen.includes(marker), {
+            after,
+            signal: this.options.signal,
+            timeoutMs: 30_000,
+          }),
+        );
+      }.bind(this),
     );
   }
 
-  async answerDirectQuestion(
+  clearVisibleErrorForControl(marker: string): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        assert.ok(
+          this.terminal,
+          "visible error control requires the native TUI",
+        );
+        const terminal = this.terminal;
+        const eventCursor = this.provider.events.length;
+        const screenCursor = terminal.sequence;
+        yield* Effect.promise(() =>
+          terminal.submitEditorText("/new", {
+            signal: this.options.signal,
+          }),
+        );
+        yield* this.provider.waitForEvent(
+          (event) => event.type === "tool-metadata",
+          "new session after visible error",
+          this.options.signal,
+          eventCursor,
+        );
+        yield* Effect.promise(() =>
+          terminal.waitForScreen(
+            (screen) => !screen.includes(marker) && screen.includes("❯"),
+            {
+              after: screenCursor,
+              signal: this.options.signal,
+              timeoutMs: 30_000,
+            },
+          ),
+        );
+      }.bind(this),
+    );
+  }
+
+  answerDirectQuestion(
     cursor: number,
     signal: AbortSignal,
-  ): Promise<void> {
-    assert.ok(
-      this.terminal,
-      "a direct interactive question requires the native TUI",
-    );
-    const terminal = this.terminal;
-    const dialog = await terminal.waitForScreen(
-      (screen) =>
-        screen.includes("Choose one answer") &&
-        screen.includes("Direct question") &&
-        screen.includes("Alpha"),
-      {
-        after: cursor,
-        signal,
-        timeoutMs: 30_000,
-      },
-    );
-    assert.ok(
-      dialog.includes("Direct question"),
-      `only the direct model question may open a dialog: ${terminal.diagnostics()}`,
-    );
-    assert.ok(
-      dialog.includes("Alpha"),
-      "the native question dialog must offer Alpha",
-    );
-    const state = lastGoalState(await this.entries());
-    assert.equal(
-      state?.status,
-      "active",
-      "the sequential goal update must wait while the native question is open",
-    );
-    terminal.write(dialogEnter);
-  }
-
-  async start(): Promise<void> {
-    await this.provider.listen();
-    writeFileSync(
-      path.join(this.agent, "settings.json"),
-      JSON.stringify({
-        tuiMode: "fullscreen",
-        cacheWarming: "off",
-        defaultThinkingLevel: "off",
-        compaction: { enabled: false },
-        retry: { enabled: false },
-        ...(this.options.codemode === "disabled"
-          ? {}
-          : { codemode: { mode: this.options.codemode } }),
-      }),
-    );
-    writeFileSync(
-      path.join(this.agent, "models.json"),
-      JSON.stringify({
-        providers: {
-          [this.provider.name]: {
-            baseUrl: this.provider.baseUrl,
-            api: "openai-completions",
-            apiKey: fixtureKey,
-            models: [
-              {
-                id: "local-model",
-                name: "Runtime tools fixture",
-                reasoning: false,
-                input: ["text"],
-                contextWindow: 100_000,
-                maxTokens: 2_000,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              },
-            ],
-          },
-        },
-      }),
-    );
-    writeFileSync(this.extensionFile, this.extensionSource(), "utf8");
-    const args = this.cliArgs();
-    testCounts.pi++;
-    if (this.options.mode === "rpc") {
-      this.rpc = new PiRpcProcess({
-        cliPath,
-        args,
-        cwd: this.project,
-        env: this.env,
-      });
-      const state = record(
-        (
-          await this.rpc.command(
-            "get_state",
-            {},
-            { signal: this.options.signal },
-          )
-        ).data,
-        "initial RPC state",
-      );
-      assert.equal(state.isStreaming, false);
-      assert.equal(state.isCompacting, false);
-      assert.equal(state.pendingMessageCount, 0);
-    } else {
-      this.terminal = new PiTerminalProcess({
-        file: nodeExecutable(),
-        args: [cliPath, ...args],
-        cwd: this.project,
-        env: this.env,
-        cols: 110,
-        rows: 34,
-      });
-      this.errorMonitor = this.terminal
-        .waitForScreen(
-          (screen) => {
-            if (!/\bExtension\s+"[\s\S]*?\berror:/u.test(screen)) return false;
-            this.observedErrorScreen = screen;
-            return true;
-          },
-          {
-            signal: AbortSignal.any([
-              this.options.signal,
-              this.errorMonitorAbort.signal,
-            ]),
-            timeoutMs: 250_000,
-          },
-        )
-        .then(
-          () => undefined,
-          (error: unknown) => {
-            if (
-              error instanceof Error &&
-              error.message.startsWith(
-                "Terminal exited before expected screen",
-              ) &&
-              this.terminalClosing
-            )
-              return;
-            if (
-              error instanceof Error &&
-              error.message === "Terminal screen wait cancelled" &&
-              this.errorMonitorAbort.signal.aborted &&
-              !this.options.signal.aborted
-            )
-              return;
-            this.monitorFailure = error;
-          },
+  ): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        assert.ok(
+          this.terminal,
+          "a direct interactive question requires the native TUI",
         );
-      await this.terminal.waitForScreen(
-        (screen) => screen.includes("KillerOS") && screen.includes("❯"),
-        { signal: this.options.signal },
-      );
-      this.assertNoVisibleExtensionError();
-    }
-  }
-
-  async beginPrompt(message: string, settlements = 1): Promise<PromptRun> {
-    const cursor = this.rpc?.currentSequence ?? this.terminal?.sequence;
-    assert.ok(
-      cursor !== undefined,
-      "Pi must be started before sending a prompt",
+        const terminal = this.terminal;
+        const dialog = yield* Effect.promise(() =>
+          terminal.waitForScreen(
+            (screen) =>
+              screen.includes("Choose one answer") &&
+              screen.includes("Direct question") &&
+              screen.includes("Alpha"),
+            {
+              after: cursor,
+              signal,
+              timeoutMs: 30_000,
+            },
+          ),
+        );
+        assert.ok(
+          dialog.includes("Direct question"),
+          `only the direct model question may open a dialog: ${terminal.diagnostics()}`,
+        );
+        assert.ok(
+          dialog.includes("Alpha"),
+          "the native question dialog must offer Alpha",
+        );
+        const state = lastGoalState(yield* this.entries());
+        assert.equal(
+          state?.status,
+          "active",
+          "the sequential goal update must wait while the native question is open",
+        );
+        terminal.write(dialogEnter);
+      }.bind(this),
     );
-    const eventCursor = this.provider.events.length;
-    const settlementIndex =
-      this.provider.events.filter((event) => event.type === "agent-settled")
-        .length + 1;
-    if (this.rpc) {
-      const accepted = this.rpc.command(
-        "prompt",
-        { message },
-        { timeoutMs: 30_000, signal: this.options.signal },
-      );
-      return {
-        cursor,
-        settlementIndex,
-        finish: async (marker) => {
-          await accepted;
-          let after = cursor;
-          for (let index = 0; index < settlements; index++) {
-            const settled = await this.rpc!.waitForRecord(
-              (event) => event.type === "agent_settled",
-              { after, timeoutMs: 60_000, signal: this.options.signal },
-            );
-            after = settled.sequence;
-          }
-          await this.assertRpcIdle();
-          const messages = await this.messages();
-          assert.ok(
-            messages.some((item) => textContent(item.content).includes(marker)),
-            `settled RPC transcript must contain ${marker}`,
-          );
-          await this.acknowledgeRpcBatch();
-        },
-      };
-    }
-    assert.ok(this.terminal);
-    await this.terminal.submitEditorText(message, {
-      signal: this.options.signal,
-    });
-    return {
-      cursor,
-      settlementIndex,
-      finish: async (marker) => {
-        assert.ok(this.terminal);
-        await this.terminal.waitForScreen((screen) => screen.includes(marker), {
-          after: cursor,
-          signal: this.options.signal,
-          timeoutMs: 60_000,
-        });
-        let after = eventCursor;
-        for (let index = 0; index < settlements; index++) {
-          const settled = await this.provider.waitForEvent(
-            (event) => event.type === "agent-settled",
-            `TUI agent settlement ${settlementIndex + index}`,
-            this.options.signal,
-            after,
-          );
-          after = this.provider.events.indexOf(settled) + 1;
-          if (index === settlements - 1) {
-            assert.equal(
-              settled.idle,
-              true,
-              "final native TUI settlement must be idle",
-            );
-            assert.equal(
-              settled.pending,
-              false,
-              "final native TUI settlement must leave no queued messages",
-            );
-          }
-        }
-        this.assertNoVisibleExtensionError();
-      },
-    };
   }
 
-  async runPrompt(
+  start(): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        yield* this.provider.listen();
+        writeFileSync(
+          path.join(this.agent, "settings.json"),
+          JSON.stringify({
+            tuiMode: "fullscreen",
+            cacheWarming: "off",
+            defaultThinkingLevel: "off",
+            compaction: { enabled: false },
+            retry: { enabled: false },
+            ...(this.options.codemode === "disabled"
+              ? {}
+              : { codemode: { mode: this.options.codemode } }),
+          }),
+        );
+        writeFileSync(
+          path.join(this.agent, "models.json"),
+          JSON.stringify({
+            providers: {
+              [this.provider.name]: {
+                baseUrl: this.provider.baseUrl,
+                api: "openai-completions",
+                apiKey: fixtureKey,
+                models: [
+                  {
+                    id: "local-model",
+                    name: "Runtime tools fixture",
+                    reasoning: false,
+                    input: ["text"],
+                    contextWindow: 100_000,
+                    maxTokens: 2_000,
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  },
+                ],
+              },
+            },
+          }),
+        );
+        writeFileSync(this.extensionFile, this.extensionSource(), "utf8");
+        const args = this.cliArgs();
+        testCounts.pi++;
+        if (this.options.mode === "rpc") {
+          this.rpc = new PiRpcProcess({
+            cliPath,
+            args,
+            cwd: this.project,
+            env: this.env,
+          });
+          const rpc = this.rpc;
+          const state = record(
+            (yield* Effect.promise(() =>
+              rpc.command("get_state", {}, { signal: this.options.signal }),
+            )).data,
+            "initial RPC state",
+          );
+          assert.equal(state.isStreaming, false);
+          assert.equal(state.isCompacting, false);
+          assert.equal(state.pendingMessageCount, 0);
+        } else {
+          this.terminal = new PiTerminalProcess({
+            file: nodeExecutable(),
+            args: [cliPath, ...args],
+            cwd: this.project,
+            env: this.env,
+            cols: 110,
+            rows: 34,
+          });
+          const terminal = this.terminal;
+          this.errorMonitor = terminal
+            .waitForScreen(
+              (screen) => {
+                if (!/\bExtension\s+"[\s\S]*?\berror:/u.test(screen))
+                  return false;
+                this.observedErrorScreen = screen;
+                return true;
+              },
+              {
+                signal: AbortSignal.any([
+                  this.options.signal,
+                  this.errorMonitorAbort.signal,
+                ]),
+                timeoutMs: 250_000,
+              },
+            )
+            .then(
+              () => undefined,
+              (error: unknown) => {
+                if (
+                  error instanceof Error &&
+                  error.message.startsWith(
+                    "Terminal exited before expected screen",
+                  ) &&
+                  this.terminalClosing
+                )
+                  return;
+                if (
+                  error instanceof Error &&
+                  error.message === "Terminal screen wait cancelled" &&
+                  this.errorMonitorAbort.signal.aborted &&
+                  !this.options.signal.aborted
+                )
+                  return;
+                this.monitorFailure = error;
+              },
+            );
+          yield* Effect.promise(() =>
+            terminal.waitForScreen(
+              (screen) => screen.includes("KillerOS") && screen.includes("❯"),
+              { signal: this.options.signal },
+            ),
+          );
+          this.assertNoVisibleExtensionError();
+        }
+      }.bind(this),
+    );
+  }
+
+  beginPrompt(message: string, settlements = 1): Effect.Effect<PromptRun> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        const cursor = this.rpc?.currentSequence ?? this.terminal?.sequence;
+        assert.ok(
+          cursor !== undefined,
+          "Pi must be started before sending a prompt",
+        );
+        const eventCursor = this.provider.events.length;
+        const settlementIndex =
+          this.provider.events.filter((event) => event.type === "agent-settled")
+            .length + 1;
+        if (this.rpc) {
+          const rpc = this.rpc;
+          const accepted = rpc.command(
+            "prompt",
+            { message },
+            { timeoutMs: 30_000, signal: this.options.signal },
+          );
+          return {
+            cursor,
+            settlementIndex,
+            finish: (marker: string) =>
+              Effect.gen(
+                function* (this: PiFamily) {
+                  yield* Effect.promise(() => accepted);
+                  let after = cursor;
+                  for (let index = 0; index < settlements; index++) {
+                    const settled = yield* Effect.promise(() =>
+                      this.rpc!.waitForRecord(
+                        (event) => event.type === "agent_settled",
+                        {
+                          after,
+                          timeoutMs: 60_000,
+                          signal: this.options.signal,
+                        },
+                      ),
+                    );
+                    after = settled.sequence;
+                  }
+                  yield* this.assertRpcIdle();
+                  const messages = yield* this.messages();
+                  assert.ok(
+                    messages.some((item) =>
+                      textContent(item.content).includes(marker),
+                    ),
+                    `settled RPC transcript must contain ${marker}`,
+                  );
+                  yield* this.acknowledgeRpcBatch();
+                }.bind(this),
+              ),
+          };
+        }
+        assert.ok(this.terminal);
+        const terminal = this.terminal;
+        yield* Effect.promise(() =>
+          terminal.submitEditorText(message, {
+            signal: this.options.signal,
+          }),
+        );
+        return {
+          cursor,
+          settlementIndex,
+          finish: (marker: string) =>
+            Effect.gen(
+              function* (this: PiFamily) {
+                assert.ok(this.terminal);
+                const currentTerminal = this.terminal;
+                yield* Effect.promise(() =>
+                  currentTerminal.waitForScreen(
+                    (screen) => screen.includes(marker),
+                    {
+                      after: cursor,
+                      signal: this.options.signal,
+                      timeoutMs: 60_000,
+                    },
+                  ),
+                );
+                let after = eventCursor;
+                for (let index = 0; index < settlements; index++) {
+                  const settled = yield* this.provider.waitForEvent(
+                    (event) => event.type === "agent-settled",
+                    `TUI agent settlement ${settlementIndex + index}`,
+                    this.options.signal,
+                    after,
+                  );
+                  after = this.provider.events.indexOf(settled) + 1;
+                  if (index === settlements - 1) {
+                    assert.equal(
+                      settled.idle,
+                      true,
+                      "final native TUI settlement must be idle",
+                    );
+                    assert.equal(
+                      settled.pending,
+                      false,
+                      "final native TUI settlement must leave no queued messages",
+                    );
+                  }
+                }
+                this.assertNoVisibleExtensionError();
+              }.bind(this),
+            ),
+        };
+      }.bind(this),
+    );
+  }
+
+  runPrompt(
     message: string,
     marker: string,
     settlements = 1,
-  ): Promise<void> {
-    const run = await this.beginPrompt(message, settlements);
-    await run.finish(marker);
+  ): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        const run = yield* this.beginPrompt(message, settlements);
+        yield* run.finish(marker);
+      }.bind(this),
+    );
   }
 
-  async runCommand(
+  runCommand(
     message: string,
     options: { eventType?: string; screenText?: string } = {},
-  ): Promise<void> {
-    if (this.rpc) {
-      const after = this.rpc.currentSequence;
-      await this.rpc.command(
-        "prompt",
-        { message },
-        { timeoutMs: 30_000, signal: this.options.signal },
-      );
-      if (options.eventType) {
-        await this.provider.waitForEvent(
-          (event) => event.type === options.eventType,
-          options.eventType,
-          this.options.signal,
-        );
-      } else {
-        const response = await this.rpc.waitFor(
-          (event) =>
-            event.type === "extension_ui_request" && event.method === "notify",
-          { after, signal: this.options.signal },
-        );
-        if (options.screenText)
-          assert.ok(JSON.stringify(response).includes(options.screenText));
-      }
-      await this.assertRpcIdle();
-      await this.acknowledgeRpcBatch();
-      return;
-    }
-    assert.ok(this.terminal);
-    const after = this.terminal.sequence;
-    await this.terminal.submitEditorText(message, {
-      signal: this.options.signal,
-    });
-    if (options.eventType) {
-      await this.provider.waitForEvent(
-        (event) => event.type === options.eventType,
-        options.eventType,
-        this.options.signal,
-      );
-      return;
-    }
-    if (options.screenText) {
-      await this.terminal.waitForScreen(
-        (screen) => screen.includes(options.screenText!),
-        { after, signal: this.options.signal, timeoutMs: 30_000 },
-      );
-    }
-    this.assertNoVisibleExtensionError();
-  }
-
-  async entries(): Promise<JsonRecord[]> {
-    if (this.rpc) {
-      const response = await this.rpc.command(
-        "get_entries",
-        {},
-        { signal: this.options.signal },
-      );
-      return records(
-        record(response.data, "RPC entries response").entries,
-        "RPC session entries",
-      );
-    }
-    if (!existsSync(this.sessionFile)) {
-      assert.ok(this.terminal);
-      const after = this.provider.events.length;
-      const id = `entries-${after}`;
-      await this.terminal.submitEditorText(`/runtime-entries ${id}`, {
-        signal: this.options.signal,
-      });
-      const snapshot = await this.provider.waitForEvent(
-        (event) => event.type === "session-entries" && event.id === id,
-        "public session inspection before the first assistant message flushes the session",
-        this.options.signal,
-        after,
-      );
-      return records(snapshot.entries, "public TUI session entries");
-    }
-    return readFileSync(this.sessionFile, "utf8")
-      .split(/\r?\n/u)
-      .filter(Boolean)
-      .map((line, index) =>
-        record(JSON.parse(line), `saved session line ${index + 1}`),
-      );
-  }
-
-  async messages(): Promise<JsonRecord[]> {
-    if (this.rpc) {
-      const response = await this.rpc.command(
-        "get_messages",
-        {},
-        { signal: this.options.signal },
-      );
-      return records(
-        record(response.data, "RPC messages response").messages,
-        "RPC messages",
-      );
-    }
-    return (await this.entries()).flatMap((entry) =>
-      entry.type === "message" && isRecord(entry.message)
-        ? [entry.message]
-        : [],
-    );
-  }
-
-  async assertRpcIdle(): Promise<void> {
-    if (!this.rpc) return;
-    const state = record(
-      (await this.rpc.command("get_state", {}, { signal: this.options.signal }))
-        .data,
-      "RPC state",
-    );
-    assert.equal(state.isStreaming, false);
-    assert.equal(state.isCompacting, false);
-    assert.equal(state.pendingMessageCount, 0);
-  }
-
-  private async acknowledgeRpcBatch(): Promise<void> {
-    const rpc = this.rpc;
-    assert.ok(rpc, "RPC evidence requires an owned RPC child");
-    const end = rpc.currentSequence;
-    let after = rpc.firstSequence - 1;
-    while (after < end) {
-      const observed = await rpc.waitForRecord(() => true, { after });
-      assert.notEqual(
-        observed.value.type,
-        "extension_error",
-        JSON.stringify(observed.value),
-      );
-      after = observed.sequence;
-    }
-    rpc.acknowledge(end);
-  }
-
-  async close(options: { expectedVisibleError?: boolean } = {}): Promise<void> {
-    this.provider.releaseFirstProbe();
-    this.provider.releaseParallelProbe();
-    const errors: unknown[] = [];
-    if (this.rpc) {
-      const rpc = this.rpc;
-      try {
-        const result = await rpc.close();
-        await this.acknowledgeRpcBatch();
-        assert.equal(result.forced, false, JSON.stringify(result));
-        assert.equal(result.exit.code, 0, JSON.stringify(result));
-        assert.equal(result.exit.signal, null, JSON.stringify(result));
-        assert.equal(
-          result.treeCleanupError,
-          undefined,
-          JSON.stringify(result),
-        );
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (this.terminal) {
-      const terminal = this.terminal;
-      this.terminalClosing = true;
-      try {
-        const result = await terminal.close();
-        assert.equal(result.forced, false, JSON.stringify(result));
-        assert.equal(result.code, 0, JSON.stringify(result));
-        assert.equal(result.failure, undefined, JSON.stringify(result));
-      } catch (error) {
-        errors.push(error);
-      } finally {
-        this.errorMonitorAbort.abort();
-        await this.errorMonitor;
-        if (this.monitorFailure !== undefined)
-          errors.push(
-            new Error("native TUI error monitoring failed", {
-              cause: this.monitorFailure,
-            }),
+  ): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        if (this.rpc) {
+          const rpc = this.rpc;
+          const after = rpc.currentSequence;
+          yield* Effect.promise(() =>
+            rpc.command(
+              "prompt",
+              { message },
+              { timeoutMs: 30_000, signal: this.options.signal },
+            ),
           );
-        if (options.expectedVisibleError) {
-          if (this.observedErrorScreen === undefined)
-            errors.push(
-              new Error("The expected visible error was not observed"),
+          if (options.eventType) {
+            yield* this.provider.waitForEvent(
+              (event) => event.type === options.eventType,
+              options.eventType,
+              this.options.signal,
             );
-        } else if (this.observedErrorScreen !== undefined) {
-          errors.push(
-            new Error(
-              `native TUI rendered an extension error: ${this.observedErrorScreen}`,
+          } else {
+            const response = yield* Effect.promise(() =>
+              rpc.waitFor(
+                (event) =>
+                  event.type === "extension_ui_request" &&
+                  event.method === "notify",
+                { after, signal: this.options.signal },
+              ),
+            );
+            if (options.screenText)
+              assert.ok(JSON.stringify(response).includes(options.screenText));
+          }
+          yield* this.assertRpcIdle();
+          yield* this.acknowledgeRpcBatch();
+          return;
+        }
+        assert.ok(this.terminal);
+        const terminal = this.terminal;
+        const after = terminal.sequence;
+        yield* Effect.promise(() =>
+          terminal.submitEditorText(message, {
+            signal: this.options.signal,
+          }),
+        );
+        if (options.eventType) {
+          yield* this.provider.waitForEvent(
+            (event) => event.type === options.eventType,
+            options.eventType,
+            this.options.signal,
+          );
+          return;
+        }
+        if (options.screenText) {
+          yield* Effect.promise(() =>
+            terminal.waitForScreen(
+              (screen) => screen.includes(options.screenText!),
+              { after, signal: this.options.signal, timeoutMs: 30_000 },
             ),
           );
         }
-      }
-    }
-    try {
-      await this.provider.close();
-    } catch (error) {
-      errors.push(error);
-    }
-    try {
-      assertNoFixtureFaults(this.provider);
-    } catch (error) {
-      errors.push(error);
-    }
-    if (errors.length > 0)
-      throw new AggregateError(
-        errors,
-        `Pi family ${this.options.name} cleanup failed`,
-      );
+        this.assertNoVisibleExtensionError();
+      }.bind(this),
+    );
+  }
+
+  entries(): Effect.Effect<JsonRecord[]> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        if (this.rpc) {
+          const rpc = this.rpc;
+          const response = yield* Effect.promise(() =>
+            rpc.command("get_entries", {}, { signal: this.options.signal }),
+          );
+          return records(
+            record(response.data, "RPC entries response").entries,
+            "RPC session entries",
+          );
+        }
+        if (!existsSync(this.sessionFile)) {
+          assert.ok(this.terminal);
+          const terminal = this.terminal;
+          const after = this.provider.events.length;
+          const id = `entries-${after}`;
+          yield* Effect.promise(() =>
+            terminal.submitEditorText(`/runtime-entries ${id}`, {
+              signal: this.options.signal,
+            }),
+          );
+          const snapshot = yield* this.provider.waitForEvent(
+            (event) => event.type === "session-entries" && event.id === id,
+            "public session inspection before the first assistant message flushes the session",
+            this.options.signal,
+            after,
+          );
+          return records(snapshot.entries, "public TUI session entries");
+        }
+        return readFileSync(this.sessionFile, "utf8")
+          .split(/\r?\n/u)
+          .filter(Boolean)
+          .map((line, index) =>
+            record(JSON.parse(line), `saved session line ${index + 1}`),
+          );
+      }.bind(this),
+    );
+  }
+
+  messages(): Effect.Effect<JsonRecord[]> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        if (this.rpc) {
+          const rpc = this.rpc;
+          const response = yield* Effect.promise(() =>
+            rpc.command("get_messages", {}, { signal: this.options.signal }),
+          );
+          return records(
+            record(response.data, "RPC messages response").messages,
+            "RPC messages",
+          );
+        }
+        return (yield* this.entries()).flatMap((entry) =>
+          entry.type === "message" && isRecord(entry.message)
+            ? [entry.message]
+            : [],
+        );
+      }.bind(this),
+    );
+  }
+
+  assertRpcIdle(): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        if (!this.rpc) return;
+        const rpc = this.rpc;
+        const state = record(
+          (yield* Effect.promise(() =>
+            rpc.command("get_state", {}, { signal: this.options.signal }),
+          )).data,
+          "RPC state",
+        );
+        assert.equal(state.isStreaming, false);
+        assert.equal(state.isCompacting, false);
+        assert.equal(state.pendingMessageCount, 0);
+      }.bind(this),
+    );
+  }
+
+  private acknowledgeRpcBatch(): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        const rpc = this.rpc;
+        assert.ok(rpc, "RPC evidence requires an owned RPC child");
+        const end = rpc.currentSequence;
+        let after = rpc.firstSequence - 1;
+        while (after < end) {
+          const observed = yield* Effect.promise(() =>
+            rpc.waitForRecord(() => true, { after }),
+          );
+          assert.notEqual(
+            observed.value.type,
+            "extension_error",
+            JSON.stringify(observed.value),
+          );
+          after = observed.sequence;
+        }
+        rpc.acknowledge(end);
+      }.bind(this),
+    );
+  }
+
+  close(options: { expectedVisibleError?: boolean } = {}): Effect.Effect<void> {
+    return Effect.gen(
+      function* (this: PiFamily) {
+        this.provider.releaseFirstProbe();
+        this.provider.releaseParallelProbe();
+        const errors: unknown[] = [];
+        if (this.rpc) {
+          const rpc = this.rpc;
+          const rpcOutcome = yield* Effect.exit(
+            Effect.gen(
+              function* (this: PiFamily) {
+                const result = yield* Effect.promise(() => rpc.close());
+                yield* this.acknowledgeRpcBatch();
+                assert.equal(result.forced, false, JSON.stringify(result));
+                assert.equal(result.exit.code, 0, JSON.stringify(result));
+                assert.equal(result.exit.signal, null, JSON.stringify(result));
+                assert.equal(
+                  result.treeCleanupError,
+                  undefined,
+                  JSON.stringify(result),
+                );
+              }.bind(this),
+            ),
+          );
+          if (Exit.isFailure(rpcOutcome))
+            errors.push(Cause.squash(rpcOutcome.cause));
+        }
+        if (this.terminal) {
+          const terminal = this.terminal;
+          this.terminalClosing = true;
+          const terminalFinallyErrors: unknown[] = [];
+          const terminalOutcome = yield* Effect.exit(
+            Effect.gen(
+              function* (this: PiFamily) {
+                const result = yield* Effect.promise(() => terminal.close());
+                assert.equal(result.forced, false, JSON.stringify(result));
+                assert.equal(result.code, 0, JSON.stringify(result));
+                assert.equal(result.failure, undefined, JSON.stringify(result));
+              }.bind(this),
+            ).pipe(
+              Effect.ensuring(
+                Effect.gen(
+                  function* (this: PiFamily) {
+                    this.errorMonitorAbort.abort();
+                    const errorMonitor = this.errorMonitor;
+                    yield* Effect.promise(async () => {
+                      await errorMonitor;
+                    });
+                    if (this.monitorFailure !== undefined)
+                      terminalFinallyErrors.push(
+                        new Error("native TUI error monitoring failed", {
+                          cause: this.monitorFailure,
+                        }),
+                      );
+                    if (options.expectedVisibleError) {
+                      if (this.observedErrorScreen === undefined)
+                        terminalFinallyErrors.push(
+                          new Error(
+                            "The expected visible error was not observed",
+                          ),
+                        );
+                    } else if (this.observedErrorScreen !== undefined) {
+                      terminalFinallyErrors.push(
+                        new Error(
+                          `native TUI rendered an extension error: ${this.observedErrorScreen}`,
+                        ),
+                      );
+                    }
+                  }.bind(this),
+                ),
+              ),
+            ),
+          );
+          if (Exit.isFailure(terminalOutcome))
+            errors.push(Cause.squash(terminalOutcome.cause));
+          errors.push(...terminalFinallyErrors);
+        }
+        const providerOutcome = yield* Effect.exit(this.provider.close());
+        if (Exit.isFailure(providerOutcome))
+          errors.push(Cause.squash(providerOutcome.cause));
+        try {
+          assertNoFixtureFaults(this.provider);
+        } catch (error) {
+          errors.push(error);
+        }
+        if (errors.length > 0)
+          throw new AggregateError(
+            errors,
+            `Pi family ${this.options.name} cleanup failed`,
+          );
+      }.bind(this),
+    );
   }
 
   diagnostics(): JsonRecord {
@@ -1412,80 +1585,86 @@ function assertCodemodeRejections(
   assert.doesNotMatch(output, /Unexpected call/u);
 }
 
-async function completeQuestionTurn(
+function completeQuestionTurn(
   family: PiFamily,
   run: PromptRun,
   marker: string,
   signal: AbortSignal,
-): Promise<void> {
-  if (family.mode === "tui")
-    await family.answerDirectQuestion(run.cursor, signal);
-  await run.finish(marker);
-  const messages = await family.messages();
-  const completion = messages
-    .filter(
-      (message) =>
-        message.role === "toolResult" &&
-        message.toolName === "killeros_goal_update",
-    )
-    .at(-1);
-  assert.ok(
-    completion,
-    "the native session must retain the direct completion result",
-  );
-  assert.equal(completion.isError, false, JSON.stringify(completion.content));
-  const question = messages
-    .filter(
-      (message) =>
-        message.role === "toolResult" && message.toolName === "question",
-    )
-    .at(-1);
-  assert.ok(
-    question,
-    "the native session must retain the direct question result",
-  );
-  assert.equal(question.isError, family.mode !== "tui");
-  assert.equal(
-    textContent(question.content),
-    family.mode === "tui"
-      ? "User selected: Alpha"
-      : "The question tool requires interactive TUI mode",
-  );
-  if (family.mode === "tui") {
-    assert.deepEqual(question.details, {
-      question: "Direct question",
-      options: ["Alpha"],
-      answer: "Alpha",
-      selectedIndex: 1,
-      wasCustom: false,
-    });
-  }
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    if (family.mode === "tui")
+      yield* family.answerDirectQuestion(run.cursor, signal);
+    yield* run.finish(marker);
+    const messages = yield* family.messages();
+    const completion = messages
+      .filter(
+        (message) =>
+          message.role === "toolResult" &&
+          message.toolName === "killeros_goal_update",
+      )
+      .at(-1);
+    assert.ok(
+      completion,
+      "the native session must retain the direct completion result",
+    );
+    assert.equal(completion.isError, false, JSON.stringify(completion.content));
+    const question = messages
+      .filter(
+        (message) =>
+          message.role === "toolResult" && message.toolName === "question",
+      )
+      .at(-1);
+    assert.ok(
+      question,
+      "the native session must retain the direct question result",
+    );
+    assert.equal(question.isError, family.mode !== "tui");
+    assert.equal(
+      textContent(question.content),
+      family.mode === "tui"
+        ? "User selected: Alpha"
+        : "The question tool requires interactive TUI mode",
+    );
+    if (family.mode === "tui") {
+      assert.deepEqual(question.details, {
+        question: "Direct question",
+        options: ["Alpha"],
+        answer: "Alpha",
+        selectedIndex: 1,
+        wasCustom: false,
+      });
+    }
+  });
 }
 
-async function reloadFamily(family: PiFamily): Promise<void> {
-  const before = family.provider.requests.length;
-  await family.runCommand("/runtime-reload", { eventType: "reload-complete" });
-  assert.equal(
-    family.provider.requests.length,
-    before,
-    "native extension reload must not start provider work",
-  );
-  const inventories = family.provider.events.filter(
-    (event) => event.type === "tool-metadata",
-  );
-  assert.ok(
-    inventories.length >= 2,
-    "native reload must report a fresh public tool inventory",
-  );
-  assert.ok(
-    Array.isArray(inventories[0]?.activeTools),
-    "startup must report its active tool names",
-  );
-  assert.deepEqual(
-    inventories.at(-1)?.activeTools,
-    inventories[0].activeTools,
-    "restoring an inactive goal must preserve the exact original unrelated tool loadout",
-  );
+function reloadFamily(family: PiFamily): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const before = family.provider.requests.length;
+    yield* family.runCommand("/runtime-reload", {
+      eventType: "reload-complete",
+    });
+    assert.equal(
+      family.provider.requests.length,
+      before,
+      "native extension reload must not start provider work",
+    );
+    const inventories = family.provider.events.filter(
+      (event) => event.type === "tool-metadata",
+    );
+    assert.ok(
+      inventories.length >= 2,
+      "native reload must report a fresh public tool inventory",
+    );
+    assert.ok(
+      Array.isArray(inventories[0]?.activeTools),
+      "startup must report its active tool names",
+    );
+    assert.deepEqual(
+      inventories.at(-1)?.activeTools,
+      inventories[0].activeTools,
+      "restoring an inactive goal must preserve the exact original unrelated tool loadout",
+    );
+  });
 }
 
 function assertGoalStatus(
@@ -1499,717 +1678,726 @@ function assertGoalStatus(
   return state;
 }
 
-async function runMatrixFamily(
+function runMatrixFamily(
   mode: SessionMode,
   codemode: CodemodeMode,
   signal: AbortSignal,
   withReloadDefaults: boolean,
-): Promise<JsonRecord> {
-  const name = `matrix-${mode}-${codemode}`;
-  const family = new PiFamily({ name, mode, codemode, signal });
-  const errors: unknown[] = [];
-  let primaryFailure: unknown;
-  let outcome: JsonRecord | undefined;
-  try {
-    await family.start();
+): Effect.Effect<JsonRecord> {
+  return Effect.gen(function* () {
+    const name = `matrix-${mode}-${codemode}`;
+    const family = new PiFamily({ name, mode, codemode, signal });
+    const errors: unknown[] = [];
+    let primaryFailure: unknown;
+    let outcome: JsonRecord | undefined;
+    const body = Effect.gen(function* () {
+      yield* family.start();
 
-    family.provider.plan({ kind: "text", content: `NO_GOAL_${name}` });
-    const noGoalStart = family.provider.requests.length;
-    await family.runPrompt(
-      "Inspect the declarations without a goal",
-      `NO_GOAL_${name}`,
-    );
-    assertDeclarations(family.provider, noGoalStart, {
-      codemode,
-      activeGoal: false,
-      read: codemode === "only" ? false : undefined,
-      write: codemode === "only" ? false : undefined,
-    });
-
-    const calls = [
-      toolCall("exposure_probe", {}),
-      toolCall("exposure_probe", {}),
-    ];
-    if (codemode !== "disabled") calls.push(codemodeDecisionProbe());
-    // Pi serializes a whole batch if any tool is sequential, so isolate each decision tool.
-    family.provider.plan(
-      { kind: "calls", calls },
-      {
-        kind: "calls",
-        calls: [
-          toolCall("parallel_probe", {}),
-          toolCall("question", {
-            question: "Direct question",
-            options: [{ label: "Alpha" }],
-          }),
-          toolCall("parallel_probe", {}),
-        ],
-      },
-      {
-        kind: "calls",
-        calls: [
-          toolCall("parallel_probe", {}),
-          completionCall(
-            "Direct goal decision accepted after the question result",
-          ),
-          toolCall("parallel_probe", {}),
-        ],
-      },
-      { kind: "text", content: `ACTIVE_GOAL_${name}` },
-    );
-    const activeRequestStart = family.provider.requests.length;
-    const activeEventStart = family.provider.events.length;
-    const activeRun = await family.beginPrompt(
-      "/goal Verify native tool exposure",
-    );
-    const firstProbe = await family.provider.waitForEvent(
-      (event) => event.type === "probe-start" && event.index === 1,
-      "first probe barrier",
-      signal,
-    );
-    assert.equal(firstProbe.index, 1);
-    const heldEntries = await family.entries();
-    assert.ok(
-      goalEntries(heldEntries).length > 0,
-      "the active goal must be saved before model decisions execute",
-    );
-    assert.equal(lastGoalState(heldEntries)?.status, "active");
-    family.provider.releaseFirstProbe();
-    await family.provider.waitForEvent(
-      (event) => event.type === "probe-end" && event.index === 2,
-      "second sequential probe completion",
-      signal,
-    );
-    await family.provider.waitForEvent(
-      (event) => event.type === "parallel-start" && event.index === 1,
-      "parallel operation before the question",
-      signal,
-    );
-    family.provider.releaseParallelProbe();
-    await completeQuestionTurn(
-      family,
-      activeRun,
-      `ACTIVE_GOAL_${name}`,
-      signal,
-    );
-
-    const metadata = family.provider.events.find(
-      (event) => event.type === "tool-metadata",
-    );
-    assert.ok(
-      metadata,
-      "the public tool catalog must report the decision tools",
-    );
-    assert.deepEqual(
-      records(metadata.tools, "decision metadata").sort((left, right) =>
-        String(left.name).localeCompare(String(right.name)),
-      ),
-      [
-        { name: "killeros_goal_update", exposure: "model-only" },
-        { name: "question", exposure: "model-only" },
-      ],
-    );
-    const executionOrder = family.provider.events
-      .slice(activeEventStart)
-      .filter((event) =>
-        [
-          "parallel-start",
-          "parallel-end",
-          "tool_execution_start",
-          "tool_execution_end",
-        ].includes(String(event.type)),
-      )
-      .map((event) => [event.type, event.name ?? event.index]);
-    assert.deepEqual(
-      executionOrder,
-      [
-        ["parallel-start", 1],
-        ["parallel-end", 1],
-        ["tool_execution_start", "question"],
-        ["tool_execution_end", "question"],
-        ["parallel-start", 2],
-        ["parallel-end", 2],
-        ["parallel-start", 3],
-        ["parallel-end", 3],
-        ["tool_execution_start", "killeros_goal_update"],
-        ["tool_execution_end", "killeros_goal_update"],
-        ["parallel-start", 4],
-        ["parallel-end", 4],
-      ],
-      "each decision tool must execute sequentially between independent parallel operations",
-    );
-
-    assert.equal(family.provider.requests.length, activeRequestStart + 4);
-    assertDeclarations(
-      family.provider,
-      activeRequestStart,
-      {
-        codemode,
-        activeGoal: true,
-        read: codemode === "only" ? false : undefined,
-        write: codemode === "only" ? false : undefined,
-      },
-      activeRequestStart + 3,
-    );
-    if (withReloadDefaults)
-      assertCodemodeNativeDefaults(
-        family.provider,
-        activeRequestStart,
-        activeRequestStart + 1,
+      family.provider.plan({ kind: "text", content: `NO_GOAL_${name}` });
+      const noGoalStart = family.provider.requests.length;
+      yield* family.runPrompt(
+        "Inspect the declarations without a goal",
+        `NO_GOAL_${name}`,
       );
-    // Pi keeps the run's system prompt while completion removes the tool before its follow-up.
-    assertDeclarations(family.provider, activeRequestStart + 3, {
-      codemode,
-      activeGoal: true,
-      goalTool: false,
-      read: codemode === "only" ? false : undefined,
-      write: codemode === "only" ? false : undefined,
-    });
-    const activeFollowUp = family.provider.requests[activeRequestStart + 3];
-    assert.ok(activeFollowUp);
-    const expectedOrder = [
-      "exposure_probe",
-      "exposure_probe",
-      ...(codemode === "disabled" ? [] : ["codemode"]),
-      "parallel_probe",
-      "question",
-      "parallel_probe",
-      "parallel_probe",
-      "killeros_goal_update",
-      "parallel_probe",
-    ];
-    const activeResults = assertToolResultOrder(
-      family.provider,
-      activeFollowUp,
-      expectedOrder,
-    );
-    assertNestedRejections(family.provider.events);
-    if (codemode !== "disabled")
-      assertCodemodeRejections(
-        family.provider,
-        activeFollowUp,
-        activeRequestStart,
-        2,
-      );
-    const sessionMessages = await family.messages();
-    const sessionGoalResult = sessionMessages.find(
-      (message) =>
-        message.role === "toolResult" &&
-        message.toolName === "killeros_goal_update",
-    );
-    assert.ok(
-      sessionGoalResult,
-      "the native session must retain the direct goal decision result",
-    );
-    assert.equal(sessionGoalResult.isError, false);
-    const decisionResult = activeResults.find(
-      (result) =>
-        family.provider.callNames.get(
-          String(result.tool_call_id ?? result.toolCallId),
-        ) === "killeros_goal_update",
-    );
-    assert.ok(
-      decisionResult,
-      "the provider follow-up must contain the goal decision result",
-    );
-    assert.ok(
-      textContent(decisionResult.content),
-      "the goal decision must return a result to the provider",
-    );
-    const completed = assertGoalStatus(
-      await family.entries(),
-      "complete",
-      "direct goal completion",
-    );
-    assert.equal(completed.turns, 1);
-    assertNoFixtureFaults(family.provider);
-
-    await reloadFamily(family);
-    const afterReloadStart = family.provider.requests.length;
-    if (withReloadDefaults) {
-      family.provider.plan(
-        {
-          kind: "calls",
-          calls: [completionCall("Native defaults survived extension reload")],
-        },
-        { kind: "text", content: `RELOAD_DEFAULTS_${name}` },
-      );
-      const reloadGoalStart = family.provider.requests.length;
-      await family.runPrompt(
-        "/goal Verify native defaults after reload",
-        `RELOAD_DEFAULTS_${name}`,
-      );
-      assertDeclarations(
-        family.provider,
-        reloadGoalStart,
-        {
-          codemode,
-          activeGoal: true,
-          read: true,
-          write: true,
-          unrelated: true,
-        },
-        reloadGoalStart + 1,
-      );
-      assertDeclarations(family.provider, reloadGoalStart + 1, {
-        codemode,
-        activeGoal: true,
-        goalTool: false,
-        read: true,
-        write: true,
-        unrelated: true,
-      });
-      assertCodemodeNativeDefaults(
-        family.provider,
-        reloadGoalStart,
-        reloadGoalStart + 1,
-      );
-      assert.equal(
-        family.provider.requests[reloadGoalStart]?.tools === undefined,
-        false,
-      );
-      assert.equal(family.provider.requests.length, afterReloadStart + 2);
-    } else {
-      family.provider.plan({ kind: "text", content: `AFTER_RELOAD_${name}` });
-      const requestStart = family.provider.requests.length;
-      await family.runPrompt(
-        "Inspect completed goal after reload",
-        `AFTER_RELOAD_${name}`,
-      );
-      assertDeclarations(family.provider, requestStart, {
+      assertDeclarations(family.provider, noGoalStart, {
         codemode,
         activeGoal: false,
         read: codemode === "only" ? false : undefined,
         write: codemode === "only" ? false : undefined,
       });
-      assert.equal(family.provider.requests.length, afterReloadStart + 1);
-    }
 
-    family.provider.plan(
-      {
-        kind: "calls",
-        calls: [
-          toolCall("killeros_goal_update", {
-            status: "blocked",
-            blockerKey: "external",
-            evidence: "The prerequisite remains unavailable on turn one",
-          }),
+      const calls = [
+        toolCall("exposure_probe", {}),
+        toolCall("exposure_probe", {}),
+      ];
+      if (codemode !== "disabled") calls.push(codemodeDecisionProbe());
+      // Pi serializes a whole batch if any tool is sequential, so isolate each decision tool.
+      family.provider.plan(
+        { kind: "calls", calls },
+        {
+          kind: "calls",
+          calls: [
+            toolCall("parallel_probe", {}),
+            toolCall("question", {
+              question: "Direct question",
+              options: [{ label: "Alpha" }],
+            }),
+            toolCall("parallel_probe", {}),
+          ],
+        },
+        {
+          kind: "calls",
+          calls: [
+            toolCall("parallel_probe", {}),
+            completionCall(
+              "Direct goal decision accepted after the question result",
+            ),
+            toolCall("parallel_probe", {}),
+          ],
+        },
+        { kind: "text", content: `ACTIVE_GOAL_${name}` },
+      );
+      const activeRequestStart = family.provider.requests.length;
+      const activeEventStart = family.provider.events.length;
+      const activeRun = yield* family.beginPrompt(
+        "/goal Verify native tool exposure",
+      );
+      const firstProbe = yield* family.provider.waitForEvent(
+        (event) => event.type === "probe-start" && event.index === 1,
+        "first probe barrier",
+        signal,
+      );
+      assert.equal(firstProbe.index, 1);
+      const heldEntries = yield* family.entries();
+      assert.ok(
+        goalEntries(heldEntries).length > 0,
+        "the active goal must be saved before model decisions execute",
+      );
+      assert.equal(lastGoalState(heldEntries)?.status, "active");
+      family.provider.releaseFirstProbe();
+      yield* family.provider.waitForEvent(
+        (event) => event.type === "probe-end" && event.index === 2,
+        "second sequential probe completion",
+        signal,
+      );
+      yield* family.provider.waitForEvent(
+        (event) => event.type === "parallel-start" && event.index === 1,
+        "parallel operation before the question",
+        signal,
+      );
+      family.provider.releaseParallelProbe();
+      yield* completeQuestionTurn(
+        family,
+        activeRun,
+        `ACTIVE_GOAL_${name}`,
+        signal,
+      );
+
+      const metadata = family.provider.events.find(
+        (event) => event.type === "tool-metadata",
+      );
+      assert.ok(
+        metadata,
+        "the public tool catalog must report the decision tools",
+      );
+      assert.deepEqual(
+        records(metadata.tools, "decision metadata").sort((left, right) =>
+          String(left.name).localeCompare(String(right.name)),
+        ),
+        [
+          { name: "killeros_goal_update", exposure: "model-only" },
+          { name: "question", exposure: "model-only" },
         ],
-      },
-      { kind: "text", content: `BLOCKER_ONE_${name}` },
-      {
-        kind: "calls",
-        calls: [
-          toolCall("killeros_goal_update", {
-            status: "blocked",
-            blockerKey: "external",
-            evidence: "The prerequisite remains unavailable on turn two",
-          }),
+      );
+      const executionOrder = family.provider.events
+        .slice(activeEventStart)
+        .filter((event) =>
+          [
+            "parallel-start",
+            "parallel-end",
+            "tool_execution_start",
+            "tool_execution_end",
+          ].includes(String(event.type)),
+        )
+        .map((event) => [event.type, event.name ?? event.index]);
+      assert.deepEqual(
+        executionOrder,
+        [
+          ["parallel-start", 1],
+          ["parallel-end", 1],
+          ["tool_execution_start", "question"],
+          ["tool_execution_end", "question"],
+          ["parallel-start", 2],
+          ["parallel-end", 2],
+          ["parallel-start", 3],
+          ["parallel-end", 3],
+          ["tool_execution_start", "killeros_goal_update"],
+          ["tool_execution_end", "killeros_goal_update"],
+          ["parallel-start", 4],
+          ["parallel-end", 4],
         ],
-      },
-      { kind: "text", content: `BLOCKER_TWO_${name}` },
-      {
-        kind: "calls",
-        calls: [
-          toolCall("killeros_goal_update", {
-            status: "blocked",
-            blockerKey: "external",
-            evidence: "The prerequisite remains unavailable on turn three",
-          }),
-        ],
-      },
-      { kind: "text", content: `BLOCKED_GOAL_${name}` },
-    );
-    const blockedRequestStart = family.provider.requests.length;
-    await family.runPrompt(
-      "/goal Write the Markdown file to `report.md` and verify its contents",
-      `BLOCKED_GOAL_${name}`,
-      3,
-    );
-    assert.equal(family.provider.requests.length, blockedRequestStart + 6);
-    for (let index = 0; index < 6; index++) {
+        "each decision tool must execute sequentially between independent parallel operations",
+      );
+
+      assert.equal(family.provider.requests.length, activeRequestStart + 4);
       assertDeclarations(
         family.provider,
-        blockedRequestStart + index,
+        activeRequestStart,
         {
           codemode,
           activeGoal: true,
-          goalTool: index < 5,
           read: codemode === "only" ? false : undefined,
           write: codemode === "only" ? false : undefined,
         },
-        blockedRequestStart + index + 1,
+        activeRequestStart + 3,
       );
-    }
-    const blocked = assertGoalStatus(
-      await family.entries(),
-      "blocked",
-      "three acknowledged blocker audits",
-    );
-    assert.equal(blocked.turns, 3);
-    assert.equal(
-      blocked.blockerAudit &&
-        record(blocked.blockerAudit, "blocker audit").streak,
-      3,
-    );
-    const blockedCount = goalEntries(await family.entries()).length;
-
-    await reloadFamily(family);
-    assert.equal(
-      goalEntries(await family.entries()).length,
-      blockedCount,
-      "reload must restore a blocked goal without appending or resuming it",
-    );
-    const completionStart = family.provider.requests.length;
-    const completionEventStart = family.provider.events.length;
-    family.provider.plan({
-      kind: "calls",
-      calls: [
-        toolCall("exposure_probe", {}),
-        ...(codemode === "disabled" ? [] : [codemodeDecisionProbe()]),
-      ],
-    });
-    if (codemode === "only") {
-      family.provider.plan(
-        {
-          kind: "calls",
-          calls: [
-            toolCall("codemode", {
-              code: 'await tools.write({ path: "report.md", content: "Verified report\\n" }); text(await tools.read({ path: "report.md" }));',
-            }),
-          ],
-        },
-        {
-          kind: "calls",
-          calls: [
-            completionCall(
-              "Read the report and audited the whole original objective",
-            ),
-          ],
-        },
-        { kind: "text", content: `BLOCKED_COMPLETION_${name}` },
-      );
-    } else {
-      family.provider.plan(
-        {
-          kind: "calls",
-          calls: [
-            toolCall("write", {
-              path: "report.md",
-              content: "Verified report\n",
-            }),
-          ],
-        },
-        { kind: "calls", calls: [toolCall("read", { path: "report.md" })] },
-        {
-          kind: "calls",
-          calls: [
-            completionCall(
-              "Read the report and audited the whole original objective",
-            ),
-          ],
-        },
-        { kind: "text", content: `BLOCKED_COMPLETION_${name}` },
-      );
-    }
-    await family.runPrompt(
-      "The prerequisite is resolved. Finish and verify the original report.",
-      `BLOCKED_COMPLETION_${name}`,
-    );
-    assert.equal(
-      family.provider.requests.length - completionStart,
-      codemode === "only" ? 4 : 5,
-    );
-    assertNestedRejections(
-      family.provider.events.slice(completionEventStart),
-      [1],
-    );
-    if (codemode !== "disabled")
-      assertCodemodeRejections(
+      if (withReloadDefaults)
+        assertCodemodeNativeDefaults(
+          family.provider,
+          activeRequestStart,
+          activeRequestStart + 1,
+        );
+      // Pi keeps the run's system prompt while completion removes the tool before its follow-up.
+      assertDeclarations(family.provider, activeRequestStart + 3, {
+        codemode,
+        activeGoal: true,
+        goalTool: false,
+        read: codemode === "only" ? false : undefined,
+        write: codemode === "only" ? false : undefined,
+      });
+      const activeFollowUp = family.provider.requests[activeRequestStart + 3];
+      assert.ok(activeFollowUp);
+      const expectedOrder = [
+        "exposure_probe",
+        "exposure_probe",
+        ...(codemode === "disabled" ? [] : ["codemode"]),
+        "parallel_probe",
+        "question",
+        "parallel_probe",
+        "parallel_probe",
+        "killeros_goal_update",
+        "parallel_probe",
+      ];
+      const activeResults = assertToolResultOrder(
         family.provider,
-        family.provider.requests[completionStart + 1] ?? {},
-        completionStart,
-        1,
+        activeFollowUp,
+        expectedOrder,
       );
-    assertDeclarations(
-      family.provider,
-      completionStart,
-      {
+      assertNestedRejections(family.provider.events);
+      if (codemode !== "disabled")
+        assertCodemodeRejections(
+          family.provider,
+          activeFollowUp,
+          activeRequestStart,
+          2,
+        );
+      const sessionMessages = yield* family.messages();
+      const sessionGoalResult = sessionMessages.find(
+        (message) =>
+          message.role === "toolResult" &&
+          message.toolName === "killeros_goal_update",
+      );
+      assert.ok(
+        sessionGoalResult,
+        "the native session must retain the direct goal decision result",
+      );
+      assert.equal(sessionGoalResult.isError, false);
+      const decisionResult = activeResults.find(
+        (result) =>
+          family.provider.callNames.get(
+            String(result.tool_call_id ?? result.toolCallId),
+          ) === "killeros_goal_update",
+      );
+      assert.ok(
+        decisionResult,
+        "the provider follow-up must contain the goal decision result",
+      );
+      assert.ok(
+        textContent(decisionResult.content),
+        "the goal decision must return a result to the provider",
+      );
+      const completed = assertGoalStatus(
+        yield* family.entries(),
+        "complete",
+        "direct goal completion",
+      );
+      assert.equal(completed.turns, 1);
+      assertNoFixtureFaults(family.provider);
+
+      yield* reloadFamily(family);
+      const afterReloadStart = family.provider.requests.length;
+      if (withReloadDefaults) {
+        family.provider.plan(
+          {
+            kind: "calls",
+            calls: [
+              completionCall("Native defaults survived extension reload"),
+            ],
+          },
+          { kind: "text", content: `RELOAD_DEFAULTS_${name}` },
+        );
+        const reloadGoalStart = family.provider.requests.length;
+        yield* family.runPrompt(
+          "/goal Verify native defaults after reload",
+          `RELOAD_DEFAULTS_${name}`,
+        );
+        assertDeclarations(
+          family.provider,
+          reloadGoalStart,
+          {
+            codemode,
+            activeGoal: true,
+            read: true,
+            write: true,
+            unrelated: true,
+          },
+          reloadGoalStart + 1,
+        );
+        assertDeclarations(family.provider, reloadGoalStart + 1, {
+          codemode,
+          activeGoal: true,
+          goalTool: false,
+          read: true,
+          write: true,
+          unrelated: true,
+        });
+        assertCodemodeNativeDefaults(
+          family.provider,
+          reloadGoalStart,
+          reloadGoalStart + 1,
+        );
+        assert.equal(
+          family.provider.requests[reloadGoalStart]?.tools === undefined,
+          false,
+        );
+        assert.equal(family.provider.requests.length, afterReloadStart + 2);
+      } else {
+        family.provider.plan({ kind: "text", content: `AFTER_RELOAD_${name}` });
+        const requestStart = family.provider.requests.length;
+        yield* family.runPrompt(
+          "Inspect completed goal after reload",
+          `AFTER_RELOAD_${name}`,
+        );
+        assertDeclarations(family.provider, requestStart, {
+          codemode,
+          activeGoal: false,
+          read: codemode === "only" ? false : undefined,
+          write: codemode === "only" ? false : undefined,
+        });
+        assert.equal(family.provider.requests.length, afterReloadStart + 1);
+      }
+
+      family.provider.plan(
+        {
+          kind: "calls",
+          calls: [
+            toolCall("killeros_goal_update", {
+              status: "blocked",
+              blockerKey: "external",
+              evidence: "The prerequisite remains unavailable on turn one",
+            }),
+          ],
+        },
+        { kind: "text", content: `BLOCKER_ONE_${name}` },
+        {
+          kind: "calls",
+          calls: [
+            toolCall("killeros_goal_update", {
+              status: "blocked",
+              blockerKey: "external",
+              evidence: "The prerequisite remains unavailable on turn two",
+            }),
+          ],
+        },
+        { kind: "text", content: `BLOCKER_TWO_${name}` },
+        {
+          kind: "calls",
+          calls: [
+            toolCall("killeros_goal_update", {
+              status: "blocked",
+              blockerKey: "external",
+              evidence: "The prerequisite remains unavailable on turn three",
+            }),
+          ],
+        },
+        { kind: "text", content: `BLOCKED_GOAL_${name}` },
+      );
+      const blockedRequestStart = family.provider.requests.length;
+      yield* family.runPrompt(
+        "/goal Write the Markdown file to `report.md` and verify its contents",
+        `BLOCKED_GOAL_${name}`,
+        3,
+      );
+      assert.equal(family.provider.requests.length, blockedRequestStart + 6);
+      for (let index = 0; index < 6; index++) {
+        assertDeclarations(
+          family.provider,
+          blockedRequestStart + index,
+          {
+            codemode,
+            activeGoal: true,
+            goalTool: index < 5,
+            read: codemode === "only" ? false : undefined,
+            write: codemode === "only" ? false : undefined,
+          },
+          blockedRequestStart + index + 1,
+        );
+      }
+      const blocked = assertGoalStatus(
+        yield* family.entries(),
+        "blocked",
+        "three acknowledged blocker audits",
+      );
+      assert.equal(blocked.turns, 3);
+      assert.equal(
+        blocked.blockerAudit &&
+          record(blocked.blockerAudit, "blocker audit").streak,
+        3,
+      );
+      const blockedCount = goalEntries(yield* family.entries()).length;
+
+      yield* reloadFamily(family);
+      assert.equal(
+        goalEntries(yield* family.entries()).length,
+        blockedCount,
+        "reload must restore a blocked goal without appending or resuming it",
+      );
+      const completionStart = family.provider.requests.length;
+      const completionEventStart = family.provider.events.length;
+      family.provider.plan({
+        kind: "calls",
+        calls: [
+          toolCall("exposure_probe", {}),
+          ...(codemode === "disabled" ? [] : [codemodeDecisionProbe()]),
+        ],
+      });
+      if (codemode === "only") {
+        family.provider.plan(
+          {
+            kind: "calls",
+            calls: [
+              toolCall("codemode", {
+                code: 'await tools.write({ path: "report.md", content: "Verified report\\n" }); text(await tools.read({ path: "report.md" }));',
+              }),
+            ],
+          },
+          {
+            kind: "calls",
+            calls: [
+              completionCall(
+                "Read the report and audited the whole original objective",
+              ),
+            ],
+          },
+          { kind: "text", content: `BLOCKED_COMPLETION_${name}` },
+        );
+      } else {
+        family.provider.plan(
+          {
+            kind: "calls",
+            calls: [
+              toolCall("write", {
+                path: "report.md",
+                content: "Verified report\n",
+              }),
+            ],
+          },
+          { kind: "calls", calls: [toolCall("read", { path: "report.md" })] },
+          {
+            kind: "calls",
+            calls: [
+              completionCall(
+                "Read the report and audited the whole original objective",
+              ),
+            ],
+          },
+          { kind: "text", content: `BLOCKED_COMPLETION_${name}` },
+        );
+      }
+      yield* family.runPrompt(
+        "The prerequisite is resolved. Finish and verify the original report.",
+        `BLOCKED_COMPLETION_${name}`,
+      );
+      assert.equal(
+        family.provider.requests.length - completionStart,
+        codemode === "only" ? 4 : 5,
+      );
+      assertNestedRejections(
+        family.provider.events.slice(completionEventStart),
+        [1],
+      );
+      if (codemode !== "disabled")
+        assertCodemodeRejections(
+          family.provider,
+          family.provider.requests[completionStart + 1] ?? {},
+          completionStart,
+          1,
+        );
+      assertDeclarations(
+        family.provider,
+        completionStart,
+        {
+          codemode,
+          activeGoal: false,
+          goalTool: true,
+          read: codemode === "only" ? false : undefined,
+          write: codemode === "only" ? false : undefined,
+        },
+        family.provider.requests.length - 1,
+      );
+      assertDeclarations(family.provider, family.provider.requests.length - 1, {
         codemode,
         activeGoal: false,
-        goalTool: true,
+        goalTool: false,
         read: codemode === "only" ? false : undefined,
         write: codemode === "only" ? false : undefined,
-      },
-      family.provider.requests.length - 1,
-    );
-    assertDeclarations(family.provider, family.provider.requests.length - 1, {
-      codemode,
-      activeGoal: false,
-      goalTool: false,
-      read: codemode === "only" ? false : undefined,
-      write: codemode === "only" ? false : undefined,
-    });
-    assert.equal(
-      readFileSync(path.join(family.project, "report.md"), "utf8"),
-      "Verified report\n",
-    );
-    const completedBlocked = assertGoalStatus(
-      await family.entries(),
-      "complete",
-      "the same saved blocked goal completes during ordinary work",
-    );
-    assert.equal(
-      completedBlocked.lastDecision &&
-        record(completedBlocked.lastDecision, "blocked completion decision")
-          .kind,
-      "complete",
-    );
-    for (const key of [
-      "objective",
-      "createdAt",
-      "verification",
-      "baselineTokens",
-      "turns",
-      "maxTurns",
-      "activeMilliseconds",
-    ] as const) {
-      assert.deepEqual(
-        completedBlocked[key],
-        blocked[key],
-        `blocked completion preserves ${key}`,
+      });
+      assert.equal(
+        readFileSync(path.join(family.project, "report.md"), "utf8"),
+        "Verified report\n",
       );
-    }
-    assert.ok(
-      requestText(family.provider.requests[completionStart] ?? {}).includes(
-        "Status: blocked",
-      ),
-      "the eligible ordinary request must receive the captured blocked goal",
-    );
-
-    await family.runCommand("/goal clear");
-    const clearDeadline = Date.now() + 30_000;
-    while (
-      lastGoalState(await family.entries()) !== undefined &&
-      Date.now() < clearDeadline &&
-      !signal.aborted
-    ) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    assert.equal(
-      lastGoalState(await family.entries()),
-      undefined,
-      "clearing a completed goal removes the saved goal state",
-    );
-    await reloadFamily(family);
-    assert.equal(
-      lastGoalState(await family.entries()),
-      undefined,
-      "reload must preserve the cleared goal state",
-    );
-    family.provider.plan({ kind: "text", content: `CLEARED_${name}` });
-    const clearedStart = family.provider.requests.length;
-    await family.runPrompt(
-      "Inspect declarations after clearing the goal",
-      `CLEARED_${name}`,
-    );
-    assertDeclarations(family.provider, clearedStart, {
-      codemode,
-      activeGoal: false,
-      read: codemode === "only" ? false : undefined,
-      write: codemode === "only" ? false : undefined,
-    });
-
-    family.provider.plan(
-      { kind: "text", content: `PAUSED_GOAL_TURN_${name}` },
-      { kind: "text", content: `PAUSED_ORDINARY_${name}` },
-      {
-        kind: "calls",
-        calls: [
-          toolCall("exposure_probe", {}),
-          ...(codemode === "disabled" ? [] : [codemodeDecisionProbe()]),
-          toolCall("question", {
-            question: "Direct question",
-            options: [{ label: "Alpha" }],
-          }),
-          completionCall("Resumed goal completed after one accepted turn"),
-        ],
-      },
-      { kind: "text", content: `RESUMED_${name}` },
-    );
-    const pausedGoalStart = family.provider.requests.length;
-    await family.runPrompt(
-      "/goal Pause before accepting a turn decision",
-      `PAUSED_GOAL_TURN_${name}`,
-    );
-    assert.equal(family.provider.requests.length, pausedGoalStart + 1);
-    assertDeclarations(family.provider, pausedGoalStart, {
-      codemode,
-      activeGoal: true,
-      read: codemode === "only" ? false : undefined,
-      write: codemode === "only" ? false : undefined,
-    });
-    const paused = assertGoalStatus(
-      await family.entries(),
-      "paused",
-      "a paused goal stays saved",
-    );
-    assert.equal(paused.turns, 1);
-    assert.equal(paused.stopReason, "no turn decision");
-    await reloadFamily(family);
-    assert.equal(
-      assertGoalStatus(
-        await family.entries(),
-        "paused",
-        "reload preserves a saved paused goal",
-      ).turns,
-      1,
-    );
-    const pausedOrdinaryStart = family.provider.requests.length;
-    await family.runPrompt(
-      "Inspect paused-goal declarations",
-      `PAUSED_ORDINARY_${name}`,
-    );
-    assertDeclarations(family.provider, pausedOrdinaryStart, {
-      codemode,
-      activeGoal: false,
-      read: codemode === "only" ? false : undefined,
-      write: codemode === "only" ? false : undefined,
-    });
-    const resumeStart = family.provider.requests.length;
-    const resumeEventStart = family.provider.events.length;
-    const resumeRun = await family.beginPrompt("/goal resume");
-    await completeQuestionTurn(family, resumeRun, `RESUMED_${name}`, signal);
-    assertNestedRejections(family.provider.events.slice(resumeEventStart), [1]);
-    if (codemode !== "disabled")
-      assertCodemodeRejections(
-        family.provider,
-        family.provider.requests[resumeStart + 1] ?? {},
-        resumeStart,
-        1,
-      );
-    assert.equal(family.provider.requests.length - resumeStart, 2);
-    assertDeclarations(
-      family.provider,
-      resumeStart,
-      {
-        codemode,
-        activeGoal: true,
-        read: codemode === "only" ? false : undefined,
-        write: codemode === "only" ? false : undefined,
-      },
-      resumeStart + 1,
-    );
-    assertDeclarations(family.provider, resumeStart + 1, {
-      codemode,
-      activeGoal: true,
-      goalTool: false,
-      read: codemode === "only" ? false : undefined,
-      write: codemode === "only" ? false : undefined,
-    });
-    assert.equal(
-      assertGoalStatus(
-        await family.entries(),
+      const completedBlocked = assertGoalStatus(
+        yield* family.entries(),
         "complete",
-        "resumed goal completion",
-      ).turns,
-      2,
-    );
-
-    family.provider.plan(
-      {
-        kind: "calls",
-        calls: [
-          toolCall("exposure_probe", {}),
-          ...(codemode === "disabled" ? [] : [codemodeDecisionProbe()]),
-          toolCall("question", {
-            question: "Direct question",
-            options: [{ label: "Alpha" }],
-          }),
-          completionCall(
-            "Restored active goal completed through native reload",
-          ),
-        ],
-      },
-      { kind: "text", content: `RESTORED_ACTIVE_${name}` },
-    );
-    const restoreStart = family.provider.requests.length;
-    const restoreEventStart = family.provider.events.length;
-    const restoredRun = await family.beginPrompt("/runtime-restore-active");
-    await completeQuestionTurn(
-      family,
-      restoredRun,
-      `RESTORED_ACTIVE_${name}`,
-      signal,
-    );
-    assertNestedRejections(
-      family.provider.events.slice(restoreEventStart),
-      [1],
-    );
-    if (codemode !== "disabled")
-      assertCodemodeRejections(
-        family.provider,
-        family.provider.requests[restoreStart + 1] ?? {},
-        restoreStart,
-        1,
+        "the same saved blocked goal completes during ordinary work",
       );
-    assert.equal(
-      family.provider.requests.length,
-      restoreStart + 2,
-      "restoring saved active work must start exactly one decision and its follow-up",
-    );
-    assertDeclarations(
-      family.provider,
-      restoreStart,
-      {
+      assert.equal(
+        completedBlocked.lastDecision &&
+          record(completedBlocked.lastDecision, "blocked completion decision")
+            .kind,
+        "complete",
+      );
+      for (const key of [
+        "objective",
+        "createdAt",
+        "verification",
+        "baselineTokens",
+        "turns",
+        "maxTurns",
+        "activeMilliseconds",
+      ] as const) {
+        assert.deepEqual(
+          completedBlocked[key],
+          blocked[key],
+          `blocked completion preserves ${key}`,
+        );
+      }
+      assert.ok(
+        requestText(family.provider.requests[completionStart] ?? {}).includes(
+          "Status: blocked",
+        ),
+        "the eligible ordinary request must receive the captured blocked goal",
+      );
+
+      yield* family.runCommand("/goal clear");
+      const clearDeadline = Date.now() + 30_000;
+      let currentEntries = yield* family.entries();
+      while (
+        lastGoalState(currentEntries) !== undefined &&
+        Date.now() < clearDeadline &&
+        !signal.aborted
+      ) {
+        yield* Effect.promise(
+          () => new Promise<void>((resolve) => setImmediate(resolve)),
+        );
+        currentEntries = yield* family.entries();
+      }
+      assert.equal(
+        lastGoalState(yield* family.entries()),
+        undefined,
+        "clearing a completed goal removes the saved goal state",
+      );
+      yield* reloadFamily(family);
+      assert.equal(
+        lastGoalState(yield* family.entries()),
+        undefined,
+        "reload must preserve the cleared goal state",
+      );
+      family.provider.plan({ kind: "text", content: `CLEARED_${name}` });
+      const clearedStart = family.provider.requests.length;
+      yield* family.runPrompt(
+        "Inspect declarations after clearing the goal",
+        `CLEARED_${name}`,
+      );
+      assertDeclarations(family.provider, clearedStart, {
+        codemode,
+        activeGoal: false,
+        read: codemode === "only" ? false : undefined,
+        write: codemode === "only" ? false : undefined,
+      });
+
+      family.provider.plan(
+        { kind: "text", content: `PAUSED_GOAL_TURN_${name}` },
+        { kind: "text", content: `PAUSED_ORDINARY_${name}` },
+        {
+          kind: "calls",
+          calls: [
+            toolCall("exposure_probe", {}),
+            ...(codemode === "disabled" ? [] : [codemodeDecisionProbe()]),
+            toolCall("question", {
+              question: "Direct question",
+              options: [{ label: "Alpha" }],
+            }),
+            completionCall("Resumed goal completed after one accepted turn"),
+          ],
+        },
+        { kind: "text", content: `RESUMED_${name}` },
+      );
+      const pausedGoalStart = family.provider.requests.length;
+      yield* family.runPrompt(
+        "/goal Pause before accepting a turn decision",
+        `PAUSED_GOAL_TURN_${name}`,
+      );
+      assert.equal(family.provider.requests.length, pausedGoalStart + 1);
+      assertDeclarations(family.provider, pausedGoalStart, {
         codemode,
         activeGoal: true,
         read: codemode === "only" ? false : undefined,
         write: codemode === "only" ? false : undefined,
-      },
-      restoreStart + 1,
-    );
-    assertDeclarations(family.provider, restoreStart + 1, {
-      codemode,
-      activeGoal: true,
-      goalTool: false,
-      read: codemode === "only" ? false : undefined,
-      write: codemode === "only" ? false : undefined,
-    });
-    const restored = assertGoalStatus(
-      await family.entries(),
-      "complete",
-      "saved active goal completion after reload",
-    );
-    assert.equal(
-      restored.objective,
-      completed.objective,
-      "reload must restore the original saved objective",
-    );
-    assert.equal(
-      restored.turns,
-      1,
-      "restoration must use the saved initial counters",
-    );
+      });
+      const paused = assertGoalStatus(
+        yield* family.entries(),
+        "paused",
+        "a paused goal stays saved",
+      );
+      assert.equal(paused.turns, 1);
+      assert.equal(paused.stopReason, "no turn decision");
+      yield* reloadFamily(family);
+      assert.equal(
+        assertGoalStatus(
+          yield* family.entries(),
+          "paused",
+          "reload preserves a saved paused goal",
+        ).turns,
+        1,
+      );
+      const pausedOrdinaryStart = family.provider.requests.length;
+      yield* family.runPrompt(
+        "Inspect paused-goal declarations",
+        `PAUSED_ORDINARY_${name}`,
+      );
+      assertDeclarations(family.provider, pausedOrdinaryStart, {
+        codemode,
+        activeGoal: false,
+        read: codemode === "only" ? false : undefined,
+        write: codemode === "only" ? false : undefined,
+      });
+      const resumeStart = family.provider.requests.length;
+      const resumeEventStart = family.provider.events.length;
+      const resumeRun = yield* family.beginPrompt("/goal resume");
+      yield* completeQuestionTurn(family, resumeRun, `RESUMED_${name}`, signal);
+      assertNestedRejections(
+        family.provider.events.slice(resumeEventStart),
+        [1],
+      );
+      if (codemode !== "disabled")
+        assertCodemodeRejections(
+          family.provider,
+          family.provider.requests[resumeStart + 1] ?? {},
+          resumeStart,
+          1,
+        );
+      assert.equal(family.provider.requests.length - resumeStart, 2);
+      assertDeclarations(
+        family.provider,
+        resumeStart,
+        {
+          codemode,
+          activeGoal: true,
+          read: codemode === "only" ? false : undefined,
+          write: codemode === "only" ? false : undefined,
+        },
+        resumeStart + 1,
+      );
+      assertDeclarations(family.provider, resumeStart + 1, {
+        codemode,
+        activeGoal: true,
+        goalTool: false,
+        read: codemode === "only" ? false : undefined,
+        write: codemode === "only" ? false : undefined,
+      });
+      assert.equal(
+        assertGoalStatus(
+          yield* family.entries(),
+          "complete",
+          "resumed goal completion",
+        ).turns,
+        2,
+      );
 
-    assertNoFixtureFaults(family.provider);
-    outcome = {
-      name,
-      mode,
-      codemode,
-      requests: family.provider.requests.length,
-      events: family.provider.events.length,
-      decisionMetadata: metadata.tools,
-      executionOrder,
-    };
-  } catch (error) {
-    primaryFailure = error;
-  } finally {
-    try {
-      await family.close();
-    } catch (error) {
-      errors.push(error);
-    }
+      family.provider.plan(
+        {
+          kind: "calls",
+          calls: [
+            toolCall("exposure_probe", {}),
+            ...(codemode === "disabled" ? [] : [codemodeDecisionProbe()]),
+            toolCall("question", {
+              question: "Direct question",
+              options: [{ label: "Alpha" }],
+            }),
+            completionCall(
+              "Restored active goal completed through native reload",
+            ),
+          ],
+        },
+        { kind: "text", content: `RESTORED_ACTIVE_${name}` },
+      );
+      const restoreStart = family.provider.requests.length;
+      const restoreEventStart = family.provider.events.length;
+      const restoredRun = yield* family.beginPrompt("/runtime-restore-active");
+      yield* completeQuestionTurn(
+        family,
+        restoredRun,
+        `RESTORED_ACTIVE_${name}`,
+        signal,
+      );
+      assertNestedRejections(
+        family.provider.events.slice(restoreEventStart),
+        [1],
+      );
+      if (codemode !== "disabled")
+        assertCodemodeRejections(
+          family.provider,
+          family.provider.requests[restoreStart + 1] ?? {},
+          restoreStart,
+          1,
+        );
+      assert.equal(
+        family.provider.requests.length,
+        restoreStart + 2,
+        "restoring saved active work must start exactly one decision and its follow-up",
+      );
+      assertDeclarations(
+        family.provider,
+        restoreStart,
+        {
+          codemode,
+          activeGoal: true,
+          read: codemode === "only" ? false : undefined,
+          write: codemode === "only" ? false : undefined,
+        },
+        restoreStart + 1,
+      );
+      assertDeclarations(family.provider, restoreStart + 1, {
+        codemode,
+        activeGoal: true,
+        goalTool: false,
+        read: codemode === "only" ? false : undefined,
+        write: codemode === "only" ? false : undefined,
+      });
+      const restored = assertGoalStatus(
+        yield* family.entries(),
+        "complete",
+        "saved active goal completion after reload",
+      );
+      assert.equal(
+        restored.objective,
+        completed.objective,
+        "reload must restore the original saved objective",
+      );
+      assert.equal(
+        restored.turns,
+        1,
+        "restoration must use the saved initial counters",
+      );
+
+      assertNoFixtureFaults(family.provider);
+      outcome = {
+        name,
+        mode,
+        codemode,
+        requests: family.provider.requests.length,
+        events: family.provider.events.length,
+        decisionMetadata: metadata.tools,
+        executionOrder,
+      };
+    });
+    const bodyOutcome = yield* Effect.exit(body);
+    if (Exit.isFailure(bodyOutcome))
+      primaryFailure = Cause.squash(bodyOutcome.cause);
+    const closeOutcome = yield* Effect.exit(family.close());
+    if (Exit.isFailure(closeOutcome))
+      errors.push(Cause.squash(closeOutcome.cause));
     if (primaryFailure !== undefined || errors.length > 0) {
       const evidence = JSON.stringify(
         {
@@ -2246,202 +2434,213 @@ async function runMatrixFamily(
         errors.push(error);
       }
     }
-    try {
-      await removeDirectoryEventually(family.directory);
-      assert.equal(
-        existsSync(family.directory),
-        false,
-        "remove the owned tool/codemode family directory",
-      );
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  if (primaryFailure !== undefined || errors.length > 0) {
-    throw new AggregateError(
-      [...(primaryFailure === undefined ? [] : [primaryFailure]), ...errors],
-      `Tool/codemode family ${name} failed`,
+    const removeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          removeDirectoryEventually(family.directory),
+        );
+        assert.equal(
+          existsSync(family.directory),
+          false,
+          "remove the owned tool/codemode family directory",
+        );
+      }),
     );
-  }
-  if (outcome === undefined)
-    throw new Error(`Tool/codemode family ${name} ended without a result`);
-  return outcome;
+    if (Exit.isFailure(removeOutcome))
+      errors.push(Cause.squash(removeOutcome.cause));
+    if (primaryFailure !== undefined || errors.length > 0) {
+      throw new AggregateError(
+        [...(primaryFailure === undefined ? [] : [primaryFailure]), ...errors],
+        `Tool/codemode family ${name} failed`,
+      );
+    }
+    if (outcome === undefined)
+      throw new Error(`Tool/codemode family ${name} ended without a result`);
+    return outcome;
+  });
 }
 
-async function runExclusionFamily(
+function runExclusionFamily(
   mode: SessionMode,
   excluded: "killeros_*" | "killeros_goal_update" | "question" | "allowlist",
   signal: AbortSignal,
-): Promise<JsonRecord> {
-  const name = `exclude-${mode}-${excluded.replaceAll("*", "wildcard")}`;
-  const family = new PiFamily({
-    name,
-    mode,
-    codemode: "only",
-    signal,
-    tools:
-      excluded === "allowlist"
-        ? "question,codemode"
-        : "question,killeros_*,codemode",
-    ...(excluded === "allowlist" ? {} : { excludeTools: excluded }),
-  });
-  const errors: unknown[] = [];
-  let primaryFailure: unknown;
-  let outcome: JsonRecord | undefined;
-  try {
-    await family.start();
-    const goalToolExcluded = excluded !== "question";
-    if (goalToolExcluded) {
-      await family.runCommand(
-        "/goal Verify exclusions through native selection",
-        mode === "tui"
-          ? { screenText: "killeros_goal_update is unavailable" }
-          : {},
-      );
-      const paused = assertGoalStatus(
-        await family.entries(),
-        "paused",
-        `${excluded} must not be bypassed by goal activation`,
-      );
-      assert.equal(paused.turns, 0);
-      assert.equal(paused.stopReason, "killeros_goal_update is unavailable");
-      assert.equal(
-        family.provider.requests.length,
-        0,
-        "an excluded goal tool must prevent the initial provider request",
-      );
-    }
-
-    family.provider.plan(
-      { kind: "calls", calls: [codemodeDecisionProbe()] },
-      { kind: "text", content: `EXCLUSION_DONE_${name}` },
-    );
-    const requestStart = family.provider.requests.length;
-    await family.runPrompt(
-      goalToolExcluded
-        ? "Inspect the remaining declarations"
-        : "/goal Verify exclusions through native selection",
-      `EXCLUSION_DONE_${name}`,
-    );
-    assert.equal(family.provider.requests.length - requestStart, 2);
-    assertDeclarations(family.provider, requestStart, {
-      codemode: "only",
-      activeGoal: !goalToolExcluded,
-      question: excluded !== "question",
-      goalTool: !goalToolExcluded,
-      exposureProbe: false,
-      unrelated: false,
-      read: false,
-      write: false,
-    });
-    const followUp = family.provider.requests[requestStart + 1];
-    assert.ok(followUp);
-    assertCodemodeRejections(family.provider, followUp, requestStart, 0);
-    assert.equal(lastGoalState(await family.entries())?.status, "paused");
-    if (goalToolExcluded) {
-      const state = lastGoalState(await family.entries());
-      assert.equal(state?.turns, 0, "codemode cannot authorize a goal turn");
-      assert.equal(
-        state?.lastDecision,
-        undefined,
-        "codemode cannot append a goal decision",
-      );
-      assert.equal(
-        state?.turnDecision,
-        undefined,
-        "codemode cannot leave a pending goal decision",
-      );
-      assert.equal(state?.stopReason, "killeros_goal_update is unavailable");
-    }
-    if (mode === "tui") {
-      assert.ok(
-        !family.screen().includes("Choose one answer"),
-        "a nested question must not open TUI input",
-      );
-    }
-
-    const beforeBlockedReload = family.provider.requests.length;
-    await family.runCommand("/runtime-restore-blocked", {
-      eventType: "blocked-restored",
-    });
-    assert.equal(
-      family.provider.requests.length,
-      beforeBlockedReload,
-      "restoring blocked work cannot start provider work",
-    );
-    const blocked = assertGoalStatus(
-      await family.entries(),
-      "blocked",
-      "saved blocked exclusion fixture",
-    );
-    assert.equal(blocked.objective, "Finish the original blocked objective");
-    assert.equal(blocked.turns, 3);
-    family.provider.plan(
-      { kind: "calls", calls: [codemodeDecisionProbe()] },
-      { kind: "text", content: `BLOCKED_EXCLUSION_DONE_${name}` },
-    );
-    const blockedStart = family.provider.requests.length;
-    await family.runPrompt(
-      "Finish this ordinary response without resuming the blocked goal",
-      `BLOCKED_EXCLUSION_DONE_${name}`,
-    );
-    assert.equal(
-      family.provider.requests.length,
-      blockedStart + 2,
-      "exclusions must not abort ordinary blocked-goal work",
-    );
-    assertDeclarations(family.provider, blockedStart, {
-      codemode: "only",
-      activeGoal: false,
-      question: excluded !== "question",
-      goalTool: !goalToolExcluded,
-      exposureProbe: false,
-      unrelated: false,
-      read: false,
-      write: false,
-    });
-    for (const request of family.provider.requests.slice(blockedStart)) {
-      assert.ok(
-        requestText(request).includes("Status: blocked"),
-        "ordinary work receives the blocked status",
-      );
-      assert.ok(
-        requestText(request).includes("Finish the original blocked objective"),
-        "ordinary work receives the saved objective",
-      );
-    }
-    const blockedFollowUp = family.provider.requests[blockedStart + 1];
-    assert.ok(blockedFollowUp);
-    assertCodemodeRejections(family.provider, blockedFollowUp, blockedStart, 0);
-    assert.deepEqual(
-      assertGoalStatus(
-        await family.entries(),
-        "blocked",
-        "nested calls preserve the saved blocked goal",
-      ),
-      blocked,
-    );
-    if (mode === "tui")
-      assert.ok(
-        !family.screen().includes("Choose one answer"),
-        "blocked nested calls cannot open question UI",
-      );
-    assertNoFixtureFaults(family.provider);
-    outcome = {
+): Effect.Effect<JsonRecord> {
+  return Effect.gen(function* () {
+    const name = `exclude-${mode}-${excluded.replaceAll("*", "wildcard")}`;
+    const family = new PiFamily({
       name,
       mode,
-      excluded,
-      requests: family.provider.requests.length,
-      finalGoal: lastGoalState(await family.entries()),
-    };
-  } catch (error) {
-    primaryFailure = error;
-  } finally {
-    try {
-      await family.close();
-    } catch (error) {
-      errors.push(error);
-    }
+      codemode: "only",
+      signal,
+      tools:
+        excluded === "allowlist"
+          ? "question,codemode"
+          : "question,killeros_*,codemode",
+      ...(excluded === "allowlist" ? {} : { excludeTools: excluded }),
+    });
+    const errors: unknown[] = [];
+    let primaryFailure: unknown;
+    let outcome: JsonRecord | undefined;
+    const body = Effect.gen(function* () {
+      yield* family.start();
+      const goalToolExcluded = excluded !== "question";
+      if (goalToolExcluded) {
+        yield* family.runCommand(
+          "/goal Verify exclusions through native selection",
+          mode === "tui"
+            ? { screenText: "killeros_goal_update is unavailable" }
+            : {},
+        );
+        const paused = assertGoalStatus(
+          yield* family.entries(),
+          "paused",
+          `${excluded} must not be bypassed by goal activation`,
+        );
+        assert.equal(paused.turns, 0);
+        assert.equal(paused.stopReason, "killeros_goal_update is unavailable");
+        assert.equal(
+          family.provider.requests.length,
+          0,
+          "an excluded goal tool must prevent the initial provider request",
+        );
+      }
+
+      family.provider.plan(
+        { kind: "calls", calls: [codemodeDecisionProbe()] },
+        { kind: "text", content: `EXCLUSION_DONE_${name}` },
+      );
+      const requestStart = family.provider.requests.length;
+      yield* family.runPrompt(
+        goalToolExcluded
+          ? "Inspect the remaining declarations"
+          : "/goal Verify exclusions through native selection",
+        `EXCLUSION_DONE_${name}`,
+      );
+      assert.equal(family.provider.requests.length - requestStart, 2);
+      assertDeclarations(family.provider, requestStart, {
+        codemode: "only",
+        activeGoal: !goalToolExcluded,
+        question: excluded !== "question",
+        goalTool: !goalToolExcluded,
+        exposureProbe: false,
+        unrelated: false,
+        read: false,
+        write: false,
+      });
+      const followUp = family.provider.requests[requestStart + 1];
+      assert.ok(followUp);
+      assertCodemodeRejections(family.provider, followUp, requestStart, 0);
+      assert.equal(lastGoalState(yield* family.entries())?.status, "paused");
+      if (goalToolExcluded) {
+        const state = lastGoalState(yield* family.entries());
+        assert.equal(state?.turns, 0, "codemode cannot authorize a goal turn");
+        assert.equal(
+          state?.lastDecision,
+          undefined,
+          "codemode cannot append a goal decision",
+        );
+        assert.equal(
+          state?.turnDecision,
+          undefined,
+          "codemode cannot leave a pending goal decision",
+        );
+        assert.equal(state?.stopReason, "killeros_goal_update is unavailable");
+      }
+      if (mode === "tui") {
+        assert.ok(
+          !family.screen().includes("Choose one answer"),
+          "a nested question must not open TUI input",
+        );
+      }
+
+      const beforeBlockedReload = family.provider.requests.length;
+      yield* family.runCommand("/runtime-restore-blocked", {
+        eventType: "blocked-restored",
+      });
+      assert.equal(
+        family.provider.requests.length,
+        beforeBlockedReload,
+        "restoring blocked work cannot start provider work",
+      );
+      const blocked = assertGoalStatus(
+        yield* family.entries(),
+        "blocked",
+        "saved blocked exclusion fixture",
+      );
+      assert.equal(blocked.objective, "Finish the original blocked objective");
+      assert.equal(blocked.turns, 3);
+      family.provider.plan(
+        { kind: "calls", calls: [codemodeDecisionProbe()] },
+        { kind: "text", content: `BLOCKED_EXCLUSION_DONE_${name}` },
+      );
+      const blockedStart = family.provider.requests.length;
+      yield* family.runPrompt(
+        "Finish this ordinary response without resuming the blocked goal",
+        `BLOCKED_EXCLUSION_DONE_${name}`,
+      );
+      assert.equal(
+        family.provider.requests.length,
+        blockedStart + 2,
+        "exclusions must not abort ordinary blocked-goal work",
+      );
+      assertDeclarations(family.provider, blockedStart, {
+        codemode: "only",
+        activeGoal: false,
+        question: excluded !== "question",
+        goalTool: !goalToolExcluded,
+        exposureProbe: false,
+        unrelated: false,
+        read: false,
+        write: false,
+      });
+      for (const request of family.provider.requests.slice(blockedStart)) {
+        assert.ok(
+          requestText(request).includes("Status: blocked"),
+          "ordinary work receives the blocked status",
+        );
+        assert.ok(
+          requestText(request).includes(
+            "Finish the original blocked objective",
+          ),
+          "ordinary work receives the saved objective",
+        );
+      }
+      const blockedFollowUp = family.provider.requests[blockedStart + 1];
+      assert.ok(blockedFollowUp);
+      assertCodemodeRejections(
+        family.provider,
+        blockedFollowUp,
+        blockedStart,
+        0,
+      );
+      assert.deepEqual(
+        assertGoalStatus(
+          yield* family.entries(),
+          "blocked",
+          "nested calls preserve the saved blocked goal",
+        ),
+        blocked,
+      );
+      if (mode === "tui")
+        assert.ok(
+          !family.screen().includes("Choose one answer"),
+          "blocked nested calls cannot open question UI",
+        );
+      assertNoFixtureFaults(family.provider);
+      outcome = {
+        name,
+        mode,
+        excluded,
+        requests: family.provider.requests.length,
+        finalGoal: lastGoalState(yield* family.entries()),
+      };
+    });
+    const bodyOutcome = yield* Effect.exit(body);
+    if (Exit.isFailure(bodyOutcome))
+      primaryFailure = Cause.squash(bodyOutcome.cause);
+    const closeOutcome = yield* Effect.exit(family.close());
+    if (Exit.isFailure(closeOutcome))
+      errors.push(Cause.squash(closeOutcome.cause));
     if (primaryFailure !== undefined || errors.length > 0) {
       const evidence = JSON.stringify(
         {
@@ -2478,86 +2677,103 @@ async function runExclusionFamily(
         errors.push(error);
       }
     }
-    try {
-      await removeDirectoryEventually(family.directory);
-      assert.equal(
-        existsSync(family.directory),
-        false,
-        "remove the owned exclusion family directory",
-      );
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  if (primaryFailure !== undefined || errors.length > 0) {
-    throw new AggregateError(
-      [...(primaryFailure === undefined ? [] : [primaryFailure]), ...errors],
-      `Tool exclusion family ${name} failed`,
+    const removeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          removeDirectoryEventually(family.directory),
+        );
+        assert.equal(
+          existsSync(family.directory),
+          false,
+          "remove the owned exclusion family directory",
+        );
+      }),
     );
-  }
-  if (outcome === undefined)
-    throw new Error(`Tool exclusion family ${name} ended without a result`);
-  return outcome;
+    if (Exit.isFailure(removeOutcome))
+      errors.push(Cause.squash(removeOutcome.cause));
+    if (primaryFailure !== undefined || errors.length > 0) {
+      throw new AggregateError(
+        [...(primaryFailure === undefined ? [] : [primaryFailure]), ...errors],
+        `Tool exclusion family ${name} failed`,
+      );
+    }
+    if (outcome === undefined)
+      throw new Error(`Tool exclusion family ${name} ended without a result`);
+    return outcome;
+  });
 }
 
-async function checkVisibleErrorControl(signal: AbortSignal): Promise<void> {
-  const family = new PiFamily({
-    name: "visible-error-control",
-    mode: "tui",
-    codemode: "disabled",
-    signal,
-    faultOnSettlement: true,
-  });
-  const errors: unknown[] = [];
-  try {
-    await family.start();
-    family.provider.plan({
-      kind: "text",
-      content: "VISIBLE_ERROR_CONTROL_REPLY",
+function checkVisibleErrorControl(signal: AbortSignal): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const family = new PiFamily({
+      name: "visible-error-control",
+      mode: "tui",
+      codemode: "disabled",
+      signal,
+      faultOnSettlement: true,
     });
-    const run = await family.beginPrompt("Exercise a native extension error");
-    await family.waitForVisibleError(
-      "RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL",
-      run.cursor,
+    const errors: unknown[] = [];
+    const bodyOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        yield* family.start();
+        family.provider.plan({
+          kind: "text",
+          content: "VISIBLE_ERROR_CONTROL_REPLY",
+        });
+        const run = yield* family.beginPrompt(
+          "Exercise a native extension error",
+        );
+        yield* family.waitForVisibleError(
+          "RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL",
+          run.cursor,
+        );
+        assert.throws(
+          () => family.assertNoVisibleExtensionError(),
+          /native TUI rendered an extension error/,
+          `the TUI error oracle must reject a real extension callback failure: ${family.screen()}`,
+        );
+        yield* family.clearVisibleErrorForControl(
+          "RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL",
+        );
+        assert.doesNotMatch(
+          family.screen(),
+          /RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL/u,
+          "the new session clears the visible error",
+        );
+        assert.throws(
+          () => family.assertNoVisibleExtensionError(),
+          /native TUI rendered an extension error/,
+          "the monitor must retain an error after its screen is cleared",
+        );
+      }),
     );
-    assert.throws(
-      () => family.assertNoVisibleExtensionError(),
-      /native TUI rendered an extension error/,
-      `the TUI error oracle must reject a real extension callback failure: ${family.screen()}`,
+    if (Exit.isFailure(bodyOutcome))
+      errors.push(Cause.squash(bodyOutcome.cause));
+    const closeOutcome = yield* Effect.exit(
+      family.close({ expectedVisibleError: true }),
     );
-    await family.clearVisibleErrorForControl(
-      "RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL",
+    if (Exit.isFailure(closeOutcome))
+      errors.push(Cause.squash(closeOutcome.cause));
+    const removeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          removeDirectoryEventually(family.directory),
+        );
+        assert.equal(
+          existsSync(family.directory),
+          false,
+          "remove the owned visible-error control directory",
+        );
+      }),
     );
-    assert.doesNotMatch(
-      family.screen(),
-      /RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL/u,
-      "the new session clears the visible error",
-    );
-    assert.throws(
-      () => family.assertNoVisibleExtensionError(),
-      /native TUI rendered an extension error/,
-      "the monitor must retain an error after its screen is cleared",
-    );
-  } catch (error) {
-    errors.push(error);
-  }
-  try {
-    await family.close({ expectedVisibleError: true });
-  } catch (error) {
-    errors.push(error);
-  }
-  try {
-    await removeDirectoryEventually(family.directory);
-    assert.equal(
-      existsSync(family.directory),
-      false,
-      "remove the owned visible-error control directory",
-    );
-  } catch (error) {
-    errors.push(error);
-  }
-  if (errors.length > 0)
-    throw new AggregateError(errors, "Native TUI visible-error control failed");
+    if (Exit.isFailure(removeOutcome))
+      errors.push(Cause.squash(removeOutcome.cause));
+    if (errors.length > 0)
+      throw new AggregateError(
+        errors,
+        "Native TUI visible-error control failed",
+      );
+  });
 }
 
 const expectedMatrixRequests = {
@@ -2570,36 +2786,39 @@ for (const mode of ["tui", "rpc"] as const) {
     test(
       `real Pi ${mode} keeps model-only decisions sequential across codemode settings (${codemode})`,
       { timeout: 60_000 },
-      async (t) => {
-        const before = { ...testCounts };
-        const result = await runMatrixFamily(
-          mode,
-          codemode,
-          t.signal,
-          mode === "tui" && codemode === "on",
-        );
-        assert.deepEqual([result.mode, result.codemode], [mode, codemode]);
-        const expectedRequests = expectedMatrixRequests[mode][codemode];
-        assert.equal(result.requests, expectedRequests);
-        const processCounts = {
-          pi: testCounts.pi - before.pi,
-          providerRequests:
-            testCounts.providerRequests - before.providerRequests,
-          otherChildren: testCounts.otherChildren - before.otherChildren,
-        };
-        assert.deepEqual(processCounts, {
-          pi: 1,
-          providerRequests: expectedRequests,
-          otherChildren: 0,
-        });
-        t.diagnostic(
-          JSON.stringify({
-            scenarioId: `runtime.tool-codemode-${mode}-${codemode}`,
-            results: [result],
-            processCounts,
+      (t) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const before = { ...testCounts };
+            const result = yield* runMatrixFamily(
+              mode,
+              codemode,
+              t.signal,
+              mode === "tui" && codemode === "on",
+            );
+            assert.deepEqual([result.mode, result.codemode], [mode, codemode]);
+            const expectedRequests = expectedMatrixRequests[mode][codemode];
+            assert.equal(result.requests, expectedRequests);
+            const processCounts = {
+              pi: testCounts.pi - before.pi,
+              providerRequests:
+                testCounts.providerRequests - before.providerRequests,
+              otherChildren: testCounts.otherChildren - before.otherChildren,
+            };
+            assert.deepEqual(processCounts, {
+              pi: 1,
+              providerRequests: expectedRequests,
+              otherChildren: 0,
+            });
+            t.diagnostic(
+              JSON.stringify({
+                scenarioId: `runtime.tool-codemode-${mode}-${codemode}`,
+                results: [result],
+                processCounts,
+              }),
+            );
           }),
-        );
-      },
+        ),
     );
   }
 }
@@ -2611,52 +2830,61 @@ const exclusions = [
   "allowlist",
 ] as const;
 
-async function runToolContracts(
+function runToolContracts(
   t: TestContext,
   scenarioId: string,
   expected: Omit<TestCounts, "otherChildren">,
-  work: (results: JsonRecord[]) => Promise<void>,
-): Promise<void> {
-  const results: JsonRecord[] = [];
-  const before = { ...testCounts };
-  await work(results);
-  const processCounts = {
-    pi: testCounts.pi - before.pi,
-    providerRequests: testCounts.providerRequests - before.providerRequests,
-    otherChildren: testCounts.otherChildren - before.otherChildren,
-  };
-  assert.deepEqual(processCounts, { ...expected, otherChildren: 0 });
-  t.diagnostic(JSON.stringify({ scenarioId, results, processCounts }));
+  work: (results: JsonRecord[]) => Effect.Effect<void>,
+): Effect.Effect<void> {
+  return Effect.gen(function* () {
+    const results: JsonRecord[] = [];
+    const before = { ...testCounts };
+    yield* work(results);
+    const processCounts = {
+      pi: testCounts.pi - before.pi,
+      providerRequests: testCounts.providerRequests - before.providerRequests,
+      otherChildren: testCounts.otherChildren - before.otherChildren,
+    };
+    assert.deepEqual(processCounts, { ...expected, otherChildren: 0 });
+    t.diagnostic(JSON.stringify({ scenarioId, results, processCounts }));
+  });
 }
 
 test(
   "real Pi TUI visible-error control",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    await runToolContracts(
-      t,
-      "runtime.tool-exclusions-tui-visible-error-control",
-      { pi: 1, providerRequests: 1 },
-      async () => {
-        await checkVisibleErrorControl(t.signal);
-      },
-    );
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runToolContracts(
+          t,
+          "runtime.tool-exclusions-tui-visible-error-control",
+          { pi: 1, providerRequests: 1 },
+          () => checkVisibleErrorControl(t.signal),
+        );
+      }),
+    ),
 );
 
 for (const excluded of exclusions) {
   test(
     `real Pi enforces tool exclusions in TUI (${excluded})`,
     { timeout: 60_000 },
-    async (t: TestContext) => {
-      await runToolContracts(
-        t,
-        `runtime.tool-exclusions-tui-${excluded}`,
-        { pi: 1, providerRequests: 4 },
-        async (results) => {
-          results.push(await runExclusionFamily("tui", excluded, t.signal));
-        },
-      );
-    },
+    (t: TestContext) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          yield* runToolContracts(
+            t,
+            `runtime.tool-exclusions-tui-${excluded}`,
+            { pi: 1, providerRequests: 4 },
+            (results) =>
+              Effect.gen(function* () {
+                results.push(
+                  yield* runExclusionFamily("tui", excluded, t.signal),
+                );
+              }),
+          );
+        }),
+      ),
   );
 }

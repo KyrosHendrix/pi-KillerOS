@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -47,7 +48,7 @@ type Provider = {
   port: number;
   requests: CapturedRequest[];
   faults: string[];
-  close(): Promise<void>;
+  close: Effect.Effect<void>;
 };
 type PersonalFixture = {
   root: string;
@@ -173,52 +174,59 @@ function assertValidPersonalInstructions(
   );
 }
 
-async function startProvider(): Promise<Provider> {
+const startProvider = Effect.fnUntraced(function* () {
   const requests: CapturedRequest[] = [];
   const faults: string[] = [];
   const server = createServer((request, response) => {
-    void (async () => {
-      assert.equal(request.method, "POST");
-      assert.equal(request.url, "/v1/chat/completions");
-      assert.equal(request.headers.authorization, "Bearer local-personal-key");
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of request) {
-        assert.ok(chunk instanceof Uint8Array);
-        size += chunk.length;
-        assert.ok(
-          size <= 1_048_576,
-          "Provider request exceeded the capture limit",
+    void Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(request.method, "POST");
+        assert.equal(request.url, "/v1/chat/completions");
+        assert.equal(
+          request.headers.authorization,
+          "Bearer local-personal-key",
         );
-        chunks.push(Buffer.from(chunk));
-      }
-      const body = record(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      const messages = body.messages;
-      assert.ok(Array.isArray(messages));
-      requests.push({ messages: messages.map(record) });
-      response.writeHead(200, {
-        "content-type": "text/event-stream",
-        connection: "close",
-      });
-      response.end(
-        `data: ${JSON.stringify({
-          id: `personal-${requests.length}`,
-          model: "local",
-          choices: [
-            {
-              index: 0,
-              delta: { content: "Personal instructions acknowledged" },
-              finish_reason: "stop",
+        const chunks: Buffer[] = [];
+        let size = 0;
+        yield* Effect.promise(async () => {
+          for await (const chunk of request) {
+            assert.ok(chunk instanceof Uint8Array);
+            size += chunk.length;
+            assert.ok(
+              size <= 1_048_576,
+              "Provider request exceeded the capture limit",
+            );
+            chunks.push(Buffer.from(chunk));
+          }
+        });
+        const body = record(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        const messages = body.messages;
+        assert.ok(Array.isArray(messages));
+        requests.push({ messages: messages.map(record) });
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          connection: "close",
+        });
+        response.end(
+          `data: ${JSON.stringify({
+            id: `personal-${requests.length}`,
+            model: "local",
+            choices: [
+              {
+                index: 0,
+                delta: { content: "Personal instructions acknowledged" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: {
+              prompt_tokens: 2_000,
+              completion_tokens: 8,
+              total_tokens: 2_008,
             },
-          ],
-          usage: {
-            prompt_tokens: 2_000,
-            completion_tokens: 8,
-            total_tokens: 2_008,
-          },
-        })}\n\ndata: [DONE]\n\n`,
-      );
-    })().catch((error: unknown) => {
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      }),
+    ).catch((error: unknown) => {
       faults.push(error instanceof Error ? error.message : String(error));
       if (!response.destroyed) {
         response.writeHead(500, { connection: "close" });
@@ -227,13 +235,16 @@ async function startProvider(): Promise<Provider> {
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
+  yield* Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
+      }),
+  );
   const address = server.address();
   assert.ok(address && typeof address !== "string");
 
@@ -241,15 +252,18 @@ async function startProvider(): Promise<Provider> {
     port: address.port,
     requests,
     faults,
-    close: async () => {
+    close: Effect.gen(function* () {
       server.closeAllConnections();
       if (!server.listening) return;
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    },
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            server.close((error) => (error ? reject(error) : resolve()));
+          }),
+      );
+    }),
   };
-}
+});
 
 function isolatedChildEnvironment(
   directory: string,
@@ -372,16 +386,18 @@ function launchPi(options: {
   });
 }
 
-async function promptAndCapture(
+const promptAndCapture = Effect.fnUntraced(function* (
   pi: PiRpcProcess,
   provider: Provider,
   message: string,
   label: string,
-): Promise<CapturedRequest> {
+) {
   const after = pi.currentSequence;
   const before = provider.requests.length;
   const response = record(
-    await pi.command("prompt", { message }, { timeoutMs: 30_000 }),
+    yield* Effect.promise(() =>
+      pi.command("prompt", { message }, { timeoutMs: 30_000 }),
+    ),
   );
   const data = record(response.data);
   assert.equal(
@@ -389,10 +405,12 @@ async function promptAndCapture(
     "started",
     `${label}: the prompt must start an agent run`,
   );
-  const settled = await pi.waitFor((event) => event.type === "agent_settled", {
-    after,
-    timeoutMs: 60_000,
-  });
+  const settled = yield* Effect.promise(() =>
+    pi.waitFor((event) => event.type === "agent_settled", {
+      after,
+      timeoutMs: 60_000,
+    }),
+  );
   assert.notEqual(
     settled.aborted,
     true,
@@ -404,7 +422,9 @@ async function promptAndCapture(
     `${label}: exactly one provider request must complete`,
   );
   const state = record(
-    (await pi.command("get_state", {}, { timeoutMs: 30_000 })).data,
+    (yield* Effect.promise(() =>
+      pi.command("get_state", {}, { timeoutMs: 30_000 }),
+    )).data,
   );
   assert.equal(
     state.isStreaming,
@@ -424,7 +444,7 @@ async function promptAndCapture(
   const request = provider.requests.at(-1);
   assert.ok(request);
   return request;
-}
+});
 
 function createPersonalFixture(root: string): PersonalFixture {
   const project = path.join(root, "project");
@@ -449,19 +469,19 @@ function createPersonalFixture(root: string): PersonalFixture {
   };
 }
 
-async function exercisePersonalInstructions(options: {
+const exercisePersonalInstructions = Effect.fnUntraced(function* (options: {
   fixture: PersonalFixture;
   provider: Provider;
   trusted: boolean;
   processes: OwnedPi[];
-}): Promise<{ requests: number; fileSymlink: FileSymlinkCapability }> {
+}) {
   const { fixture, provider, trusted, processes } = options;
   writeAgentConfiguration(fixture.agent, provider.port);
   const pi = launchPi({ fixture, trusted });
   processes.push({ process: pi });
 
   writeFileSync(fixture.agentsLocal, `@${fixture.personal}\n`);
-  const valid = await promptAndCapture(
+  const valid = yield* promptAndCapture(
     pi,
     provider,
     "Report the shared context",
@@ -529,7 +549,7 @@ async function exercisePersonalInstructions(options: {
 
   for (const vector of rejected) {
     writeFileSync(fixture.agentsLocal, `@${vector.importPath}\n`);
-    const request = await promptAndCapture(
+    const request = yield* promptAndCapture(
       pi,
       provider,
       `Report the ${vector.name} vector`,
@@ -552,7 +572,7 @@ async function exercisePersonalInstructions(options: {
   writeFileSync(fixture.external, `${externalLinkMarker}\n`);
   unlinkSync(fixture.agentsLocal);
   linkSync(fixture.external, fixture.agentsLocal);
-  const linked = await promptAndCapture(
+  const linked = yield* promptAndCapture(
     pi,
     provider,
     "Report the linked instructions vector",
@@ -570,7 +590,7 @@ async function exercisePersonalInstructions(options: {
   );
 
   return { requests: 2 + rejected.length, fileSymlink };
-}
+});
 
 function summarizeRequest(request: CapturedRequest): Record<string, unknown> {
   const systems = request.messages.filter(
@@ -594,12 +614,12 @@ function summarizeRequest(request: CapturedRequest): Record<string, unknown> {
   };
 }
 
-async function reportFailure(options: {
+const reportFailure = Effect.fnUntraced(function* (options: {
   scenarioId: string;
   message: string;
   errors: unknown[];
   diagnostics: string;
-}): Promise<never> {
+}) {
   let reportDirectory: string;
   try {
     reportDirectory = mkdtempSync(
@@ -624,149 +644,157 @@ async function reportFailure(options: {
     });
   } catch (error) {
     if (!existsSync(path.join(reportDirectory, "failure.txt"))) {
-      try {
-        await removeDirectoryEventually(reportDirectory);
-      } catch (cleanupError) {
+      const cleanupOutcome = yield* Effect.exit(
+        Effect.promise(() => removeDirectoryEventually(reportDirectory)),
+      );
+      if (Exit.isFailure(cleanupOutcome)) {
         throw new AggregateError(
-          [error, cleanupError],
+          [error, Cause.squash(cleanupOutcome.cause)],
           `${options.message} and its empty failure report could not be cleaned up`,
         );
       }
     }
     throw error;
   }
-}
+});
 
 test(
   "Personal instruction imports remain inside Pi's agent directory and reject linked files",
   {
     timeout: 240_000,
   },
-  async (t) => {
-    const scenarioId = "PI-01";
-    const directory = mkdtempSync(
-      path.join(
-        repositoryRoot,
-        "node_modules",
-        ".killeros-personal-instructions-",
-      ),
-    );
-    let provider: Provider | undefined;
-    const processes: OwnedPi[] = [];
-    const runs: Array<{
-      trusted: boolean;
-      requests: number;
-      fileSymlink: FileSymlinkCapability;
-    }> = [];
-    let primaryFailure: unknown;
-    const cleanupFailures: unknown[] = [];
-
-    try {
-      provider = await startProvider();
-      const trusted = await exercisePersonalInstructions({
-        fixture: createPersonalFixture(path.join(directory, "trusted")),
-        provider,
-        trusted: true,
-        processes,
-      });
-      runs.push({ trusted: true, ...trusted });
-      const untrusted = await exercisePersonalInstructions({
-        fixture: createPersonalFixture(path.join(directory, "untrusted")),
-        provider,
-        trusted: false,
-        processes,
-      });
-      runs.push({ trusted: false, ...untrusted });
-      assert.equal(
-        runs.reduce((total, run) => total + run.requests, 0),
-        provider.requests.length,
-        "Every run must account for its provider requests",
-      );
-      assert.equal(
-        processes.length,
-        2,
-        "Trusted and untrusted projects each require a fresh Pi process",
-      );
-      assert.deepEqual(provider.faults, []);
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId,
-          runs,
-          providerRequests: provider.requests.length,
-          piLaunches: processes.length,
-        }),
-      );
-    } catch (error) {
-      primaryFailure = error;
-    } finally {
-      for (const owned of processes) {
-        if (owned.result) continue;
-        try {
-          owned.result = await owned.process.close();
-          assert.equal(
-            owned.result.exit.code,
-            0,
-            "The trusted or untrusted Pi process must exit naturally",
-          );
-          assert.equal(
-            owned.result.forced,
-            false,
-            "Pi shutdown must not be forced",
-          );
-          assert.equal(
-            owned.result.treeCleanupError,
-            undefined,
-            "Pi process-tree cleanup must be confirmed",
-          );
-        } catch (error) {
-          cleanupFailures.push(error);
-        }
-      }
-      try {
-        await provider?.close();
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
-      try {
-        await removeDirectoryEventually(directory);
-        assert.equal(
-          existsSync(directory),
-          false,
-          "All personal instruction fixtures must be removed",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const scenarioId = "PI-01";
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-personal-instructions-",
+          ),
         );
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
-    }
+        let provider: Provider | undefined;
+        const processes: OwnedPi[] = [];
+        const runs: Array<{
+          trusted: boolean;
+          requests: number;
+          fileSymlink: FileSymlinkCapability;
+        }> = [];
+        let primaryFailure: unknown;
+        const cleanupFailures: unknown[] = [];
 
-    if (primaryFailure !== undefined || cleanupFailures.length > 0) {
-      const errors = [
-        ...(primaryFailure === undefined ? [] : [primaryFailure]),
-        ...cleanupFailures,
-      ];
-      const diagnostics = JSON.stringify(
-        {
-          scenarioId,
-          mode: "rpc",
-          node: process.version,
-          piVersion,
-          runs,
-          providerRequests: provider?.requests.length ?? 0,
-          requests: provider?.requests.map(summarizeRequest) ?? [],
-          providerFaults: provider?.faults.slice(0, 8) ?? [],
-          processResults: processes.map((owned) => owned.result),
-        },
-        null,
-        2,
-      );
-      await reportFailure({
-        scenarioId,
-        message: "Personal instruction import scenario failed",
-        errors,
-        diagnostics,
-      });
-    }
-  },
+        const scenario = Effect.gen(function* () {
+          provider = yield* startProvider();
+          const trusted = yield* exercisePersonalInstructions({
+            fixture: createPersonalFixture(path.join(directory, "trusted")),
+            provider,
+            trusted: true,
+            processes,
+          });
+          runs.push({ trusted: true, ...trusted });
+          const untrusted = yield* exercisePersonalInstructions({
+            fixture: createPersonalFixture(path.join(directory, "untrusted")),
+            provider,
+            trusted: false,
+            processes,
+          });
+          runs.push({ trusted: false, ...untrusted });
+          assert.equal(
+            runs.reduce((total, run) => total + run.requests, 0),
+            provider.requests.length,
+            "Every run must account for its provider requests",
+          );
+          assert.equal(
+            processes.length,
+            2,
+            "Trusted and untrusted projects each require a fresh Pi process",
+          );
+          assert.deepEqual(provider.faults, []);
+          t.diagnostic(
+            JSON.stringify({
+              scenarioId,
+              runs,
+              providerRequests: provider.requests.length,
+              piLaunches: processes.length,
+            }),
+          );
+        });
+        const outcome = yield* Effect.exit(scenario);
+        if (Exit.isFailure(outcome))
+          primaryFailure = Cause.squash(outcome.cause);
+        for (const owned of processes) {
+          if (owned.result) continue;
+          const closeOutcome = yield* Effect.exit(
+            Effect.gen(function* () {
+              owned.result = yield* Effect.promise(() => owned.process.close());
+              assert.equal(
+                owned.result.exit.code,
+                0,
+                "The trusted or untrusted Pi process must exit naturally",
+              );
+              assert.equal(
+                owned.result.forced,
+                false,
+                "Pi shutdown must not be forced",
+              );
+              assert.equal(
+                owned.result.treeCleanupError,
+                undefined,
+                "Pi process-tree cleanup must be confirmed",
+              );
+            }),
+          );
+          if (Exit.isFailure(closeOutcome))
+            cleanupFailures.push(Cause.squash(closeOutcome.cause));
+        }
+        if (provider) {
+          const providerCloseOutcome = yield* Effect.exit(provider.close);
+          if (Exit.isFailure(providerCloseOutcome))
+            cleanupFailures.push(Cause.squash(providerCloseOutcome.cause));
+        }
+        const removalOutcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            yield* Effect.promise(() => removeDirectoryEventually(directory));
+            assert.equal(
+              existsSync(directory),
+              false,
+              "All personal instruction fixtures must be removed",
+            );
+          }),
+        );
+        if (Exit.isFailure(removalOutcome))
+          cleanupFailures.push(Cause.squash(removalOutcome.cause));
+
+        if (primaryFailure !== undefined || cleanupFailures.length > 0) {
+          const errors = [
+            ...(primaryFailure === undefined ? [] : [primaryFailure]),
+            ...cleanupFailures,
+          ];
+          const diagnostics = JSON.stringify(
+            {
+              scenarioId,
+              mode: "rpc",
+              node: process.version,
+              piVersion,
+              runs,
+              providerRequests: provider?.requests.length ?? 0,
+              requests: provider?.requests.map(summarizeRequest) ?? [],
+              providerFaults: provider?.faults.slice(0, 8) ?? [],
+              processResults: processes.map((owned) => owned.result),
+            },
+            null,
+            2,
+          );
+          yield* reportFailure({
+            scenarioId,
+            message: "Personal instruction import scenario failed",
+            errors,
+            diagnostics,
+          });
+        }
+      }),
+    ),
 );
 
 test(
@@ -774,170 +802,180 @@ test(
   {
     timeout: 120_000,
   },
-  async (t) => {
-    const scenarioId = "PI-02";
-    const directory = mkdtempSync(
-      path.join(
-        repositoryRoot,
-        "node_modules",
-        ".killeros-personal-instructions-utf8-",
-      ),
-    );
-    const project = path.join(directory, "project");
-    const agent = path.join(directory, "agent");
-    const fixture: PersonalFixture = {
-      root: directory,
-      project,
-      agent,
-      personal: path.join(agent, "unused-personal.md"),
-      agentsLocal: path.join(project, "AGENTS.local.md"),
-      outside: path.join(project, "unused-outside.md"),
-      oversized: path.join(agent, "unused-oversized.md"),
-      external: path.join(directory, "unused-external.md"),
-    };
-    let provider: Provider | undefined;
-    const processes: OwnedPi[] = [];
-    let primaryFailure: unknown;
-    const cleanupFailures: unknown[] = [];
-
-    try {
-      mkdirSync(project);
-      mkdirSync(agent);
-      const content = `${"a".repeat(32_767)}é`;
-      writeFileSync(fixture.agentsLocal, content, "utf8");
-      assert.equal(
-        Buffer.byteLength(content, "utf8"),
-        32_769,
-        "The UTF-8 input domain must exceed 32 KiB by one byte",
-      );
-
-      provider = await startProvider();
-      writeAgentConfiguration(agent, provider.port);
-      const pi = launchPi({ fixture, trusted: true });
-      processes.push({ process: pi });
-      const request = await promptAndCapture(
-        pi,
-        provider,
-        "Report the truncated instructions",
-        "UTF-8 truncation",
-      );
-      const systemPrompt = systemPromptOf(request);
-      assertSharedSystemPrompt(systemPrompt, "UTF-8 truncation");
-      assert.equal(
-        systemPrompt.includes(replacementCharacter),
-        false,
-        "The system prompt must contain no replacement character",
-      );
-      const block = personalBlock(systemPrompt);
-      assert.ok(block, "The truncated personal instructions must be injected");
-      const expected = `\n${"a".repeat(32_767)}\n\n${truncationNotice}\n`;
-      assert.equal(
-        block,
-        expected,
-        "The block must stop at the 32 KiB bound and include the KillerOS notice",
-      );
-      assert.equal(
-        block.includes("é"),
-        false,
-        "The split multibyte character must not be injected",
-      );
-      assert.ok(
-        systemPrompt.indexOf(sharedSystemMarker) <
-          systemPrompt.indexOf("<personal_instructions>"),
-        "The surrounding system prompt must precede the personal instructions block",
-      );
-      assert.ok(
-        systemPrompt.endsWith("</personal_instructions>"),
-        "The surrounding system prompt must remain complete",
-      );
-      assert.equal(
-        provider.requests.length,
-        1,
-        "The truncation scenario must use exactly one provider request",
-      );
-      assert.equal(
-        processes.length,
-        1,
-        "The truncation scenario must use exactly one fresh Pi process",
-      );
-      assert.deepEqual(provider.faults, []);
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId,
-          providerRequests: provider.requests.length,
-          piLaunches: processes.length,
-          inputBytes: Buffer.byteLength(content, "utf8"),
-          injectedAsciiBytes: Buffer.byteLength("a".repeat(32_767), "utf8"),
-        }),
-      );
-    } catch (error) {
-      primaryFailure = error;
-    } finally {
-      for (const owned of processes) {
-        if (owned.result) continue;
-        try {
-          owned.result = await owned.process.close();
-          assert.equal(
-            owned.result.exit.code,
-            0,
-            "The Pi process must exit naturally",
-          );
-          assert.equal(
-            owned.result.forced,
-            false,
-            "Pi shutdown must not be forced",
-          );
-          assert.equal(
-            owned.result.treeCleanupError,
-            undefined,
-            "Pi process-tree cleanup must be confirmed",
-          );
-        } catch (error) {
-          cleanupFailures.push(error);
-        }
-      }
-      try {
-        await provider?.close();
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
-      try {
-        await removeDirectoryEventually(directory);
-        assert.equal(
-          existsSync(directory),
-          false,
-          "All truncation fixtures must be removed",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const scenarioId = "PI-02";
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-personal-instructions-utf8-",
+          ),
         );
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
-    }
+        const project = path.join(directory, "project");
+        const agent = path.join(directory, "agent");
+        const fixture: PersonalFixture = {
+          root: directory,
+          project,
+          agent,
+          personal: path.join(agent, "unused-personal.md"),
+          agentsLocal: path.join(project, "AGENTS.local.md"),
+          outside: path.join(project, "unused-outside.md"),
+          oversized: path.join(agent, "unused-oversized.md"),
+          external: path.join(directory, "unused-external.md"),
+        };
+        let provider: Provider | undefined;
+        const processes: OwnedPi[] = [];
+        let primaryFailure: unknown;
+        const cleanupFailures: unknown[] = [];
 
-    if (primaryFailure !== undefined || cleanupFailures.length > 0) {
-      const errors = [
-        ...(primaryFailure === undefined ? [] : [primaryFailure]),
-        ...cleanupFailures,
-      ];
-      const diagnostics = JSON.stringify(
-        {
-          scenarioId,
-          mode: "rpc",
-          node: process.version,
-          piVersion,
-          providerRequests: provider?.requests.length ?? 0,
-          requests: provider?.requests.map(summarizeRequest) ?? [],
-          providerFaults: provider?.faults.slice(0, 8) ?? [],
-          processResults: processes.map((owned) => owned.result),
-        },
-        null,
-        2,
-      );
-      await reportFailure({
-        scenarioId,
-        message: "Personal instruction UTF-8 truncation scenario failed",
-        errors,
-        diagnostics,
-      });
-    }
-  },
+        const scenario = Effect.gen(function* () {
+          mkdirSync(project);
+          mkdirSync(agent);
+          const content = `${"a".repeat(32_767)}é`;
+          writeFileSync(fixture.agentsLocal, content, "utf8");
+          assert.equal(
+            Buffer.byteLength(content, "utf8"),
+            32_769,
+            "The UTF-8 input domain must exceed 32 KiB by one byte",
+          );
+
+          provider = yield* startProvider();
+          writeAgentConfiguration(agent, provider.port);
+          const pi = launchPi({ fixture, trusted: true });
+          processes.push({ process: pi });
+          const request = yield* promptAndCapture(
+            pi,
+            provider,
+            "Report the truncated instructions",
+            "UTF-8 truncation",
+          );
+          const systemPrompt = systemPromptOf(request);
+          assertSharedSystemPrompt(systemPrompt, "UTF-8 truncation");
+          assert.equal(
+            systemPrompt.includes(replacementCharacter),
+            false,
+            "The system prompt must contain no replacement character",
+          );
+          const block = personalBlock(systemPrompt);
+          assert.ok(
+            block,
+            "The truncated personal instructions must be injected",
+          );
+          const expected = `\n${"a".repeat(32_767)}\n\n${truncationNotice}\n`;
+          assert.equal(
+            block,
+            expected,
+            "The block must stop at the 32 KiB bound and include the KillerOS notice",
+          );
+          assert.equal(
+            block.includes("é"),
+            false,
+            "The split multibyte character must not be injected",
+          );
+          assert.ok(
+            systemPrompt.indexOf(sharedSystemMarker) <
+              systemPrompt.indexOf("<personal_instructions>"),
+            "The surrounding system prompt must precede the personal instructions block",
+          );
+          assert.ok(
+            systemPrompt.endsWith("</personal_instructions>"),
+            "The surrounding system prompt must remain complete",
+          );
+          assert.equal(
+            provider.requests.length,
+            1,
+            "The truncation scenario must use exactly one provider request",
+          );
+          assert.equal(
+            processes.length,
+            1,
+            "The truncation scenario must use exactly one fresh Pi process",
+          );
+          assert.deepEqual(provider.faults, []);
+          t.diagnostic(
+            JSON.stringify({
+              scenarioId,
+              providerRequests: provider.requests.length,
+              piLaunches: processes.length,
+              inputBytes: Buffer.byteLength(content, "utf8"),
+              injectedAsciiBytes: Buffer.byteLength("a".repeat(32_767), "utf8"),
+            }),
+          );
+        });
+        const outcome = yield* Effect.exit(scenario);
+        if (Exit.isFailure(outcome))
+          primaryFailure = Cause.squash(outcome.cause);
+        for (const owned of processes) {
+          if (owned.result) continue;
+          const closeOutcome = yield* Effect.exit(
+            Effect.gen(function* () {
+              owned.result = yield* Effect.promise(() => owned.process.close());
+              assert.equal(
+                owned.result.exit.code,
+                0,
+                "The Pi process must exit naturally",
+              );
+              assert.equal(
+                owned.result.forced,
+                false,
+                "Pi shutdown must not be forced",
+              );
+              assert.equal(
+                owned.result.treeCleanupError,
+                undefined,
+                "Pi process-tree cleanup must be confirmed",
+              );
+            }),
+          );
+          if (Exit.isFailure(closeOutcome))
+            cleanupFailures.push(Cause.squash(closeOutcome.cause));
+        }
+        if (provider) {
+          const providerCloseOutcome = yield* Effect.exit(provider.close);
+          if (Exit.isFailure(providerCloseOutcome))
+            cleanupFailures.push(Cause.squash(providerCloseOutcome.cause));
+        }
+        const removalOutcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            yield* Effect.promise(() => removeDirectoryEventually(directory));
+            assert.equal(
+              existsSync(directory),
+              false,
+              "All truncation fixtures must be removed",
+            );
+          }),
+        );
+        if (Exit.isFailure(removalOutcome))
+          cleanupFailures.push(Cause.squash(removalOutcome.cause));
+
+        if (primaryFailure !== undefined || cleanupFailures.length > 0) {
+          const errors = [
+            ...(primaryFailure === undefined ? [] : [primaryFailure]),
+            ...cleanupFailures,
+          ];
+          const diagnostics = JSON.stringify(
+            {
+              scenarioId,
+              mode: "rpc",
+              node: process.version,
+              piVersion,
+              providerRequests: provider?.requests.length ?? 0,
+              requests: provider?.requests.map(summarizeRequest) ?? [],
+              providerFaults: provider?.faults.slice(0, 8) ?? [],
+              processResults: processes.map((owned) => owned.result),
+            },
+            null,
+            2,
+          );
+          yield* reportFailure({
+            scenarioId,
+            message: "Personal instruction UTF-8 truncation scenario failed",
+            errors,
+            diagnostics,
+          });
+        }
+      }),
+    ),
 );

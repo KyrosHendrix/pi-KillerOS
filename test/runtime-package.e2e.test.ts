@@ -22,6 +22,7 @@ import {
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -45,22 +46,21 @@ function readHistory(file: string): Record<string, unknown>[] {
     .map((line) => record(JSON.parse(line)));
 }
 
-async function runPackedMode(
+const runPackedMode = Effect.fnUntraced(function* (
   mode: "tui" | "rpc" | "print" | "json",
   t: TestContext,
-): Promise<void> {
+) {
   const directory = mkdtempSync(
     path.join(root, "node_modules/.killeros-runtime-package-"),
   );
   const pack = path.join(directory, "pack");
   const consumer = path.join(directory, "consumer");
-  const errors: unknown[] = [];
   const histories: Record<string, unknown>[] = [];
   let terminal: PiTerminalProcess | undefined;
   let rpc: PiRpcProcess | undefined;
   let piLaunches = 0;
   let archiveHash: string | undefined;
-  try {
+  const body = Effect.gen(function* () {
     const archive = materializePackedArchive(pack);
     archiveHash = createHash("sha256")
       .update(readFileSync(archive))
@@ -238,51 +238,65 @@ export default function(pi) {
     ];
     if (mode === "tui") {
       piLaunches++;
-      terminal = new PiTerminalProcess({
+      const createdTerminal = new PiTerminalProcess({
         file: nodeExecutable(),
         args: [cliPath, ...args],
         cwd,
         env,
       });
-      await terminal.waitForScreen(
-        (screen) => screen.includes("PACKAGE_READY_startup"),
-        { signal: t.signal },
+      terminal = createdTerminal;
+      yield* Effect.promise(() =>
+        createdTerminal.waitForScreen(
+          (screen) => screen.includes("PACKAGE_READY_startup"),
+          { signal: t.signal },
+        ),
       );
-      const after = terminal.sequence;
-      await terminal.submitEditorText("/package-reload", {
-        signal: t.signal,
-      });
-      await terminal.waitForScreen(
-        (screen) =>
-          screen.includes(
-            "Reloaded keybindings, extensions, skills, prompts, themes, and context files",
-          ),
-        { signal: t.signal, after },
+      const after = createdTerminal.sequence;
+      yield* Effect.promise(() =>
+        createdTerminal.submitEditorText("/package-reload", {
+          signal: t.signal,
+        }),
       );
-      const closed = await terminal.close();
+      yield* Effect.promise(() =>
+        createdTerminal.waitForScreen(
+          (screen) =>
+            screen.includes(
+              "Reloaded keybindings, extensions, skills, prompts, themes, and context files",
+            ),
+          { signal: t.signal, after },
+        ),
+      );
+      const closed = yield* Effect.promise(() => createdTerminal.close());
       assert.deepEqual(
         closed,
         { code: 0, forced: false },
-        terminal.diagnostics(),
+        createdTerminal.diagnostics(),
       );
       terminal = undefined;
     } else if (mode === "rpc") {
       piLaunches++;
-      rpc = new PiRpcProcess({
+      const createdRpc = new PiRpcProcess({
         cliPath,
         args: ["--mode", "rpc", ...args],
         cwd,
         env,
       });
-      await rpc.command("get_state", {}, { signal: t.signal });
-      await rpc.command(
-        "prompt",
-        { message: "/package-reload" },
-        { signal: t.signal },
+      rpc = createdRpc;
+      yield* Effect.promise(() =>
+        createdRpc.command("get_state", {}, { signal: t.signal }),
       );
-      await rpc.command("get_state", {}, { signal: t.signal });
-      const closed = await rpc.close();
-      assert.equal(closed.exit.code, 0, rpc.diagnostics());
+      yield* Effect.promise(() =>
+        createdRpc.command(
+          "prompt",
+          { message: "/package-reload" },
+          { signal: t.signal },
+        ),
+      );
+      yield* Effect.promise(() =>
+        createdRpc.command("get_state", {}, { signal: t.signal }),
+      );
+      const closed = yield* Effect.promise(() => createdRpc.close());
+      assert.equal(closed.exit.code, 0, createdRpc.diagnostics());
       assert.equal(closed.exit.signal, null);
       assert.equal(closed.forced, false);
       assert.equal(closed.treeCleanupError, undefined);
@@ -308,7 +322,7 @@ export default function(pi) {
           },
         );
         invocation.child.stdin?.end();
-        const result = await invocation;
+        const result = yield* Effect.promise(() => invocation);
         assert.doesNotMatch(
           result.stderr,
           /Extension error|Failed to load extension|AssertionError/u,
@@ -339,83 +353,113 @@ export default function(pi) {
     );
     histories.push({ mode, events });
     assert.equal(piLaunches, mode === "tui" || mode === "rpc" ? 1 : 2);
-  } catch (error) {
-    errors.push(error);
-    const history = path.join(consumer, mode, "history.jsonl");
-    if (existsSync(history)) t.diagnostic(readFileSync(history, "utf8"));
+  });
+  const outcome = yield* Effect.exit(body);
+  const failed = Exit.isFailure(outcome);
+  const primaryError = failed ? Cause.squash(outcome.cause) : undefined;
+  if (failed) {
+    const historyPath = path.join(consumer, mode, "history.jsonl");
+    if (existsSync(historyPath))
+      t.diagnostic(readFileSync(historyPath, "utf8"));
     t.diagnostic(
-      error instanceof Error ? error.message.slice(0, 2_000) : String(error),
+      primaryError instanceof Error
+        ? primaryError.message.slice(0, 2_000)
+        : String(primaryError),
     );
-  } finally {
-    if (terminal) {
-      try {
-        const closed = await terminal.close();
+  }
+  const cleanupErrors: unknown[] = [];
+  if (terminal) {
+    const closing = terminal;
+    const closeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        const closed = yield* Effect.promise(() => closing.close());
         assert.deepEqual(closed, { code: 0, forced: false });
-      } catch (error) {
-        errors.push(error);
-      }
+      }),
+    );
+    if (Exit.isFailure(closeOutcome)) {
+      cleanupErrors.push(Cause.squash(closeOutcome.cause));
     }
-    if (rpc) {
-      try {
-        const closed = await rpc.close();
+  }
+  if (rpc) {
+    const closing = rpc;
+    const closeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        const closed = yield* Effect.promise(() => closing.close());
         assert.equal(closed.exit.code, 0);
         assert.equal(closed.forced, false);
         assert.equal(closed.treeCleanupError, undefined);
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    try {
-      await removeDirectoryEventually(directory);
-      assert.equal(existsSync(directory), false);
-    } catch (error) {
-      errors.push(error);
-    }
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "runtime.package-preferences",
-        archiveHash,
-        piLaunches,
-        histories,
-        removed: !existsSync(directory),
       }),
     );
+    if (Exit.isFailure(closeOutcome)) {
+      cleanupErrors.push(Cause.squash(closeOutcome.cause));
+    }
   }
+  const removeOutcome = yield* Effect.exit(
+    Effect.gen(function* () {
+      yield* Effect.promise(() => removeDirectoryEventually(directory));
+      assert.equal(existsSync(directory), false);
+    }),
+  );
+  if (Exit.isFailure(removeOutcome)) {
+    cleanupErrors.push(Cause.squash(removeOutcome.cause));
+  }
+  t.diagnostic(
+    JSON.stringify({
+      scenarioId: "runtime.package-preferences",
+      archiveHash,
+      piLaunches,
+      histories,
+      removed: !existsSync(directory),
+    }),
+  );
+  const errors = [...(failed ? [primaryError] : []), ...cleanupErrors];
   if (errors.length > 0)
     throw new AggregateError(
       errors,
       "Packed package preferences scenario failed",
     );
-}
+});
 
 test(
   "packed KillerOS activates, reloads, and preserves Pi display preferences in tui mode",
   { timeout: 180_000 },
-  async (t) => {
-    await runPackedMode("tui", t);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runPackedMode("tui", t);
+      }),
+    ),
 );
 
 test(
   "packed KillerOS activates, reloads, and preserves Pi display preferences in rpc mode",
   { timeout: 180_000 },
-  async (t) => {
-    await runPackedMode("rpc", t);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runPackedMode("rpc", t);
+      }),
+    ),
 );
 
 test(
   "packed KillerOS activates, reloads, and preserves Pi display preferences in print mode",
   { timeout: 180_000 },
-  async (t) => {
-    await runPackedMode("print", t);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runPackedMode("print", t);
+      }),
+    ),
 );
 
 test(
   "packed KillerOS activates, reloads, and preserves Pi display preferences in json mode",
   { timeout: 180_000 },
-  async (t) => {
-    await runPackedMode("json", t);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runPackedMode("json", t);
+      }),
+    ),
 );

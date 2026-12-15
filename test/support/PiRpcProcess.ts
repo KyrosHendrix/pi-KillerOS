@@ -1,6 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { Cause, Effect, Exit } from "effect";
 import { shareLaunchCaches } from "./LaunchCaches.ts";
 import { nodeExecutable } from "./NodeRuntime.ts";
 import { piTimerResolutionOptions } from "./TimerResolution.ts";
@@ -151,189 +152,273 @@ export class PiRpcProcess {
     return JSON.stringify(snapshot, null, 2);
   }
 
-  async send(value: PiRpcRecord): Promise<void> {
-    const stdin = this.child.stdin;
-    if (!stdin || stdin.destroyed || this.exit)
-      throw new Error(`Pi RPC stdin is closed: ${this.diagnostics()}`);
-    await new Promise<void>((resolve, reject) => {
-      stdin.write(`${JSON.stringify(value)}\n`, (error) => {
-        if (error) reject(error);
-        else resolve();
-      });
-    });
+  send(value: PiRpcRecord): Promise<void> {
+    return Effect.runPromise(this.sendEffect(value));
   }
 
-  async command(
+  private readonly sendEffect = Effect.fnUntraced(
+    { self: this },
+    function* (value: PiRpcRecord) {
+      const stdin = this.child.stdin;
+      if (!stdin || stdin.destroyed || this.exit)
+        return yield* Effect.fail(
+          new Error(`Pi RPC stdin is closed: ${this.diagnostics()}`),
+        );
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            stdin.write(`${JSON.stringify(value)}\n`, (error) => {
+              if (error) reject(error);
+              else resolve();
+            });
+          }),
+      );
+    },
+  );
+
+  command(
     type: string,
     fields: PiRpcRecord = {},
     options: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<PiRpcRecord> {
-    if (options.signal?.aborted)
-      throw options.signal.reason instanceof Error
-        ? options.signal.reason
-        : new Error("Pi CLI command was cancelled");
-    const id = `killeros-cli-${++this.nextCommandId}`;
-    const after = this.sequence;
-    await this.send({ ...fields, id, type });
-    const response = await this.waitFor(
-      (record) => record.type === "response" && record.id === id,
-      { after, timeoutMs: options.timeoutMs ?? 15_000, signal: options.signal },
-    );
-    if (response.success !== true) {
-      const description =
-        typeof response.error === "string"
-          ? response.error
-          : response.error === undefined
-            ? "unknown error"
-            : (JSON.stringify(response.error) ?? "<unserializable error>");
-      throw new Error(
-        `Pi RPC ${type} failed: ${description}\n${this.diagnostics()}`,
-      );
-    }
-    return response;
+    return Effect.runPromise(this.commandEffect(type, fields, options));
   }
 
-  async waitFor(
+  private readonly commandEffect = Effect.fnUntraced(
+    { self: this },
+    function* (
+      type: string,
+      fields: PiRpcRecord,
+      options: { timeoutMs?: number; signal?: AbortSignal },
+    ) {
+      if (options.signal?.aborted)
+        return yield* Effect.fail(
+          options.signal.reason instanceof Error
+            ? options.signal.reason
+            : new Error("Pi CLI command was cancelled"),
+        );
+      const id = `killeros-cli-${++this.nextCommandId}`;
+      const after = this.sequence;
+      yield* this.sendEffect({ ...fields, id, type });
+      const response = yield* this.waitForEffect(
+        (record) => record.type === "response" && record.id === id,
+        {
+          after,
+          timeoutMs: options.timeoutMs ?? 15_000,
+          signal: options.signal,
+        },
+      );
+      if (response.success !== true) {
+        const description =
+          typeof response.error === "string"
+            ? response.error
+            : response.error === undefined
+              ? "unknown error"
+              : (JSON.stringify(response.error) ?? "<unserializable error>");
+        return yield* Effect.fail(
+          new Error(
+            `Pi RPC ${type} failed: ${description}\n${this.diagnostics()}`,
+          ),
+        );
+      }
+      return response;
+    },
+  );
+
+  waitFor(
     predicate: (record: PiRpcRecord) => boolean,
     options: { after?: number; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<PiRpcRecord> {
-    return (await this.waitForRecord(predicate, options)).value;
+    return Effect.runPromise(this.waitForEffect(predicate, options));
   }
 
-  async waitForRecord(
+  private readonly waitForEffect = Effect.fnUntraced(
+    { self: this },
+    function* (
+      predicate: (record: PiRpcRecord) => boolean,
+      options: { after?: number; timeoutMs?: number; signal?: AbortSignal },
+    ) {
+      return (yield* this.waitForRecordEffect(predicate, options)).value;
+    },
+  );
+
+  waitForRecord(
     predicate: (record: PiRpcRecord) => boolean,
     options: { after?: number; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<StoredRecord> {
-    if (options.signal?.aborted)
-      throw options.signal.reason instanceof Error
-        ? options.signal.reason
-        : new Error("Pi CLI wait was cancelled");
-    const after = options.after ?? 0;
-    if (!Number.isSafeInteger(after) || after < 0)
-      throw new Error(`Invalid Pi RPC cursor ${after}`);
-    if (after < this.acknowledgedSequence) throw this.cursorGap(after);
-    for (const stored of this.records) {
-      if (stored.sequence > after && predicate(stored.value)) return stored;
-    }
-    if (this.failure)
-      throw new Error(`${this.failure.message}\n${this.diagnostics()}`, {
-        cause: this.failure,
-      });
-    if (this.exit)
-      throw new Error(
-        `Pi CLI exited before the expected RPC record\n${this.diagnostics()}`,
-      );
-
-    return await new Promise<StoredRecord>((resolve, reject) => {
-      const waiter: RpcWaiter = {
-        after,
-        predicate,
-        resolve,
-        reject,
-        timer: setTimeout(() => {
-          this.removeWaiter(waiter);
-          reject(
-            new Error(
-              `Timed out waiting for a Pi RPC record after ${options.timeoutMs ?? 15_000}ms\n${this.diagnostics()}`,
-            ),
-          );
-        }, options.timeoutMs ?? 15_000),
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      };
-      if (options.signal) {
-        waiter.abort = () => {
-          this.removeWaiter(waiter);
-          reject(
-            options.signal?.reason instanceof Error
-              ? options.signal.reason
-              : new Error("Pi CLI wait was cancelled"),
-          );
-        };
-        options.signal.addEventListener("abort", waiter.abort, { once: true });
-      }
-      this.waiters.add(waiter);
-    });
+    return Effect.runPromise(this.waitForRecordEffect(predicate, options));
   }
 
-  async close(timeoutMs = 15_000): Promise<{
-    exit: ProcessExit;
-    forced: boolean;
-    treeCleanupError?: string;
-  }> {
-    this.closePromise ??= this.closeOwned(timeoutMs);
-    return await this.closePromise;
-  }
-
-  private async closeOwned(timeoutMs: number): Promise<{
-    exit: ProcessExit;
-    forced: boolean;
-    treeCleanupError?: string;
-  }> {
-    if (
-      this.child.stdin &&
-      !this.child.stdin.destroyed &&
-      !this.child.stdin.writableEnded
-    )
-      this.child.stdin.end();
-    let exit = await this.waitForExit(timeoutMs);
-    if (exit) return { exit, forced: false };
-
-    let treeCleanupError: string | undefined;
-    let forced = false;
-    const pid = this.child.pid;
-    if (
-      pid === undefined ||
-      this.child.exitCode !== null ||
-      this.child.signalCode !== null ||
-      !this.child.kill(0)
+  private readonly waitForRecordEffect = Effect.fnUntraced(
+    { self: this },
+    function* (
+      predicate: (record: PiRpcRecord) => boolean,
+      options: { after?: number; timeoutMs?: number; signal?: AbortSignal },
     ) {
-      treeCleanupError =
-        "Pi CLI ownership could not be confirmed for forced cleanup";
-    } else {
-      forced = true;
-      const taskkill = path.join(
-        process.env.SystemRoot ?? "C:\\Windows",
-        "System32",
-        "taskkill.exe",
-      );
-      try {
-        execFileSync(taskkill, ["/PID", String(pid), "/T", "/F"], {
-          stdio: "ignore",
-          timeout: 3_000,
-        });
-      } catch (error) {
-        treeCleanupError = errorText(error);
-        this.child.kill("SIGKILL");
+      if (options.signal?.aborted)
+        return yield* Effect.fail(
+          options.signal.reason instanceof Error
+            ? options.signal.reason
+            : new Error("Pi CLI wait was cancelled"),
+        );
+      const after = options.after ?? 0;
+      if (!Number.isSafeInteger(after) || after < 0)
+        return yield* Effect.fail(new Error(`Invalid Pi RPC cursor ${after}`));
+      if (after < this.acknowledgedSequence)
+        return yield* Effect.fail(this.cursorGap(after));
+      for (const stored of this.records) {
+        if (stored.sequence > after && predicate(stored.value)) return stored;
       }
-    }
-    exit = await this.waitForExit(5_000);
-    if (!exit)
-      throw new Error(
-        `Pi CLI cleanup could not be confirmed${treeCleanupError ? `: ${treeCleanupError}` : ""}\n${this.diagnostics()}`,
+      if (this.failure)
+        return yield* Effect.fail(
+          new Error(`${this.failure.message}\n${this.diagnostics()}`, {
+            cause: this.failure,
+          }),
+        );
+      if (this.exit)
+        return yield* Effect.fail(
+          new Error(
+            `Pi CLI exited before the expected RPC record\n${this.diagnostics()}`,
+          ),
+        );
+
+      return yield* Effect.promise(
+        () =>
+          new Promise<StoredRecord>((resolve, reject) => {
+            const waiter: RpcWaiter = {
+              after,
+              predicate,
+              resolve,
+              reject,
+              timer: setTimeout(() => {
+                this.removeWaiter(waiter);
+                reject(
+                  new Error(
+                    `Timed out waiting for a Pi RPC record after ${options.timeoutMs ?? 15_000}ms\n${this.diagnostics()}`,
+                  ),
+                );
+              }, options.timeoutMs ?? 15_000),
+              ...(options.signal === undefined
+                ? {}
+                : { signal: options.signal }),
+            };
+            if (options.signal) {
+              waiter.abort = () => {
+                this.removeWaiter(waiter);
+                reject(
+                  options.signal?.reason instanceof Error
+                    ? options.signal.reason
+                    : new Error("Pi CLI wait was cancelled"),
+                );
+              };
+              options.signal.addEventListener("abort", waiter.abort, {
+                once: true,
+              });
+            }
+            this.waiters.add(waiter);
+          }),
       );
-    return {
-      exit,
-      forced,
-      ...(treeCleanupError === undefined ? {} : { treeCleanupError }),
-    };
+    },
+  );
+
+  close(timeoutMs = 15_000): Promise<{
+    exit: ProcessExit;
+    forced: boolean;
+    treeCleanupError?: string;
+  }> {
+    return Effect.runPromise(this.closeEffect(timeoutMs));
   }
 
-  private async waitForExit(
-    timeoutMs: number,
-  ): Promise<ProcessExit | undefined> {
-    if (this.exit) return this.exit;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        this.closed,
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
+  private readonly closeEffect = Effect.fnUntraced(
+    { self: this },
+    function* (timeoutMs: number) {
+      const closePromise = (this.closePromise ??= Effect.runPromise(
+        this.closeOwnedEffect(timeoutMs),
+      ));
+      return yield* Effect.promise(() => closePromise);
+    },
+  );
+
+  private readonly closeOwnedEffect = Effect.fnUntraced(
+    { self: this },
+    function* (timeoutMs: number) {
+      if (
+        this.child.stdin &&
+        !this.child.stdin.destroyed &&
+        !this.child.stdin.writableEnded
+      )
+        this.child.stdin.end();
+      let exit = yield* this.waitForExitEffect(timeoutMs);
+      if (exit) return { exit, forced: false };
+
+      let treeCleanupError: string | undefined;
+      let forced = false;
+      const pid = this.child.pid;
+      if (
+        pid === undefined ||
+        this.child.exitCode !== null ||
+        this.child.signalCode !== null ||
+        !this.child.kill(0)
+      ) {
+        treeCleanupError =
+          "Pi CLI ownership could not be confirmed for forced cleanup";
+      } else {
+        forced = true;
+        const taskkill = path.join(
+          process.env.SystemRoot ?? "C:\\Windows",
+          "System32",
+          "taskkill.exe",
+        );
+        const outcome = yield* Effect.exit(
+          Effect.sync(() =>
+            execFileSync(taskkill, ["/PID", String(pid), "/T", "/F"], {
+              stdio: "ignore",
+              timeout: 3_000,
+            }),
+          ),
+        );
+        if (Exit.isFailure(outcome)) {
+          treeCleanupError = errorText(Cause.squash(outcome.cause));
+          this.child.kill("SIGKILL");
+        }
+      }
+      exit = yield* this.waitForExitEffect(5_000);
+      if (!exit)
+        return yield* Effect.fail(
+          new Error(
+            `Pi CLI cleanup could not be confirmed${treeCleanupError ? `: ${treeCleanupError}` : ""}\n${this.diagnostics()}`,
+          ),
+        );
+      return {
+        exit,
+        forced,
+        ...(treeCleanupError === undefined ? {} : { treeCleanupError }),
+      };
+    },
+  );
+
+  private readonly waitForExitEffect = Effect.fnUntraced(
+    { self: this },
+    function* (timeoutMs: number) {
+      if (this.exit) return this.exit;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const race = Effect.promise(() =>
+        Promise.race([
+          this.closed,
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), timeoutMs);
+          }),
+        ]),
+      );
+      return yield* race.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (timer) clearTimeout(timer);
+          }),
+        ),
+      );
+    },
+  );
 
   private consumeStdout(chunk: Buffer): void {
     if (this.failure) return;

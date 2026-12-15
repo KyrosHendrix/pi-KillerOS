@@ -25,28 +25,35 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-async function createIsolatedGoalDirectory(prefix: string): Promise<string> {
+const createIsolatedGoalDirectory = Effect.fnUntraced(function* (
+  prefix: string,
+) {
   const directory = realpathSync(
     mkdtempSync(path.join(realpathSync(os.tmpdir()), prefix)),
   );
-  try {
-    for (let ancestor = directory; ; ancestor = path.dirname(ancestor)) {
-      assert.equal(
-        existsSync(path.join(ancestor, ".git")),
-        false,
-        "Goal fixtures must not discover an ancestor Git repository",
-      );
-      if (path.dirname(ancestor) === ancestor) break;
-    }
-    return directory;
-  } catch (error) {
-    await removeDirectoryEventually(directory);
-    throw error;
+  const checked = yield* Effect.exit(
+    Effect.gen(function* () {
+      for (let ancestor = directory; ; ancestor = path.dirname(ancestor)) {
+        assert.equal(
+          existsSync(path.join(ancestor, ".git")),
+          false,
+          "Goal fixtures must not discover an ancestor Git repository",
+        );
+        if (path.dirname(ancestor) === ancestor) break;
+      }
+      return directory;
+    }),
+  );
+  if (Exit.isFailure(checked)) {
+    yield* Effect.promise(() => removeDirectoryEventually(directory));
+    throw Cause.squash(checked.cause);
   }
-}
+  return checked.value;
+});
 
 type Json = Record<string, unknown>;
 function isRecord(value: unknown): value is Json {
@@ -67,33 +74,36 @@ function barrier() {
   });
   return { promise, release: () => release() };
 }
-async function reached(
+const reached = Effect.fnUntraced(function* (
   promise: Promise<void>,
   signal: AbortSignal,
   label: string,
-): Promise<void> {
+) {
   signal.throwIfAborted();
-  await new Promise<void>((resolve, reject) => {
-    const finish = (error?: Error): void => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-      if (error) reject(error);
-      else resolve();
-    };
-    const timer = setTimeout(
-      () => finish(new Error(`Timed out waiting for ${label}`)),
-      20_000,
-    );
-    const abort = (): void =>
-      finish(new Error(`${label} cancelled`, { cause: signal.reason }));
-    signal.addEventListener("abort", abort, { once: true });
-    void promise.then(
-      () => finish(),
-      (error: unknown) =>
-        finish(error instanceof Error ? error : new Error(String(error))),
-    );
-  });
-}
+  return yield* Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const finish = (error?: Error): void => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", abort);
+          if (error) reject(error);
+          else resolve();
+        };
+        const timer = setTimeout(
+          () => finish(new Error(`Timed out waiting for ${label}`)),
+          20_000,
+        );
+        const abort = (): void =>
+          finish(new Error(`${label} cancelled`, { cause: signal.reason }));
+        signal.addEventListener("abort", abort, { once: true });
+        void promise.then(
+          () => finish(),
+          (error: unknown) =>
+            finish(error instanceof Error ? error : new Error(String(error))),
+        );
+      }),
+  );
+});
 
 type Reply =
   | { kind: "stop" }
@@ -147,7 +157,7 @@ function activeGoal(objective: string, now: number) {
   };
 }
 
-async function history(
+const history = Effect.fnUntraced(function* (
   t: TestContext,
   scenarioId:
     | "goals.restore-valid"
@@ -163,19 +173,21 @@ async function history(
   run: (f: {
     file: string;
     enqueue(reply: Reply, held?: boolean): ReturnType<typeof plan>;
-    launch(): Promise<void>;
-    close(): Promise<void>;
+    launch(): Effect.Effect<void>;
+    close(): Effect.Effect<void>;
     rpc(): PiRpcProcess;
-    state(): Promise<Json>;
-    entries(): Promise<Json[]>;
+    state(): Effect.Effect<Json>;
+    entries(): Effect.Effect<Json[]>;
     goals(): Array<{ event: unknown; state: Json }>;
     continuations(): string[];
-    prompt(message: string): Promise<number>;
-    settled(after: number): Promise<void>;
-    notice(): Promise<string>;
-  }) => Promise<void>,
-): Promise<void> {
-  const directory = await createIsolatedGoalDirectory("killeros-goal-restore-");
+    prompt(message: string): Effect.Effect<number>;
+    settled(after: number): Effect.Effect<void>;
+    notice(): Effect.Effect<string>;
+  }) => Effect.Effect<void>,
+) {
+  const directory = yield* createIsolatedGoalDirectory(
+    "killeros-goal-restore-",
+  );
   const agent = path.join(directory, "agent");
   const project = path.join(directory, "project");
   const sessions = path.join(directory, "sessions");
@@ -292,19 +304,21 @@ async function history(
     assert.ok(rpc);
     return rpc;
   };
-  const close = async (): Promise<void> => {
-    if (!rpc) return;
-    const result = await rpc.close();
-    exits.push(result);
-    assert.deepEqual(
-      result,
-      { exit: { code: 0, signal: null }, forced: false },
-      rpc.diagnostics(),
-    );
-    lastDiagnostics = rpc.diagnostics();
-    rpc = undefined;
-  };
-  try {
+  const closeProcess = () =>
+    Effect.gen(function* () {
+      const currentRpc = rpc;
+      if (!currentRpc) return;
+      const result = yield* Effect.promise(() => currentRpc.close());
+      exits.push(result);
+      assert.deepEqual(
+        result,
+        { exit: { code: 0, signal: null }, forced: false },
+        currentRpc.diagnostics(),
+      );
+      lastDiagnostics = currentRpc.diagnostics();
+      rpc = undefined;
+    });
+  const body = Effect.gen(function* () {
     const manager = SessionManager.create(project, sessions);
     manager.appendMessage({
       role: "user",
@@ -332,10 +346,13 @@ async function history(
     file = manager.getSessionFile();
     assert.ok(file);
     const sessionFile = file;
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", resolve);
+        }),
+    );
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     writeFileSync(
@@ -389,10 +406,15 @@ async function history(
       )?.[1];
       if (value !== undefined) env[key] = value;
     }
-    const state = async (): Promise<Json> =>
-      record(
-        (await current().command("get_state", {}, { signal: t.signal })).data,
-      );
+    const state = () =>
+      Effect.gen(function* () {
+        const cli = current();
+        return record(
+          (yield* Effect.promise(() =>
+            cli.command("get_state", {}, { signal: t.signal }),
+          )).data,
+        );
+      });
     const goals = () =>
       SessionManager.open(sessionFile)
         .getBranch()
@@ -406,106 +428,116 @@ async function history(
           const data = record(entry.data);
           return { event: data.event, state: record(data.state) };
         });
-    const prompt = async (message: string): Promise<number> => {
-      const cli = current();
-      const after = cli.currentSequence;
-      const result = await cli.command(
-        "prompt",
-        { message },
-        { signal: t.signal },
-      );
-      assert.equal(
-        record(result.data).disposition,
-        message.startsWith("/") ? "handled" : "started",
-      );
-      return after;
-    };
-    const notice = async (): Promise<string> => {
-      const after = await prompt("/goal");
-      const event = await current().waitFor(
-        (event) =>
-          event.type === "extension_ui_request" &&
-          event.method === "notify" &&
-          typeof event.message === "string" &&
-          /^(?:Goal |No goal is set)/u.test(event.message),
-        { after, signal: t.signal },
-      );
-      assert.equal(typeof event.message, "string");
-      return String(event.message);
-    };
-    await run({
+    const prompt = (message: string) =>
+      Effect.gen(function* () {
+        const cli = current();
+        const after = cli.currentSequence;
+        const result = yield* Effect.promise(() =>
+          cli.command("prompt", { message }, { signal: t.signal }),
+        );
+        assert.equal(
+          record(result.data).disposition,
+          message.startsWith("/") ? "handled" : "started",
+        );
+        return after;
+      });
+    const notice = () =>
+      Effect.gen(function* () {
+        const after = yield* prompt("/goal");
+        const cli = current();
+        const event = yield* Effect.promise(() =>
+          cli.waitFor(
+            (event) =>
+              event.type === "extension_ui_request" &&
+              event.method === "notify" &&
+              typeof event.message === "string" &&
+              /^(?:Goal |No goal is set)/u.test(event.message),
+            { after, signal: t.signal },
+          ),
+        );
+        assert.equal(typeof event.message, "string");
+        return String(event.message);
+      });
+    yield* run({
       file: sessionFile,
       rpc: current,
       state,
       goals,
       prompt,
       notice,
-      close,
+      close: closeProcess,
       enqueue: (reply, held = false) => {
         const item = plan(reply, held);
         plans.push(item);
         return item;
       },
-      launch: async () => {
-        assert.equal(
-          rpc,
-          undefined,
-          "A reopen requires the preceding process to exit first",
-        );
-        launches++;
-        rpc = new PiRpcProcess({
-          cliPath: path.join(
-            root,
-            "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-          ),
-          cwd: project,
-          env,
-          args: [
-            "--mode",
-            "rpc",
-            "--model",
-            "saved-goals/local",
-            "--thinking",
-            "off",
-            "--session",
-            sessionFile,
-            "--offline",
-            "--approve",
-            "--no-context-files",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-mcp",
-            "--no-extensions",
-            "--extension",
-            root,
-          ],
-        });
-        const started = await state();
-        assert.equal(
-          path.resolve(String(started.sessionFile)),
-          path.resolve(sessionFile),
-        );
-        assert.equal(record(started.model).provider, "saved-goals");
-        assert.equal(record(started.model).id, "local");
-        const commands = record(
-          (await current().command("get_commands", {}, { signal: t.signal }))
-            .data,
-        ).commands;
-        assert.ok(
-          records(commands).some(
-            (command) =>
-              command.name === "goal" && command.source === "extension",
-          ),
-        );
-      },
-      entries: async () =>
-        records(
-          record(
-            (await current().command("get_entries", {}, { signal: t.signal }))
-              .data,
-          ).entries,
-        ),
+      launch: () =>
+        Effect.gen(function* () {
+          assert.equal(
+            rpc,
+            undefined,
+            "A reopen requires the preceding process to exit first",
+          );
+          launches++;
+          rpc = new PiRpcProcess({
+            cliPath: path.join(
+              root,
+              "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+            ),
+            cwd: project,
+            env,
+            args: [
+              "--mode",
+              "rpc",
+              "--model",
+              "saved-goals/local",
+              "--thinking",
+              "off",
+              "--session",
+              sessionFile,
+              "--offline",
+              "--approve",
+              "--no-context-files",
+              "--no-skills",
+              "--no-prompt-templates",
+              "--no-themes",
+              "--no-mcp",
+              "--no-extensions",
+              "--extension",
+              root,
+            ],
+          });
+          const started = yield* state();
+          const cli = current();
+          assert.equal(
+            path.resolve(String(started.sessionFile)),
+            path.resolve(sessionFile),
+          );
+          assert.equal(record(started.model).provider, "saved-goals");
+          assert.equal(record(started.model).id, "local");
+          const commands = record(
+            (yield* Effect.promise(() =>
+              cli.command("get_commands", {}, { signal: t.signal }),
+            )).data,
+          ).commands;
+          assert.ok(
+            records(commands).some(
+              (command) =>
+                command.name === "goal" && command.source === "extension",
+            ),
+          );
+        }),
+      entries: () =>
+        Effect.gen(function* () {
+          const cli = current();
+          return records(
+            record(
+              (yield* Effect.promise(() =>
+                cli.command("get_entries", {}, { signal: t.signal }),
+              )).data,
+            ).entries,
+          );
+        }),
       continuations: () =>
         SessionManager.open(sessionFile)
           .getBranch()
@@ -518,95 +550,107 @@ async function history(
             assert.ok(typeof entry.content === "string");
             return [entry.content];
           }),
-      settled: async (after) => {
-        await current().waitFor((event) => event.type === "agent_settled", {
-          after,
-          signal: t.signal,
-        });
-        const settled = await state();
-        assert.equal(settled.isStreaming, false);
-        assert.equal(settled.isCompacting, false);
-        assert.equal(settled.pendingMessageCount, 0);
-        const latest = goals().at(-1);
-        snapshots.push({ label, ...latest });
-        assert.ok(current().retainedRecordCount < 256);
-        current().acknowledge(current().currentSequence);
-      },
+      settled: (after) =>
+        Effect.gen(function* () {
+          const cli = current();
+          yield* Effect.promise(() =>
+            cli.waitFor((event) => event.type === "agent_settled", {
+              after,
+              signal: t.signal,
+            }),
+          );
+          const settled = yield* state();
+          assert.equal(settled.isStreaming, false);
+          assert.equal(settled.isCompacting, false);
+          assert.equal(settled.pendingMessageCount, 0);
+          const latest = goals().at(-1);
+          snapshots.push({ label, ...latest });
+          assert.ok(cli.retainedRecordCount < 256);
+          cli.acknowledge(cli.currentSequence);
+        }),
     });
     assert.deepEqual(faults, []);
-  } catch (error) {
-    failure = error;
-  } finally {
+  });
+  const outcome = yield* Effect.exit(body);
+  if (Exit.isFailure(outcome)) failure = Cause.squash(outcome.cause);
+  {
     for (const item of plans) item.release.release();
-    try {
-      await close();
-    } catch (error) {
-      cleanupFailures.push(error);
-    }
+    const closeOutcome = yield* Effect.exit(closeProcess());
+    if (Exit.isFailure(closeOutcome))
+      cleanupFailures.push(Cause.squash(closeOutcome.cause));
     server.closeAllConnections();
-    try {
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-    } catch (error) {
-      cleanupFailures.push(error);
-    }
-    await Promise.all(handlers);
-    try {
-      assert.equal(
-        launches,
-        expected.launches,
-        `${label}: exact fresh process count`,
-      );
-      assert.equal(
-        requests.length,
-        expected.requests,
-        `${label}: final provider count after orderly exit`,
-      );
-      assert.equal(
-        plans.length,
-        requests.length,
-        `${label}: every scripted response was exercised`,
-      );
-      assert.deepEqual(faults, []);
-    } catch (error) {
-      cleanupFailures.push(error);
-    }
+    const serverCloseOutcome = yield* Effect.exit(
+      Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) =>
+            server.close((error) => (error ? reject(error) : resolve())),
+          ),
+      ),
+    );
+    if (Exit.isFailure(serverCloseOutcome))
+      cleanupFailures.push(Cause.squash(serverCloseOutcome.cause));
+    yield* Effect.promise(() => Promise.all(handlers));
+    const finalCountsOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        assert.equal(
+          launches,
+          expected.launches,
+          `${label}: exact fresh process count`,
+        );
+        assert.equal(
+          requests.length,
+          expected.requests,
+          `${label}: final provider count after orderly exit`,
+        );
+        assert.equal(
+          plans.length,
+          requests.length,
+          `${label}: every scripted response was exercised`,
+        );
+        assert.deepEqual(faults, []);
+      }),
+    );
+    if (Exit.isFailure(finalCountsOutcome))
+      cleanupFailures.push(Cause.squash(finalCountsOutcome.cause));
     if (failure !== undefined || cleanupFailures.length > 0) {
       const reportDirectory = mkdtempSync(
         path.join(root, "node_modules", ".killeros-goal-restore-failure-"),
       );
-      try {
-        throwScenarioFailure({
-          directory: reportDirectory,
-          message: `${scenarioId}/${label} failed`,
-          errors: [failure, ...cleanupFailures].filter(
-            (error) => error !== undefined,
-          ),
-          diagnostics: JSON.stringify({
-            label,
-            launches,
-            requests: requests.map((body) => ({
-              model: body.model,
-              roles: records(body.messages).map((m) => m.role),
-            })),
-            faults,
-            snapshots,
-            exits,
-            rpc: rpc?.diagnostics() ?? lastDiagnostics,
-            session:
-              file && existsSync(file)
-                ? readFileSync(file, "utf8").slice(-8_000)
-                : null,
-          }),
-        });
-      } catch (error) {
-        failure = error;
-      }
+      const reportOutcome = yield* Effect.exit(
+        Effect.gen(function* () {
+          throwScenarioFailure({
+            directory: reportDirectory,
+            message: `${scenarioId}/${label} failed`,
+            errors: [failure, ...cleanupFailures].filter(
+              (error) => error !== undefined,
+            ),
+            diagnostics: JSON.stringify({
+              label,
+              launches,
+              requests: requests.map((body) => ({
+                model: body.model,
+                roles: records(body.messages).map((m) => m.role),
+              })),
+              faults,
+              snapshots,
+              exits,
+              rpc: rpc?.diagnostics() ?? lastDiagnostics,
+              session:
+                file && existsSync(file)
+                  ? readFileSync(file, "utf8").slice(-8_000)
+                  : null,
+            }),
+          });
+        }),
+      );
+      if (Exit.isFailure(reportOutcome))
+        failure = Cause.squash(reportOutcome.cause);
     }
-    try {
-      await removeDirectoryEventually(directory);
-    } catch (error) {
+    const removeOutcome = yield* Effect.exit(
+      Effect.promise(() => removeDirectoryEventually(directory)),
+    );
+    if (Exit.isFailure(removeOutcome)) {
+      const error = Cause.squash(removeOutcome.cause);
       if (failure !== undefined)
         throw new AggregateError(
           [failure, error],
@@ -630,485 +674,540 @@ async function history(
       }),
     );
   }
-}
+});
 
 test(
   "valid saved goals restore and resume without losing identity (active-current-branch)",
   { timeout: 180_000 },
-  async (t) => {
-    const now = Date.now();
-    const active = activeGoal("Finish the saved task", now);
-    await history(
-      t,
-      "goals.restore-valid",
-      "active-current-branch",
-      { launches: 1, requests: 1 },
-      (manager) => {
-        const selected = savedGoal(manager, "turn", {
-          ...active,
-          completionCheck: {
-            kind: "named-command",
-            name: "quality",
-            configHash: "a".repeat(64),
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const now = Date.now();
+        const active = activeGoal("Finish the saved task", now);
+        yield* history(
+          t,
+          "goals.restore-valid",
+          "active-current-branch",
+          { launches: 1, requests: 1 },
+          (manager) => {
+            const selected = savedGoal(manager, "turn", {
+              ...active,
+              completionCheck: {
+                kind: "named-command",
+                name: "quality",
+                configHash: "a".repeat(64),
+              },
+            });
+            savedGoal(manager, "replace", {
+              ...active,
+              objective: "Abandoned branch objective must not resume",
+            });
+            manager.branch(selected);
+            manager.appendSessionInfo("Current branch retained");
           },
-        });
-        savedGoal(manager, "replace", {
-          ...active,
-          objective: "Abandoned branch objective must not resume",
-        });
-        manager.branch(selected);
-        manager.appendSessionInfo("Current branch retained");
-      },
-      async (f) => {
-        const request = f.enqueue({ kind: "stop" }, true);
-        await f.launch();
-        await reached(
-          request.started.promise,
-          t.signal,
-          "restored active request",
+          (f) =>
+            Effect.gen(function* () {
+              const request = f.enqueue({ kind: "stop" }, true);
+              yield* f.launch();
+              yield* reached(
+                request.started.promise,
+                t.signal,
+                "restored active request",
+              );
+              const status = yield* f.notice();
+              assert.match(status, /Goal active · 3\/4 turns/u);
+              assert.match(status, /Finish the saved task/u);
+              assert.doesNotMatch(status, /Check:/u);
+              assert.equal(f.continuations().length, 1);
+              assert.match(
+                f.continuations()[0] ?? "",
+                /Finish the saved task/u,
+              );
+              assert.doesNotMatch(
+                JSON.stringify(request.body),
+                /Abandoned branch objective must not resume/u,
+              );
+              const turn = f.goals().at(-1);
+              assert.equal(turn?.event, "turn");
+              assert.equal(turn?.state.status, "active");
+              assert.equal(turn?.state.turns, 3);
+              assert.equal(turn?.state.maxTurns, 4);
+              assert.equal(turn?.state.createdAt, active.createdAt);
+              request.release.release();
+              yield* f.settled(0);
+              assert.equal(
+                f.continuations().length,
+                1,
+                "No unaccepted second turn is dispatched",
+              );
+            }),
         );
-        const status = await f.notice();
-        assert.match(status, /Goal active · 3\/4 turns/u);
-        assert.match(status, /Finish the saved task/u);
-        assert.doesNotMatch(status, /Check:/u);
-        assert.equal(f.continuations().length, 1);
-        assert.match(f.continuations()[0] ?? "", /Finish the saved task/u);
-        assert.doesNotMatch(
-          JSON.stringify(request.body),
-          /Abandoned branch objective must not resume/u,
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.restore-valid",
+            histories: 1,
+            piLaunches: 1,
+            providerRequests: 1,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
         );
-        const turn = f.goals().at(-1);
-        assert.equal(turn?.event, "turn");
-        assert.equal(turn?.state.status, "active");
-        assert.equal(turn?.state.turns, 3);
-        assert.equal(turn?.state.maxTurns, 4);
-        assert.equal(turn?.state.createdAt, active.createdAt);
-        request.release.release();
-        await f.settled(0);
-        assert.equal(
-          f.continuations().length,
-          1,
-          "No unaccepted second turn is dispatched",
-        );
-      },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.restore-valid",
-        histories: 1,
-        piLaunches: 1,
-        providerRequests: 1,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
       }),
-    );
-  },
+    ),
 );
 
 test(
   "valid saved goals restore and resume without losing identity (edited-active)",
   { timeout: 180_000 },
-  async (t) => {
-    const now = Date.now();
-    const active = activeGoal("Finish the saved task", now);
-    const oldObjective = "Finish the original saved task";
-    const newObjective = "Finish the edited saved task";
-    await history(
-      t,
-      "goals.restore-valid",
-      "edited-active",
-      { launches: 1, requests: 1 },
-      (manager) => {
-        savedGoal(manager, "set", {
-          ...activeGoal(oldObjective, now),
-          revision: 1,
-          updatedAt: now - 50_000,
-        });
-        savedGoal(manager, "edit", {
-          ...activeGoal(newObjective, now),
-          revision: 2,
-          blockedAuditStartTurn: 2,
-        });
-      },
-      async (f) => {
-        const request = f.enqueue({ kind: "stop" }, true);
-        await f.launch();
-        await reached(
-          request.started.promise,
-          t.signal,
-          "edited active request",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const now = Date.now();
+        const active = activeGoal("Finish the saved task", now);
+        const oldObjective = "Finish the original saved task";
+        const newObjective = "Finish the edited saved task";
+        yield* history(
+          t,
+          "goals.restore-valid",
+          "edited-active",
+          { launches: 1, requests: 1 },
+          (manager) => {
+            savedGoal(manager, "set", {
+              ...activeGoal(oldObjective, now),
+              revision: 1,
+              updatedAt: now - 50_000,
+            });
+            savedGoal(manager, "edit", {
+              ...activeGoal(newObjective, now),
+              revision: 2,
+              blockedAuditStartTurn: 2,
+            });
+          },
+          (f) =>
+            Effect.gen(function* () {
+              const request = f.enqueue({ kind: "stop" }, true);
+              yield* f.launch();
+              yield* reached(
+                request.started.promise,
+                t.signal,
+                "edited active request",
+              );
+              const continuation = f.continuations();
+              assert.equal(continuation.length, 1);
+              assert.match(
+                continuation[0] ?? "",
+                /Finish the edited saved task/u,
+              );
+              assert.doesNotMatch(
+                continuation[0] ?? "",
+                /Finish the original saved task/u,
+              );
+              assert.match(
+                JSON.stringify(request.body),
+                /Finish the edited saved task/u,
+              );
+              assert.doesNotMatch(
+                JSON.stringify(request.body),
+                /Finish the original saved task/u,
+              );
+              const restored = f.goals().at(-1);
+              assert.equal(restored?.event, "turn");
+              assert.equal(restored?.state.status, "active");
+              assert.equal(restored?.state.objective, newObjective);
+              assert.equal(restored?.state.turns, 3);
+              assert.equal(restored?.state.maxTurns, 4);
+              assert.equal(restored?.state.createdAt, active.createdAt);
+              request.release.release();
+              yield* f.settled(0);
+            }),
         );
-        const continuation = f.continuations();
-        assert.equal(continuation.length, 1);
-        assert.match(continuation[0] ?? "", /Finish the edited saved task/u);
-        assert.doesNotMatch(
-          continuation[0] ?? "",
-          /Finish the original saved task/u,
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.restore-valid",
+            histories: 1,
+            piLaunches: 1,
+            providerRequests: 1,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
         );
-        assert.match(
-          JSON.stringify(request.body),
-          /Finish the edited saved task/u,
-        );
-        assert.doesNotMatch(
-          JSON.stringify(request.body),
-          /Finish the original saved task/u,
-        );
-        const restored = f.goals().at(-1);
-        assert.equal(restored?.event, "turn");
-        assert.equal(restored?.state.status, "active");
-        assert.equal(restored?.state.objective, newObjective);
-        assert.equal(restored?.state.turns, 3);
-        assert.equal(restored?.state.maxTurns, 4);
-        assert.equal(restored?.state.createdAt, active.createdAt);
-        request.release.release();
-        await f.settled(0);
-      },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.restore-valid",
-        histories: 1,
-        piLaunches: 1,
-        providerRequests: 1,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
       }),
-    );
-  },
+    ),
 );
 
 test(
   "valid saved goals restore and resume without losing identity (pause-reason-clearing)",
   { timeout: 180_000 },
-  async (t) => {
-    await history(
-      t,
-      "goals.restore-valid",
-      "pause-reason-clearing",
-      { launches: 1, requests: 4 },
-      () => {},
-      async (f) => {
-        f.enqueue({ kind: "stop" });
-        await f.launch();
-        await f.settled(await f.prompt("/goal Finish after resuming"));
-        assert.equal(f.goals().at(-1)?.state.stopReason, "no turn decision");
-        const resumed = f.enqueue({ kind: "stop" }, true);
-        const after = await f.prompt("/goal resume");
-        await reached(resumed.started.promise, t.signal, "resumed request");
-        assert.equal(f.goals().at(-1)?.state.stopReason, undefined);
-        await f.prompt("/goal pause");
-        await reached(
-          resumed.closed.promise,
-          t.signal,
-          "paused request closure",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* history(
+          t,
+          "goals.restore-valid",
+          "pause-reason-clearing",
+          { launches: 1, requests: 4 },
+          () => {},
+          (f) =>
+            Effect.gen(function* () {
+              f.enqueue({ kind: "stop" });
+              yield* f.launch();
+              yield* f.settled(yield* f.prompt("/goal Finish after resuming"));
+              assert.equal(
+                f.goals().at(-1)?.state.stopReason,
+                "no turn decision",
+              );
+              const resumed = f.enqueue({ kind: "stop" }, true);
+              const after = yield* f.prompt("/goal resume");
+              yield* reached(
+                resumed.started.promise,
+                t.signal,
+                "resumed request",
+              );
+              assert.equal(f.goals().at(-1)?.state.stopReason, undefined);
+              yield* f.prompt("/goal pause");
+              yield* reached(
+                resumed.closed.promise,
+                t.signal,
+                "paused request closure",
+              );
+              assert.equal(f.goals().at(-1)?.state.status, "paused");
+              assert.equal(f.goals().at(-1)?.state.stopReason, undefined);
+              resumed.release.release();
+              yield* f.settled(after);
+              f.enqueue({
+                kind: "complete",
+                evidence: "Verified after resume",
+              });
+              f.enqueue({ kind: "stop" });
+              yield* f.settled(yield* f.prompt("/goal resume"));
+              assert.equal(f.goals().at(-1)?.state.status, "complete");
+              assert.equal(f.goals().at(-1)?.state.stopReason, undefined);
+            }),
         );
-        assert.equal(f.goals().at(-1)?.state.status, "paused");
-        assert.equal(f.goals().at(-1)?.state.stopReason, undefined);
-        resumed.release.release();
-        await f.settled(after);
-        f.enqueue({ kind: "complete", evidence: "Verified after resume" });
-        f.enqueue({ kind: "stop" });
-        await f.settled(await f.prompt("/goal resume"));
-        assert.equal(f.goals().at(-1)?.state.status, "complete");
-        assert.equal(f.goals().at(-1)?.state.stopReason, undefined);
-      },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.restore-valid",
-        histories: 1,
-        piLaunches: 1,
-        providerRequests: 4,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.restore-valid",
+            histories: 1,
+            piLaunches: 1,
+            providerRequests: 4,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
+        );
       }),
-    );
-  },
+    ),
 );
 
 test(
   "valid saved goals restore and resume without losing identity (truncated-provider-error)",
   { timeout: 180_000 },
-  async (t) => {
-    await history(
-      t,
-      "goals.restore-valid",
-      "truncated-provider-error",
-      { launches: 2, requests: 1 },
-      () => {},
-      async (f) => {
-        const result = "x".repeat(1_999);
-        f.enqueue({ kind: "error", message: result + " provider failure" });
-        await f.launch();
-        await f.settled(
-          await f.prompt("/goal Keep the goal after a provider failure"),
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* history(
+          t,
+          "goals.restore-valid",
+          "truncated-provider-error",
+          { launches: 2, requests: 1 },
+          () => {},
+          (f) =>
+            Effect.gen(function* () {
+              const result = "x".repeat(1_999);
+              f.enqueue({
+                kind: "error",
+                message: result + " provider failure",
+              });
+              yield* f.launch();
+              yield* f.settled(
+                yield* f.prompt("/goal Keep the goal after a provider failure"),
+              );
+              const saved = f.goals().at(-1);
+              assert.equal(saved?.state.status, "paused");
+              assert.equal(saved?.state.result, result);
+              assert.equal(saved?.state.stopReason, result);
+              const assistant = (yield* f.entries())
+                .filter(
+                  (entry) =>
+                    entry.type === "message" &&
+                    record(entry.message).role === "assistant",
+                )
+                .at(-1);
+              assert.equal(record(assistant?.message).stopReason, "error");
+              assert.equal(
+                record(assistant?.message).errorMessage,
+                result + " provider failure",
+              );
+              yield* f.close();
+              yield* f.launch();
+              assert.deepEqual(
+                f.goals().at(-1),
+                saved,
+                "The exact bounded error state survives a fresh process",
+              );
+              assert.match(yield* f.notice(), /Goal paused/u);
+              const state = yield* f.state();
+              assert.equal(state.isStreaming, false);
+              assert.equal(state.isCompacting, false);
+              assert.equal(state.pendingMessageCount, 0);
+              assert.equal(f.continuations().length, 1);
+            }),
         );
-        const saved = f.goals().at(-1);
-        assert.equal(saved?.state.status, "paused");
-        assert.equal(saved?.state.result, result);
-        assert.equal(saved?.state.stopReason, result);
-        const assistant = (await f.entries())
-          .filter(
-            (entry) =>
-              entry.type === "message" &&
-              record(entry.message).role === "assistant",
-          )
-          .at(-1);
-        assert.equal(record(assistant?.message).stopReason, "error");
-        assert.equal(
-          record(assistant?.message).errorMessage,
-          result + " provider failure",
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.restore-valid",
+            histories: 1,
+            piLaunches: 2,
+            providerRequests: 1,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
         );
-        await f.close();
-        await f.launch();
-        assert.deepEqual(
-          f.goals().at(-1),
-          saved,
-          "The exact bounded error state survives a fresh process",
-        );
-        assert.match(await f.notice(), /Goal paused/u);
-        const state = await f.state();
-        assert.equal(state.isStreaming, false);
-        assert.equal(state.isCompacting, false);
-        assert.equal(state.pendingMessageCount, 0);
-        assert.equal(f.continuations().length, 1);
-      },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.restore-valid",
-        histories: 1,
-        piLaunches: 2,
-        providerRequests: 1,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
       }),
-    );
-  },
+    ),
 );
 
 test(
   "valid saved goals restore and resume without losing identity (exhausted)",
   { timeout: 180_000 },
-  async (t) => {
-    const now = Date.now();
-    await history(
-      t,
-      "goals.restore-valid",
-      "exhausted",
-      { launches: 1, requests: 0 },
-      (manager) => {
-        savedGoal(manager, "turn", {
-          ...activeGoal("Do not start another turn", now),
-          turns: 2,
-          maxTurns: 2,
-        });
-      },
-      async (f) => {
-        await f.launch();
-        assert.match(await f.notice(), /Goal paused/u);
-        assert.equal(f.goals().at(-1)?.event, "limit");
-        assert.equal(f.goals().at(-1)?.state.status, "paused");
-        assert.equal(f.continuations().length, 0);
-        assert.equal((await f.state()).pendingMessageCount, 0);
-      },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.restore-valid",
-        histories: 1,
-        piLaunches: 1,
-        providerRequests: 0,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const now = Date.now();
+        yield* history(
+          t,
+          "goals.restore-valid",
+          "exhausted",
+          { launches: 1, requests: 0 },
+          (manager) => {
+            savedGoal(manager, "turn", {
+              ...activeGoal("Do not start another turn", now),
+              turns: 2,
+              maxTurns: 2,
+            });
+          },
+          (f) =>
+            Effect.gen(function* () {
+              yield* f.launch();
+              assert.match(yield* f.notice(), /Goal paused/u);
+              assert.equal(f.goals().at(-1)?.event, "limit");
+              assert.equal(f.goals().at(-1)?.state.status, "paused");
+              assert.equal(f.continuations().length, 0);
+              assert.equal((yield* f.state()).pendingMessageCount, 0);
+            }),
+        );
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.restore-valid",
+            histories: 1,
+            piLaunches: 1,
+            providerRequests: 0,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
+        );
       }),
-    );
-  },
+    ),
 );
 
 test(
   "valid saved goals restore and resume without losing identity (legacy-checkpoint)",
   { timeout: 180_000 },
-  async (t) => {
-    const now = Date.now();
-    await history(
-      t,
-      "goals.restore-valid",
-      "legacy-checkpoint",
-      { launches: 1, requests: 0 },
-      (manager) => {
-        savedGoal(manager, "checkpoint", {
-          version: 1,
-          revision: 3,
-          objective: "Resume the checkpointed task",
-          status: "active",
-          createdAt: now - 60_000,
-          updatedAt: now - 10_000,
-          activeMilliseconds: 50_000,
-          turns: 2,
-          baselineTokens: 0,
-        });
-      },
-      async (f) => {
-        await f.launch();
-        const status = await f.notice();
-        assert.match(status, /Goal paused/u);
-        assert.match(status, /no turn decision/u);
-        assert.equal(f.goals().at(-1)?.event, "error");
-        assert.equal(f.goals().at(-1)?.state.status, "paused");
-        assert.equal(f.continuations().length, 0);
-        assert.equal((await f.state()).pendingMessageCount, 0);
-      },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.restore-valid",
-        histories: 1,
-        piLaunches: 1,
-        providerRequests: 0,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const now = Date.now();
+        yield* history(
+          t,
+          "goals.restore-valid",
+          "legacy-checkpoint",
+          { launches: 1, requests: 0 },
+          (manager) => {
+            savedGoal(manager, "checkpoint", {
+              version: 1,
+              revision: 3,
+              objective: "Resume the checkpointed task",
+              status: "active",
+              createdAt: now - 60_000,
+              updatedAt: now - 10_000,
+              activeMilliseconds: 50_000,
+              turns: 2,
+              baselineTokens: 0,
+            });
+          },
+          (f) =>
+            Effect.gen(function* () {
+              yield* f.launch();
+              const status = yield* f.notice();
+              assert.match(status, /Goal paused/u);
+              assert.match(status, /no turn decision/u);
+              assert.equal(f.goals().at(-1)?.event, "error");
+              assert.equal(f.goals().at(-1)?.state.status, "paused");
+              assert.equal(f.continuations().length, 0);
+              assert.equal((yield* f.state()).pendingMessageCount, 0);
+            }),
+        );
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.restore-valid",
+            histories: 1,
+            piLaunches: 1,
+            providerRequests: 0,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
+        );
       }),
-    );
-  },
+    ),
 );
 
 test(
   "valid saved goals restore and resume without losing identity (completed-reopen)",
   { timeout: 180_000 },
-  async (t) => {
-    const objective =
-      "Verify the installed CLI persists a model-issued goal decision";
-    const evidence =
-      "The scripted model completed the goal and the saved entry survived reopening.";
-    await history(
-      t,
-      "goals.restore-valid",
-      "completed-reopen",
-      { launches: 2, requests: 2 },
-      () => {},
-      async (f) => {
-        const decision = f.enqueue({ kind: "complete", evidence });
-        const followup = f.enqueue({ kind: "stop" });
-        await f.launch();
-        await f.settled(await f.prompt(`/goal ${objective}`));
-        assert.ok(
-          records(decision.body?.tools).some(
-            (tool) => record(tool.function).name === "killeros_goal_update",
-          ),
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const objective =
+          "Verify the installed CLI persists a model-issued goal decision";
+        const evidence =
+          "The scripted model completed the goal and the saved entry survived reopening.";
+        yield* history(
+          t,
+          "goals.restore-valid",
+          "completed-reopen",
+          { launches: 2, requests: 2 },
+          () => {},
+          (f) =>
+            Effect.gen(function* () {
+              const decision = f.enqueue({ kind: "complete", evidence });
+              const followup = f.enqueue({ kind: "stop" });
+              yield* f.launch();
+              yield* f.settled(yield* f.prompt(`/goal ${objective}`));
+              assert.ok(
+                records(decision.body?.tools).some(
+                  (tool) =>
+                    record(tool.function).name === "killeros_goal_update",
+                ),
+              );
+              assert.match(
+                JSON.stringify(decision.body?.messages),
+                /Verify the installed CLI persists a model-issued goal decision/u,
+              );
+              assert.ok(
+                records(followup.body?.messages).some(
+                  (message) =>
+                    message.role === "tool" &&
+                    JSON.stringify(message.content).includes(
+                      "Goal marked complete (model-reported)",
+                    ),
+                ),
+              );
+              const tool = (yield* f.entries())
+                .filter(
+                  (entry) =>
+                    entry.type === "message" &&
+                    record(entry.message).role === "toolResult",
+                )
+                .at(-1);
+              assert.equal(record(tool?.message).isError, false);
+              const saved = f.goals().at(-1);
+              assert.equal(saved?.event, "complete");
+              assert.equal(saved?.state.status, "complete");
+              assert.equal(saved?.state.objective, objective);
+              assert.equal(saved?.state.turns, 1);
+              assert.equal(record(saved?.state.lastDecision).kind, "complete");
+              yield* f.close();
+              yield* f.launch();
+              assert.deepEqual(f.goals().at(-1), saved);
+              const status = yield* f.notice();
+              assert.match(status, /Goal complete/u);
+              assert.match(status, /Completion · model-reported/u);
+              assert.ok(status.includes(evidence));
+              const state = yield* f.state();
+              assert.equal(state.isStreaming, false);
+              assert.equal(state.isCompacting, false);
+              assert.equal(state.pendingMessageCount, 0);
+              assert.equal(f.continuations().length, 1);
+            }),
         );
-        assert.match(
-          JSON.stringify(decision.body?.messages),
-          /Verify the installed CLI persists a model-issued goal decision/u,
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.restore-valid",
+            histories: 1,
+            piLaunches: 2,
+            providerRequests: 2,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
         );
-        assert.ok(
-          records(followup.body?.messages).some(
-            (message) =>
-              message.role === "tool" &&
-              JSON.stringify(message.content).includes(
-                "Goal marked complete (model-reported)",
-              ),
-          ),
-        );
-        const tool = (await f.entries())
-          .filter(
-            (entry) =>
-              entry.type === "message" &&
-              record(entry.message).role === "toolResult",
-          )
-          .at(-1);
-        assert.equal(record(tool?.message).isError, false);
-        const saved = f.goals().at(-1);
-        assert.equal(saved?.event, "complete");
-        assert.equal(saved?.state.status, "complete");
-        assert.equal(saved?.state.objective, objective);
-        assert.equal(saved?.state.turns, 1);
-        assert.equal(record(saved?.state.lastDecision).kind, "complete");
-        await f.close();
-        await f.launch();
-        assert.deepEqual(f.goals().at(-1), saved);
-        const status = await f.notice();
-        assert.match(status, /Goal complete/u);
-        assert.match(status, /Completion · model-reported/u);
-        assert.ok(status.includes(evidence));
-        const state = await f.state();
-        assert.equal(state.isStreaming, false);
-        assert.equal(state.isCompacting, false);
-        assert.equal(state.pendingMessageCount, 0);
-        assert.equal(f.continuations().length, 1);
-      },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.restore-valid",
-        histories: 1,
-        piLaunches: 2,
-        providerRequests: 2,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
       }),
-    );
-  },
+    ),
 );
 
 test(
   "a native provider failure saves a sanitized paused goal and one error notification",
   { timeout: 30_000 },
-  async (t) => {
-    await history(
-      t,
-      "goals.provider-error",
-      "sanitized-provider-error",
-      { launches: 1, requests: 1 },
-      () => {},
-      async (f) => {
-        const raw = "\x1b]2;owned\x07\x1b[31mprovider\x1b[0m\0 unavailable";
-        f.enqueue({ kind: "error", message: raw });
-        await f.launch();
-        const cursor = await f.prompt("/goal Recover the deployment");
-        const notifications: Json[] = [];
-        await f.rpc().waitFor(
-          (event) => {
-            if (
-              event.type === "extension_ui_request" &&
-              event.method === "notify" &&
-              event.notifyType === "error"
-            ) {
-              notifications.push({
-                message: event.message,
-                type: event.notifyType,
-              });
-            }
-            return event.type === "agent_settled";
-          },
-          { after: cursor, signal: t.signal },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* history(
+          t,
+          "goals.provider-error",
+          "sanitized-provider-error",
+          { launches: 1, requests: 1 },
+          () => {},
+          (f) =>
+            Effect.gen(function* () {
+              const raw =
+                "\x1b]2;owned\x07\x1b[31mprovider\x1b[0m\0 unavailable";
+              f.enqueue({ kind: "error", message: raw });
+              yield* f.launch();
+              const cursor = yield* f.prompt("/goal Recover the deployment");
+              const notifications: Json[] = [];
+              yield* Effect.promise(() =>
+                f.rpc().waitFor(
+                  (event) => {
+                    if (
+                      event.type === "extension_ui_request" &&
+                      event.method === "notify" &&
+                      event.notifyType === "error"
+                    ) {
+                      notifications.push({
+                        message: event.message,
+                        type: event.notifyType,
+                      });
+                    }
+                    return event.type === "agent_settled";
+                  },
+                  { after: cursor, signal: t.signal },
+                ),
+              );
+              assert.deepEqual(notifications, [
+                {
+                  message:
+                    "Goal paused: provider unavailable\nRun /goal resume after resolving the problem.",
+                  type: "error",
+                },
+              ]);
+              yield* f.settled(cursor);
+              const saved = f.goals().at(-1);
+              assert.equal(saved?.event, "error");
+              assert.equal(saved?.state.status, "paused");
+              assert.equal(saved?.state.result, "provider unavailable");
+              assert.equal(saved?.state.stopReason, "provider unavailable");
+              assert.equal(f.continuations().length, 1);
+              const assistant = (yield* f.entries())
+                .filter(
+                  (entry) =>
+                    entry.type === "message" &&
+                    record(entry.message).role === "assistant",
+                )
+                .at(-1);
+              assert.equal(record(assistant?.message).stopReason, "error");
+              assert.equal(record(assistant?.message).errorMessage, raw);
+            }),
         );
-        assert.deepEqual(notifications, [
-          {
-            message:
-              "Goal paused: provider unavailable\nRun /goal resume after resolving the problem.",
-            type: "error",
-          },
-        ]);
-        await f.settled(cursor);
-        const saved = f.goals().at(-1);
-        assert.equal(saved?.event, "error");
-        assert.equal(saved?.state.status, "paused");
-        assert.equal(saved?.state.result, "provider unavailable");
-        assert.equal(saved?.state.stopReason, "provider unavailable");
-        assert.equal(f.continuations().length, 1);
-        const assistant = (await f.entries())
-          .filter(
-            (entry) =>
-              entry.type === "message" &&
-              record(entry.message).role === "assistant",
-          )
-          .at(-1);
-        assert.equal(record(assistant?.message).stopReason, "error");
-        assert.equal(record(assistant?.message).errorMessage, raw);
-      },
-    );
-  },
+      }),
+    ),
 );
 
 const restoreValidationVectors = (() => {
@@ -1256,43 +1355,46 @@ const restoreValidationVectors = (() => {
   return vectors;
 })();
 
-test("the saved goal parser rejects every malformed vector and accepts every legacy shape", (t) => {
-  assert.equal(restoreValidationVectors.length, 20);
-  assert.equal(
-    new Set(restoreValidationVectors.map((vector) => vector.label)).size,
-    20,
-    "Vector labels are distinct",
-  );
-  for (const vector of restoreValidationVectors) {
-    const parsed = parseGoalState(vector.state);
-    if (!vector.valid) {
-      assert.equal(parsed, undefined, `${vector.label} must be rejected`);
-      continue;
-    }
-    assert.ok(parsed, `${vector.label} must be accepted`);
-    assert.equal(parsed.objective, vector.state.objective, vector.label);
-    assert.deepEqual(
-      parsed.verification,
-      vector.state.verification,
-      `${vector.label} keeps its file proof`,
-    );
-    assert.equal(parsed.maxTurns, vector.state.maxTurns, vector.label);
-    assert.ok(
-      !Object.hasOwn(parsed, "completionCheck"),
-      `${vector.label} drops the retired completion check`,
-    );
-  }
-  t.diagnostic(
-    JSON.stringify({
-      scenarioId: "goals.restore-validation",
-      validationVectors: 20,
-      piLaunches: 2,
-      providerRequests: 2,
-      fixtureGitLaunches: 0,
-      nestedChildAccounting: "pending",
+test("the saved goal parser rejects every malformed vector and accepts every legacy shape", (t) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      assert.equal(restoreValidationVectors.length, 20);
+      assert.equal(
+        new Set(restoreValidationVectors.map((vector) => vector.label)).size,
+        20,
+        "Vector labels are distinct",
+      );
+      for (const vector of restoreValidationVectors) {
+        const parsed = parseGoalState(vector.state);
+        if (!vector.valid) {
+          assert.equal(parsed, undefined, `${vector.label} must be rejected`);
+          continue;
+        }
+        assert.ok(parsed, `${vector.label} must be accepted`);
+        assert.equal(parsed.objective, vector.state.objective, vector.label);
+        assert.deepEqual(
+          parsed.verification,
+          vector.state.verification,
+          `${vector.label} keeps its file proof`,
+        );
+        assert.equal(parsed.maxTurns, vector.state.maxTurns, vector.label);
+        assert.ok(
+          !Object.hasOwn(parsed, "completionCheck"),
+          `${vector.label} drops the retired completion check`,
+        );
+      }
+      t.diagnostic(
+        JSON.stringify({
+          scenarioId: "goals.restore-validation",
+          validationVectors: 20,
+          piLaunches: 2,
+          providerRequests: 2,
+          fixtureGitLaunches: 0,
+          nestedChildAccounting: "pending",
+        }),
+      );
     }),
-  );
-});
+  ));
 
 for (const vector of restoreValidationVectors.filter((candidate) =>
   ["contradiction-1", "legacy-check"].includes(candidate.label),
@@ -1300,290 +1402,327 @@ for (const vector of restoreValidationVectors.filter((candidate) =>
   test(
     `malformed saved goals and unsafe reports fail closed before dispatch (${vector.label})`,
     { timeout: 60_000 },
-    async (t) => {
-      const probeRejectedGoal =
-        vector.label.startsWith("contradiction-") ||
-        ["unsafe-revision", "unsafe-turns", "unsafe-duration"].includes(
-          vector.label,
-        );
-      await history(
-        t,
-        "goals.restore-validation",
-        vector.label,
-        { launches: 1, requests: vector.valid || probeRejectedGoal ? 1 : 0 },
-        (manager) => {
-          savedGoal(manager, "checkpoint", vector.state);
-        },
-        async (f) => {
-          const request = vector.valid
-            ? f.enqueue({ kind: "stop" }, true)
-            : undefined;
-          await f.launch();
-          if (request) {
-            await reached(
-              request.started.promise,
-              t.signal,
-              `${vector.label} restored request`,
+    (t) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const probeRejectedGoal =
+            vector.label.startsWith("contradiction-") ||
+            ["unsafe-revision", "unsafe-turns", "unsafe-duration"].includes(
+              vector.label,
             );
-            assert.match(await f.notice(), /Goal active/u, vector.label);
-            assert.equal(f.continuations().length, 1, vector.label);
-            assert.equal(
-              f.goals().at(-1)?.state.objective,
-              vector.state.objective,
-            );
-            if (vector.label.startsWith("legacy-"))
-              assert.doesNotMatch(await f.notice(), /Check:/u);
-            if (vector.label === "absolute-baseline")
-              assert.deepEqual(
-                f.goals().at(-1)?.state.verification,
-                vector.state.verification,
-              );
-            request.release.release();
-            await f.settled(0);
-          } else {
-            assert.match(await f.notice(), /No goal is set/u, vector.label);
-            assert.equal(f.continuations().length, 0, vector.label);
-            assert.deepEqual(
-              f.goals(),
-              [{ event: "checkpoint", state: vector.state }],
-              "Rejected state must not be rewritten as accepted state",
-            );
-            const state = await f.state();
-            assert.equal(state.isStreaming, false);
-            assert.equal(state.isCompacting, false);
-            assert.equal(state.pendingMessageCount, 0);
-            if (probeRejectedGoal) {
-              const probe = f.enqueue({ kind: "stop" }, true);
-              const after = await f.prompt(
-                "Inspect this session after rejecting the malformed saved goal",
-              );
-              await reached(
-                probe.started.promise,
-                t.signal,
-                `${vector.label} ordinary request`,
-              );
-              assert.ok(
-                !records(probe.body?.tools).some(
-                  (tool) =>
-                    record(tool.function).name === "killeros_goal_update",
-                ),
-                `${vector.label}: rejected saved state must not authorize the goal tool on ordinary work`,
-              );
-              probe.release.release();
-              await f.settled(after);
-              assert.deepEqual(
-                f.goals(),
-                [{ event: "checkpoint", state: vector.state }],
-                `${vector.label}: ordinary work must preserve the rejected checkpoint`,
-              );
-              assert.equal(f.continuations().length, 0, vector.label);
-            }
-          }
-        },
-      );
-    },
+          yield* history(
+            t,
+            "goals.restore-validation",
+            vector.label,
+            {
+              launches: 1,
+              requests: vector.valid || probeRejectedGoal ? 1 : 0,
+            },
+            (manager) => {
+              savedGoal(manager, "checkpoint", vector.state);
+            },
+            (f) =>
+              Effect.gen(function* () {
+                const request = vector.valid
+                  ? f.enqueue({ kind: "stop" }, true)
+                  : undefined;
+                yield* f.launch();
+                if (request) {
+                  yield* reached(
+                    request.started.promise,
+                    t.signal,
+                    `${vector.label} restored request`,
+                  );
+                  assert.match(yield* f.notice(), /Goal active/u, vector.label);
+                  assert.equal(f.continuations().length, 1, vector.label);
+                  assert.equal(
+                    f.goals().at(-1)?.state.objective,
+                    vector.state.objective,
+                  );
+                  if (vector.label.startsWith("legacy-"))
+                    assert.doesNotMatch(yield* f.notice(), /Check:/u);
+                  if (vector.label === "absolute-baseline")
+                    assert.deepEqual(
+                      f.goals().at(-1)?.state.verification,
+                      vector.state.verification,
+                    );
+                  request.release.release();
+                  yield* f.settled(0);
+                } else {
+                  assert.match(
+                    yield* f.notice(),
+                    /No goal is set/u,
+                    vector.label,
+                  );
+                  assert.equal(f.continuations().length, 0, vector.label);
+                  assert.deepEqual(
+                    f.goals(),
+                    [{ event: "checkpoint", state: vector.state }],
+                    "Rejected state must not be rewritten as accepted state",
+                  );
+                  const state = yield* f.state();
+                  assert.equal(state.isStreaming, false);
+                  assert.equal(state.isCompacting, false);
+                  assert.equal(state.pendingMessageCount, 0);
+                  if (probeRejectedGoal) {
+                    const probe = f.enqueue({ kind: "stop" }, true);
+                    const after = yield* f.prompt(
+                      "Inspect this session after rejecting the malformed saved goal",
+                    );
+                    yield* reached(
+                      probe.started.promise,
+                      t.signal,
+                      `${vector.label} ordinary request`,
+                    );
+                    assert.ok(
+                      !records(probe.body?.tools).some(
+                        (tool) =>
+                          record(tool.function).name === "killeros_goal_update",
+                      ),
+                      `${vector.label}: rejected saved state must not authorize the goal tool on ordinary work`,
+                    );
+                    probe.release.release();
+                    yield* f.settled(after);
+                    assert.deepEqual(
+                      f.goals(),
+                      [{ event: "checkpoint", state: vector.state }],
+                      `${vector.label}: ordinary work must preserve the rejected checkpoint`,
+                    );
+                    assert.equal(f.continuations().length, 0, vector.label);
+                  }
+                }
+              }),
+          );
+        }),
+      ),
   );
 }
 
 test(
   "persisted goal reports authorize only valid bounded decisions",
   { timeout: 60_000 },
-  async (t) => {
-    const base = {
-      version: 1,
-      revision: 3,
-      objective: "Bounded report",
-      status: "active",
-      createdAt: 0,
-      updatedAt: 0,
-      activeMilliseconds: 0,
-      activeStartedAt: 0,
-      turns: 1,
-      blockedAuditStartTurn: 0,
-      baselineTokens: 0,
-      turnPhase: "authorized",
-      turnDecision: {
-        kind: "continue",
-        turn: 1,
-        evidence: "evidence",
-        nextAction: "next",
-      },
-    };
-    for (const vector of [
-      { label: "valid-report", state: base, valid: true },
-      {
-        label: "oversized-evidence",
-        state: {
-          ...base,
-          turnDecision: { ...base.turnDecision, evidence: "x".repeat(2_001) },
-        },
-        valid: false,
-      },
-      {
-        label: "unsafe-next-action",
-        state: {
-          ...base,
-          turnDecision: { ...base.turnDecision, nextAction: "\x1b[31mnext" },
-        },
-        valid: false,
-      },
-      { label: "stale-report", state: { ...base, turns: 2 }, valid: false },
-    ]) {
-      await history(
-        t,
-        "goals.report-validation",
-        vector.label,
-        { launches: 1, requests: vector.valid ? 1 : 0 },
-        (manager) => {
-          savedGoal(manager, "checkpoint", vector.state);
-        },
-        async (f) => {
-          const request = vector.valid
-            ? f.enqueue({ kind: "stop" }, true)
-            : undefined;
-          await f.launch();
-          if (request) {
-            await reached(
-              request.started.promise,
-              t.signal,
-              "valid saved report request",
-            );
-            assert.equal(f.goals().at(-1)?.state.turns, 2);
-            assert.match(await f.notice(), /Goal active/u);
-            assert.equal(f.continuations().length, 1);
-            request.release.release();
-            await f.settled(0);
-          } else {
-            assert.match(await f.notice(), /No goal is set/u, vector.label);
-            assert.equal(f.continuations().length, 0);
-            assert.deepEqual(f.goals(), [
-              { event: "checkpoint", state: vector.state },
-            ]);
-            const idle = await f.state();
-            assert.equal(idle.isStreaming, false);
-            assert.equal(idle.isCompacting, false);
-            assert.equal(idle.pendingMessageCount, 0);
-          }
-        },
-      );
-    }
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.report-validation",
-        histories: 4,
-        piLaunches: 4,
-        providerRequests: 1,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const base = {
+          version: 1,
+          revision: 3,
+          objective: "Bounded report",
+          status: "active",
+          createdAt: 0,
+          updatedAt: 0,
+          activeMilliseconds: 0,
+          activeStartedAt: 0,
+          turns: 1,
+          blockedAuditStartTurn: 0,
+          baselineTokens: 0,
+          turnPhase: "authorized",
+          turnDecision: {
+            kind: "continue",
+            turn: 1,
+            evidence: "evidence",
+            nextAction: "next",
+          },
+        };
+        for (const vector of [
+          { label: "valid-report", state: base, valid: true },
+          {
+            label: "oversized-evidence",
+            state: {
+              ...base,
+              turnDecision: {
+                ...base.turnDecision,
+                evidence: "x".repeat(2_001),
+              },
+            },
+            valid: false,
+          },
+          {
+            label: "unsafe-next-action",
+            state: {
+              ...base,
+              turnDecision: {
+                ...base.turnDecision,
+                nextAction: "\x1b[31mnext",
+              },
+            },
+            valid: false,
+          },
+          { label: "stale-report", state: { ...base, turns: 2 }, valid: false },
+        ]) {
+          yield* history(
+            t,
+            "goals.report-validation",
+            vector.label,
+            { launches: 1, requests: vector.valid ? 1 : 0 },
+            (manager) => {
+              savedGoal(manager, "checkpoint", vector.state);
+            },
+            (f) =>
+              Effect.gen(function* () {
+                const request = vector.valid
+                  ? f.enqueue({ kind: "stop" }, true)
+                  : undefined;
+                yield* f.launch();
+                if (request) {
+                  yield* reached(
+                    request.started.promise,
+                    t.signal,
+                    "valid saved report request",
+                  );
+                  assert.equal(f.goals().at(-1)?.state.turns, 2);
+                  assert.match(yield* f.notice(), /Goal active/u);
+                  assert.equal(f.continuations().length, 1);
+                  request.release.release();
+                  yield* f.settled(0);
+                } else {
+                  assert.match(
+                    yield* f.notice(),
+                    /No goal is set/u,
+                    vector.label,
+                  );
+                  assert.equal(f.continuations().length, 0);
+                  assert.deepEqual(f.goals(), [
+                    { event: "checkpoint", state: vector.state },
+                  ]);
+                  const idle = yield* f.state();
+                  assert.equal(idle.isStreaming, false);
+                  assert.equal(idle.isCompacting, false);
+                  assert.equal(idle.pendingMessageCount, 0);
+                }
+              }),
+          );
+        }
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.report-validation",
+            histories: 4,
+            piLaunches: 4,
+            providerRequests: 1,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
+        );
       }),
-    );
-  },
+    ),
 );
 
 test(
   "goal status and pause reject unsafe duration arithmetic without a rounded write",
   { timeout: 60_000 },
-  async (t) => {
-    const now = Date.now();
-    for (const operation of ["status", "pause"]) {
-      await history(
-        t,
-        "goals.duration-overflow",
-        `duration-overflow-${operation}`,
-        { launches: 1, requests: 1 },
-        (manager) => {
-          savedGoal(manager, "set", {
-            ...activeGoal("Reject unsafe duration arithmetic", now),
-            turns: 0,
-            activeMilliseconds: Number.MAX_SAFE_INTEGER - 1,
-          });
-        },
-        async (f) => {
-          const request = f.enqueue({ kind: "stop" }, true);
-          await f.launch();
-          await reached(
-            request.started.promise,
-            t.signal,
-            "near-limit active request",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const now = Date.now();
+        for (const operation of ["status", "pause"]) {
+          yield* history(
+            t,
+            "goals.duration-overflow",
+            `duration-overflow-${operation}`,
+            { launches: 1, requests: 1 },
+            (manager) => {
+              savedGoal(manager, "set", {
+                ...activeGoal("Reject unsafe duration arithmetic", now),
+                turns: 0,
+                activeMilliseconds: Number.MAX_SAFE_INTEGER - 1,
+              });
+            },
+            (f) =>
+              Effect.gen(function* () {
+                const request = f.enqueue({ kind: "stop" }, true);
+                yield* f.launch();
+                yield* reached(
+                  request.started.promise,
+                  t.signal,
+                  "near-limit active request",
+                );
+                const before = f.goals();
+                const started = before.at(-1)?.state.activeStartedAt;
+                assert.ok(typeof started === "number");
+                const deadline = Date.now() + 5_000;
+                while (Date.now() - started < 4 && Date.now() < deadline)
+                  yield* f.state();
+                assert.ok(
+                  Date.now() - started >= 4,
+                  "The native clock has exceeded the remaining safe duration",
+                );
+                const failedAfter = f.rpc().currentSequence;
+                yield* f.prompt(
+                  operation === "status" ? "/goal" : "/goal pause",
+                );
+                const diagnostic = yield* Effect.promise(() =>
+                  f
+                    .rpc()
+                    .waitFor(
+                      (event) =>
+                        event.type === "extension_error" &&
+                        event.extensionPath === "command:goal" &&
+                        event.event === "command" &&
+                        typeof event.error === "string" &&
+                        /safe integer range/iu.test(event.error),
+                      { after: failedAfter, signal: t.signal },
+                    ),
+                );
+                assert.equal(
+                  diagnostic.error,
+                  "Goal active duration exceeds the safe integer range",
+                );
+                assert.deepEqual(
+                  f.goals(),
+                  before,
+                  "Overflow must not create a rounded successful goal write",
+                );
+                const after = f.rpc().currentSequence;
+                yield* f.prompt("/goal clear");
+                yield* reached(
+                  request.closed.promise,
+                  t.signal,
+                  "overflow-control request cancellation",
+                );
+                yield* Effect.promise(() =>
+                  f.rpc().waitFor((event) => event.type === "agent_settled", {
+                    after,
+                    signal: t.signal,
+                  }),
+                );
+                assert.equal((yield* f.state()).pendingMessageCount, 0);
+                const data = SessionManager.open(f.file)
+                  .getBranch()
+                  .filter(
+                    (entry) =>
+                      entry.type === "custom" &&
+                      entry.customType === "killeros-goal",
+                  )
+                  .map((entry) => {
+                    assert.ok("data" in entry);
+                    return record(entry.data);
+                  });
+                assert.equal(data.at(-1)?.event, "clear");
+                assert.equal(data.at(-1)?.state, null);
+                for (const entry of data)
+                  if (entry.state !== null) {
+                    const duration = record(entry.state).activeMilliseconds;
+                    assert.ok(
+                      typeof duration === "number" &&
+                        Number.isSafeInteger(duration),
+                    );
+                    assert.equal(duration, Number.MAX_SAFE_INTEGER - 1);
+                  }
+              }),
           );
-          const before = f.goals();
-          const started = before.at(-1)?.state.activeStartedAt;
-          assert.ok(typeof started === "number");
-          const deadline = Date.now() + 5_000;
-          while (Date.now() - started < 4 && Date.now() < deadline)
-            await f.state();
-          assert.ok(
-            Date.now() - started >= 4,
-            "The native clock has exceeded the remaining safe duration",
-          );
-          const failedAfter = f.rpc().currentSequence;
-          await f.prompt(operation === "status" ? "/goal" : "/goal pause");
-          const diagnostic = await f
-            .rpc()
-            .waitFor(
-              (event) =>
-                event.type === "extension_error" &&
-                event.extensionPath === "command:goal" &&
-                event.event === "command" &&
-                typeof event.error === "string" &&
-                /safe integer range/iu.test(event.error),
-              { after: failedAfter, signal: t.signal },
-            );
-          assert.equal(
-            diagnostic.error,
-            "Goal active duration exceeds the safe integer range",
-          );
-          assert.deepEqual(
-            f.goals(),
-            before,
-            "Overflow must not create a rounded successful goal write",
-          );
-          const after = f.rpc().currentSequence;
-          await f.prompt("/goal clear");
-          await reached(
-            request.closed.promise,
-            t.signal,
-            "overflow-control request cancellation",
-          );
-          await f.rpc().waitFor((event) => event.type === "agent_settled", {
-            after,
-            signal: t.signal,
-          });
-          assert.equal((await f.state()).pendingMessageCount, 0);
-          const data = SessionManager.open(f.file)
-            .getBranch()
-            .filter(
-              (entry) =>
-                entry.type === "custom" && entry.customType === "killeros-goal",
-            )
-            .map((entry) => {
-              assert.ok("data" in entry);
-              return record(entry.data);
-            });
-          assert.equal(data.at(-1)?.event, "clear");
-          assert.equal(data.at(-1)?.state, null);
-          for (const entry of data)
-            if (entry.state !== null) {
-              const duration = record(entry.state).activeMilliseconds;
-              assert.ok(
-                typeof duration === "number" && Number.isSafeInteger(duration),
-              );
-              assert.equal(duration, Number.MAX_SAFE_INTEGER - 1);
-            }
-        },
-      );
-    }
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.duration-overflow",
-        durationControls: 2,
-        piLaunches: 2,
-        providerRequests: 2,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
+        }
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.duration-overflow",
+            durationControls: 2,
+            piLaunches: 2,
+            providerRequests: 2,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
+        );
       }),
-    );
-  },
+    ),
 );
 
 function toolResult(entries: Json[], id: string): Json {
@@ -1620,435 +1759,485 @@ function toolContentText(result: Json): string {
 test(
   "blocker audits require three consecutive matching turns",
   { timeout: 180_000 },
-  async (t) => {
-    await history(
-      t,
-      "goals.blockers",
-      "validation-and-three-turns",
-      { launches: 2, requests: 9 },
-      () => {},
-      async (f) => {
-        await f.launch();
-        const tooLong = await f.prompt(`/goal ${"x".repeat(4_001)}`);
-        await f
-          .rpc()
-          .waitFor(
-            (event) =>
-              event.type === "extension_ui_request" &&
-              event.method === "notify" &&
-              typeof event.message === "string" &&
-              /4,000 characters/u.test(event.message),
-            { after: tooLong, signal: t.signal },
-          );
-        await f.prompt("/goal CLEAR");
-        assert.match(await f.notice(), /No goal is set/u);
-        assert.deepEqual(f.goals(), []);
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* history(
+          t,
+          "goals.blockers",
+          "validation-and-three-turns",
+          { launches: 2, requests: 9 },
+          () => {},
+          (f) =>
+            Effect.gen(function* () {
+              yield* f.launch();
+              const tooLong = yield* f.prompt(`/goal ${"x".repeat(4_001)}`);
+              yield* Effect.promise(() =>
+                f
+                  .rpc()
+                  .waitFor(
+                    (event) =>
+                      event.type === "extension_ui_request" &&
+                      event.method === "notify" &&
+                      typeof event.message === "string" &&
+                      /4,000 characters/u.test(event.message),
+                    { after: tooLong, signal: t.signal },
+                  ),
+              );
+              yield* f.prompt("/goal CLEAR");
+              assert.match(yield* f.notice(), /No goal is set/u);
+              assert.deepEqual(f.goals(), []);
 
-        const outside = f.enqueue({
-          kind: "calls",
-          decisions: [blocked("missing-credential")],
-        });
-        f.enqueue({ kind: "stop" });
-        await f.settled(
-          await f.prompt("Probe the goal tool without starting a goal."),
-        );
-        assert.ok(
-          !records(outside.body?.tools).some(
-            (tool) => record(tool.function).name === "killeros_goal_update",
-          ),
-        );
-        const rejected = toolResult(await f.entries(), "audit-1-0");
-        assert.equal(rejected.isError, true);
-        assert.match(
-          JSON.stringify(rejected.content),
-          /not found|not available|no active|unknown tool/iu,
-        );
-        assert.deepEqual(f.goals(), []);
+              const outside = f.enqueue({
+                kind: "calls",
+                decisions: [blocked("missing-credential")],
+              });
+              f.enqueue({ kind: "stop" });
+              yield* f.settled(
+                yield* f.prompt("Probe the goal tool without starting a goal."),
+              );
+              assert.ok(
+                !records(outside.body?.tools).some(
+                  (tool) =>
+                    record(tool.function).name === "killeros_goal_update",
+                ),
+              );
+              const rejected = toolResult(yield* f.entries(), "audit-1-0");
+              assert.equal(rejected.isError, true);
+              assert.match(
+                JSON.stringify(rejected.content),
+                /not found|not available|no active|unknown tool/iu,
+              );
+              assert.deepEqual(f.goals(), []);
 
-        const invalidKeys: Array<{ key: string | undefined; expect: RegExp }> =
-          [
-            {
-              key: undefined,
-              expect:
-                /A blocked goal update requires a stable lowercase blockerKey/u,
-            },
-            { key: "", expect: /blockerKey: expected at least 1 characters/u },
-            {
-              key: "UPPERCASE",
-              expect:
-                /blockerKey: expected to match \^\[a-z0-9\]\[a-z0-9._-\]\{0,119\}\$/u,
-            },
-            {
-              key: "contains whitespace",
-              expect:
-                /blockerKey: expected to match \^\[a-z0-9\]\[a-z0-9._-\]\{0,119\}\$/u,
-            },
-            {
-              key: `x${"y".repeat(120)}`,
-              expect: /blockerKey: expected at most 120 characters/u,
-            },
-          ];
-        f.enqueue({
-          kind: "calls",
-          decisions: [
-            ...invalidKeys.map((vector) =>
-              blocked(vector.key, "Still blocked"),
-            ),
-            blocked("missing-credential", "Evidence for missing-credential"),
-            blocked("missing-credential", "Evidence for missing-credential"),
-          ],
-        });
-        const first = f.enqueue({ kind: "stop" }, true);
-        f.enqueue({
-          kind: "calls",
-          decisions: [
-            blocked("missing-credential", "Evidence for missing-credential"),
-          ],
-        });
-        const second = f.enqueue({ kind: "stop" }, true);
-        f.enqueue({
-          kind: "calls",
-          decisions: [
-            blocked("missing-credential", "Evidence for missing-credential"),
-          ],
-        });
-        const third = f.enqueue({ kind: "stop" }, true);
-        await f.prompt("/goal Resolve one stable blocker");
-        await reached(
-          first.started.promise,
-          t.signal,
-          "first blocker followup",
+              const invalidKeys: Array<{
+                key: string | undefined;
+                expect: RegExp;
+              }> = [
+                {
+                  key: undefined,
+                  expect:
+                    /A blocked goal update requires a stable lowercase blockerKey/u,
+                },
+                {
+                  key: "",
+                  expect: /blockerKey: expected at least 1 characters/u,
+                },
+                {
+                  key: "UPPERCASE",
+                  expect:
+                    /blockerKey: expected to match \^\[a-z0-9\]\[a-z0-9._-\]\{0,119\}\$/u,
+                },
+                {
+                  key: "contains whitespace",
+                  expect:
+                    /blockerKey: expected to match \^\[a-z0-9\]\[a-z0-9._-\]\{0,119\}\$/u,
+                },
+                {
+                  key: `x${"y".repeat(120)}`,
+                  expect: /blockerKey: expected at most 120 characters/u,
+                },
+              ];
+              f.enqueue({
+                kind: "calls",
+                decisions: [
+                  ...invalidKeys.map((vector) =>
+                    blocked(vector.key, "Still blocked"),
+                  ),
+                  blocked(
+                    "missing-credential",
+                    "Evidence for missing-credential",
+                  ),
+                  blocked(
+                    "missing-credential",
+                    "Evidence for missing-credential",
+                  ),
+                ],
+              });
+              const first = f.enqueue({ kind: "stop" }, true);
+              f.enqueue({
+                kind: "calls",
+                decisions: [
+                  blocked(
+                    "missing-credential",
+                    "Evidence for missing-credential",
+                  ),
+                ],
+              });
+              const second = f.enqueue({ kind: "stop" }, true);
+              f.enqueue({
+                kind: "calls",
+                decisions: [
+                  blocked(
+                    "missing-credential",
+                    "Evidence for missing-credential",
+                  ),
+                ],
+              });
+              const third = f.enqueue({ kind: "stop" }, true);
+              yield* f.prompt("/goal Resolve one stable blocker");
+              yield* reached(
+                first.started.promise,
+                t.signal,
+                "first blocker followup",
+              );
+              const results = yield* f.entries();
+              for (const [index, vector] of invalidKeys.entries()) {
+                const result = toolResult(results, `audit-3-${index}`);
+                assert.equal(
+                  result.isError,
+                  true,
+                  `Invalid blocker key ${index}`,
+                );
+                const content = toolContentText(result);
+                assert.match(
+                  content,
+                  vector.expect,
+                  `Invalid blocker key ${index}`,
+                );
+                if (vector.key !== undefined) {
+                  assert.doesNotMatch(
+                    content,
+                    /stable lowercase blockerKey/u,
+                    `Schema rejection ${index} must not carry the handler label`,
+                  );
+                }
+              }
+              assert.equal(toolResult(results, "audit-3-5").isError, false);
+              assert.equal(
+                record(toolResult(results, "audit-3-5").details).status,
+                "blocker-audit",
+              );
+              assert.equal(
+                record(toolResult(results, "audit-3-5").details).streak,
+                1,
+              );
+              const duplicate = toolResult(results, "audit-3-6");
+              assert.equal(duplicate.isError, true);
+              assert.match(
+                JSON.stringify(duplicate.content),
+                /Only one goal decision may be accepted per logical goal turn/u,
+              );
+              assert.equal(f.goals().at(-1)?.state.turnPhase, "authorized");
+              assert.equal(f.goals().at(-1)?.state.status, "active");
+              assert.equal(f.goals().at(-1)?.state.turns, 1);
+              first.release.release();
+              yield* reached(
+                second.started.promise,
+                t.signal,
+                "second blocker followup",
+              );
+              assert.equal(
+                record(toolResult(yield* f.entries(), "audit-5-0").details)
+                  .streak,
+                2,
+              );
+              assert.equal(f.goals().at(-1)?.state.status, "active");
+              assert.equal(f.goals().at(-1)?.state.turns, 2);
+              second.release.release();
+              yield* reached(
+                third.started.promise,
+                t.signal,
+                "third blocker followup",
+              );
+              const thirdResult = record(
+                toolResult(yield* f.entries(), "audit-7-0").details,
+              );
+              assert.equal(thirdResult.status, "blocked");
+              assert.equal(thirdResult.streak, 3);
+              assert.equal(f.goals().at(-1)?.state.status, "blocked");
+              assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, {
+                key: "missing-credential",
+                streak: 3,
+                lastTurn: 3,
+                evidence: "Evidence for missing-credential",
+              });
+              const finish = f.rpc().currentSequence;
+              third.release.release();
+              yield* f.settled(finish);
+              assert.equal(f.continuations().length, 3);
+
+              const resumed = f.enqueue({ kind: "stop" }, true);
+              yield* f.prompt("/goal resume");
+              yield* reached(
+                resumed.started.promise,
+                t.signal,
+                "resumed fourth turn",
+              );
+              assert.equal(f.goals().at(-1)?.state.turns, 4);
+              assert.equal(f.goals().at(-1)?.state.blockerAudit, undefined);
+              const paused = f.rpc().currentSequence;
+              yield* f.prompt("/goal pause");
+              yield* reached(
+                resumed.closed.promise,
+                t.signal,
+                "resumed request cancellation",
+              );
+              yield* f.settled(paused);
+              yield* f.close();
+              yield* f.launch();
+              assert.match(yield* f.notice(), /Goal paused · 4\/20 turns/u);
+              assert.equal(f.continuations().length, 4);
+              assert.equal((yield* f.state()).isStreaming, false);
+            }),
         );
-        const results = await f.entries();
-        for (const [index, vector] of invalidKeys.entries()) {
-          const result = toolResult(results, `audit-3-${index}`);
-          assert.equal(result.isError, true, `Invalid blocker key ${index}`);
-          const content = toolContentText(result);
-          assert.match(content, vector.expect, `Invalid blocker key ${index}`);
-          if (vector.key !== undefined) {
-            assert.doesNotMatch(
-              content,
-              /stable lowercase blockerKey/u,
-              `Schema rejection ${index} must not carry the handler label`,
-            );
-          }
-        }
-        assert.equal(toolResult(results, "audit-3-5").isError, false);
-        assert.equal(
-          record(toolResult(results, "audit-3-5").details).status,
-          "blocker-audit",
+
+        yield* history(
+          t,
+          "goals.blockers",
+          "changed-skipped-and-cleared",
+          { launches: 1, requests: 12 },
+          () => {},
+          (f) =>
+            Effect.gen(function* () {
+              const decisions = [
+                blocked("first-blocker"),
+                blocked("changed-blocker"),
+                {
+                  status: "continue",
+                  evidence: "The blocker was not observed this turn",
+                  nextAction: "Retry the blocked operation",
+                },
+                blocked("changed-blocker"),
+              ];
+              const followups = decisions.map((decision) => {
+                f.enqueue({ kind: "calls", decisions: [decision] });
+                return f.enqueue({ kind: "stop" }, true);
+              });
+              yield* f.launch();
+              yield* f.prompt("/goal Audit blocker resets");
+              for (const [index, followup] of followups.entries()) {
+                yield* reached(
+                  followup.started.promise,
+                  t.signal,
+                  `reset turn ${index + 1}`,
+                );
+                const result = toolResult(
+                  yield* f.entries(),
+                  `audit-${index * 2 + 1}-0`,
+                );
+                assert.equal(result.isError, false);
+                assert.equal(f.goals().at(-1)?.state.turns, index + 1);
+                assert.equal(f.goals().at(-1)?.state.status, "active");
+                if (index === 2)
+                  assert.equal(record(result.details).status, "continue");
+                else {
+                  assert.equal(record(result.details).status, "blocker-audit");
+                  assert.equal(
+                    record(result.details).streak,
+                    1,
+                    "Changed key or skipped turn must reset the streak",
+                  );
+                  assert.equal(
+                    record(f.goals().at(-1)?.state.blockerAudit).lastTurn,
+                    index + 1,
+                  );
+                }
+                if (index < 3) followup.release.release();
+              }
+              const beforePause = f.rpc().currentSequence;
+              yield* f.prompt("/goal pause");
+              yield* f.settled(beforePause);
+              assert.equal(
+                record(f.goals().at(-1)?.state.blockerAudit).streak,
+                1,
+              );
+              const resumed = f.enqueue(
+                { kind: "calls", decisions: [blocked("changed-blocker")] },
+                true,
+              );
+              const fifth = f.enqueue({ kind: "stop" }, true);
+              f.enqueue({
+                kind: "complete",
+                evidence: "Verified complete after resetting audit progress",
+              });
+              const sixth = f.enqueue({ kind: "stop" }, true);
+              yield* f.prompt("/goal resume");
+              yield* reached(
+                resumed.started.promise,
+                t.signal,
+                "resume after one audit",
+              );
+              assert.equal(f.goals().at(-1)?.state.turns, 5);
+              assert.equal(f.goals().at(-1)?.state.blockerAudit, undefined);
+              resumed.release.release();
+              yield* reached(
+                fifth.started.promise,
+                t.signal,
+                "new audit after resume",
+              );
+              assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, {
+                key: "changed-blocker",
+                streak: 1,
+                lastTurn: 5,
+                evidence: "Repeated evidence",
+              });
+              fifth.release.release();
+              yield* reached(
+                sixth.started.promise,
+                t.signal,
+                "completion after audit",
+              );
+              assert.equal(f.goals().at(-1)?.state.status, "complete");
+              assert.equal(f.goals().at(-1)?.state.turns, 6);
+              assert.equal(f.goals().at(-1)?.state.blockerAudit, undefined);
+              const finish = f.rpc().currentSequence;
+              sixth.release.release();
+              yield* f.settled(finish);
+              assert.equal(f.continuations().length, 6);
+            }),
         );
-        assert.equal(
-          record(toolResult(results, "audit-3-5").details).streak,
-          1,
-        );
-        const duplicate = toolResult(results, "audit-3-6");
-        assert.equal(duplicate.isError, true);
-        assert.match(
-          JSON.stringify(duplicate.content),
-          /Only one goal decision may be accepted per logical goal turn/u,
-        );
-        assert.equal(f.goals().at(-1)?.state.turnPhase, "authorized");
-        assert.equal(f.goals().at(-1)?.state.status, "active");
-        assert.equal(f.goals().at(-1)?.state.turns, 1);
-        first.release.release();
-        await reached(
-          second.started.promise,
-          t.signal,
-          "second blocker followup",
-        );
-        assert.equal(
-          record(toolResult(await f.entries(), "audit-5-0").details).streak,
-          2,
-        );
-        assert.equal(f.goals().at(-1)?.state.status, "active");
-        assert.equal(f.goals().at(-1)?.state.turns, 2);
-        second.release.release();
-        await reached(
-          third.started.promise,
-          t.signal,
-          "third blocker followup",
-        );
-        const thirdResult = record(
-          toolResult(await f.entries(), "audit-7-0").details,
-        );
-        assert.equal(thirdResult.status, "blocked");
-        assert.equal(thirdResult.streak, 3);
-        assert.equal(f.goals().at(-1)?.state.status, "blocked");
-        assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, {
+
+        const base = activeGoal("Restore the blocker audit", Date.now());
+        const valid = {
           key: "missing-credential",
-          streak: 3,
-          lastTurn: 3,
-          evidence: "Evidence for missing-credential",
-        });
-        const finish = f.rpc().currentSequence;
-        third.release.release();
-        await f.settled(finish);
-        assert.equal(f.continuations().length, 3);
-
-        const resumed = f.enqueue({ kind: "stop" }, true);
-        await f.prompt("/goal resume");
-        await reached(resumed.started.promise, t.signal, "resumed fourth turn");
-        assert.equal(f.goals().at(-1)?.state.turns, 4);
-        assert.equal(f.goals().at(-1)?.state.blockerAudit, undefined);
-        const paused = f.rpc().currentSequence;
-        await f.prompt("/goal pause");
-        await reached(
-          resumed.closed.promise,
-          t.signal,
-          "resumed request cancellation",
-        );
-        await f.settled(paused);
-        await f.close();
-        await f.launch();
-        assert.match(await f.notice(), /Goal paused · 4\/20 turns/u);
-        assert.equal(f.continuations().length, 4);
-        assert.equal((await f.state()).isStreaming, false);
-      },
-    );
-
-    await history(
-      t,
-      "goals.blockers",
-      "changed-skipped-and-cleared",
-      { launches: 1, requests: 12 },
-      () => {},
-      async (f) => {
-        const decisions = [
-          blocked("first-blocker"),
-          blocked("changed-blocker"),
-          {
-            status: "continue",
-            evidence: "The blocker was not observed this turn",
-            nextAction: "Retry the blocked operation",
+          streak: 2,
+          lastTurn: 2,
+          evidence: "Credential is still unavailable",
+        };
+        yield* history(
+          t,
+          "goals.blockers",
+          "valid-audit-restore",
+          { launches: 1, requests: 2 },
+          (manager) => {
+            savedGoal(manager, "blocker-audit", {
+              ...base,
+              blockerAudit: valid,
+            });
           },
-          blocked("changed-blocker"),
-        ];
-        const followups = decisions.map((decision) => {
-          f.enqueue({ kind: "calls", decisions: [decision] });
-          return f.enqueue({ kind: "stop" }, true);
-        });
-        await f.launch();
-        await f.prompt("/goal Audit blocker resets");
-        for (const [index, followup] of followups.entries()) {
-          await reached(
-            followup.started.promise,
-            t.signal,
-            `reset turn ${index + 1}`,
-          );
-          const result = toolResult(
-            await f.entries(),
-            `audit-${index * 2 + 1}-0`,
-          );
-          assert.equal(result.isError, false);
-          assert.equal(f.goals().at(-1)?.state.turns, index + 1);
-          assert.equal(f.goals().at(-1)?.state.status, "active");
-          if (index === 2)
-            assert.equal(record(result.details).status, "continue");
-          else {
-            assert.equal(record(result.details).status, "blocker-audit");
-            assert.equal(
-              record(result.details).streak,
-              1,
-              "Changed key or skipped turn must reset the streak",
-            );
-            assert.equal(
-              record(f.goals().at(-1)?.state.blockerAudit).lastTurn,
-              index + 1,
-            );
-          }
-          if (index < 3) followup.release.release();
-        }
-        const beforePause = f.rpc().currentSequence;
-        await f.prompt("/goal pause");
-        await f.settled(beforePause);
-        assert.equal(record(f.goals().at(-1)?.state.blockerAudit).streak, 1);
-        const resumed = f.enqueue(
-          { kind: "calls", decisions: [blocked("changed-blocker")] },
-          true,
+          (f) =>
+            Effect.gen(function* () {
+              const decision = f.enqueue(
+                {
+                  kind: "calls",
+                  decisions: [blocked(valid.key, "Still unavailable")],
+                },
+                true,
+              );
+              f.enqueue({ kind: "stop" });
+              yield* f.launch();
+              yield* reached(
+                decision.started.promise,
+                t.signal,
+                "restored third audit turn",
+              );
+              assert.equal(f.continuations().length, 1);
+              assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, valid);
+              const finish = f.rpc().currentSequence;
+              decision.release.release();
+              yield* f.settled(finish);
+              assert.equal(f.goals().at(-1)?.state.status, "blocked");
+              assert.equal(
+                record(toolResult(yield* f.entries(), "audit-1-0").details)
+                  .streak,
+                3,
+              );
+              assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, {
+                key: valid.key,
+                streak: 3,
+                lastTurn: 3,
+                evidence: "Still unavailable",
+              });
+            }),
         );
-        const fifth = f.enqueue({ kind: "stop" }, true);
-        f.enqueue({
-          kind: "complete",
-          evidence: "Verified complete after resetting audit progress",
-        });
-        const sixth = f.enqueue({ kind: "stop" }, true);
-        await f.prompt("/goal resume");
-        await reached(
-          resumed.started.promise,
-          t.signal,
-          "resume after one audit",
-        );
-        assert.equal(f.goals().at(-1)?.state.turns, 5);
-        assert.equal(f.goals().at(-1)?.state.blockerAudit, undefined);
-        resumed.release.release();
-        await reached(
-          fifth.started.promise,
-          t.signal,
-          "new audit after resume",
-        );
-        assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, {
-          key: "changed-blocker",
-          streak: 1,
-          lastTurn: 5,
-          evidence: "Repeated evidence",
-        });
-        fifth.release.release();
-        await reached(
-          sixth.started.promise,
-          t.signal,
-          "completion after audit",
-        );
-        assert.equal(f.goals().at(-1)?.state.status, "complete");
-        assert.equal(f.goals().at(-1)?.state.turns, 6);
-        assert.equal(f.goals().at(-1)?.state.blockerAudit, undefined);
-        const finish = f.rpc().currentSequence;
-        sixth.release.release();
-        await f.settled(finish);
-        assert.equal(f.continuations().length, 6);
-      },
-    );
 
-    const base = activeGoal("Restore the blocker audit", Date.now());
-    const valid = {
-      key: "missing-credential",
-      streak: 2,
-      lastTurn: 2,
-      evidence: "Credential is still unavailable",
-    };
-    await history(
-      t,
-      "goals.blockers",
-      "valid-audit-restore",
-      { launches: 1, requests: 2 },
-      (manager) => {
-        savedGoal(manager, "blocker-audit", { ...base, blockerAudit: valid });
-      },
-      async (f) => {
-        const decision = f.enqueue(
-          {
-            kind: "calls",
-            decisions: [blocked(valid.key, "Still unavailable")],
+        const unicode = "\u{10400}".repeat(1_000) + "e\u0301".repeat(500);
+        yield* history(
+          t,
+          "goals.blockers",
+          "unicode-audit-roundtrip",
+          { launches: 2, requests: 3 },
+          (manager) => {
+            savedGoal(manager, "blocker-audit", {
+              ...base,
+              blockerAudit: {
+                key: "external",
+                streak: 1,
+                lastTurn: 1,
+                evidence: unicode,
+              },
+            });
           },
-          true,
+          (f) =>
+            Effect.gen(function* () {
+              const decision = f.enqueue(
+                { kind: "calls", decisions: [blocked("external", unicode)] },
+                true,
+              );
+              const followup = f.enqueue({ kind: "stop" }, true);
+              yield* f.launch();
+              yield* reached(
+                decision.started.promise,
+                t.signal,
+                "Unicode saved audit",
+              );
+              assert.equal(
+                record(f.goals().at(-1)?.state.blockerAudit).evidence,
+                unicode,
+              );
+              assert.equal(f.continuations().length, 1);
+              const tool = records(decision.body?.tools).find(
+                (tool) => record(tool.function).name === "killeros_goal_update",
+              );
+              const properties = record(
+                record(record(tool?.function).parameters).properties,
+              );
+              assert.equal(record(properties.evidence).maxLength, 2_000);
+              decision.release.release();
+              yield* reached(
+                followup.started.promise,
+                t.signal,
+                "Unicode tool decision",
+              );
+              assert.equal(
+                toolResult(yield* f.entries(), "audit-1-0").isError,
+                false,
+              );
+              const produced = record(f.goals().at(-1)?.state.blockerAudit);
+              assert.deepEqual(produced, {
+                key: "external",
+                streak: 1,
+                lastTurn: 3,
+                evidence: unicode,
+              });
+              const paused = f.rpc().currentSequence;
+              yield* f.prompt("/goal pause");
+              yield* f.settled(paused);
+              yield* f.close();
+              savedGoal(SessionManager.open(f.file), "blocker-audit", {
+                ...base,
+                turns: 3,
+                blockerAudit: produced,
+              });
+              const reopened = f.enqueue({ kind: "stop" }, true);
+              yield* f.launch();
+              yield* reached(
+                reopened.started.promise,
+                t.signal,
+                "Unicode audit reopened",
+              );
+              assert.equal(f.continuations().length, 2);
+              assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, produced);
+              const finish = f.rpc().currentSequence;
+              reopened.release.release();
+              yield* f.settled(finish);
+              assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, produced);
+            }),
         );
-        f.enqueue({ kind: "stop" });
-        await f.launch();
-        await reached(
-          decision.started.promise,
-          t.signal,
-          "restored third audit turn",
-        );
-        assert.equal(f.continuations().length, 1);
-        assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, valid);
-        const finish = f.rpc().currentSequence;
-        decision.release.release();
-        await f.settled(finish);
-        assert.equal(f.goals().at(-1)?.state.status, "blocked");
-        assert.equal(
-          record(toolResult(await f.entries(), "audit-1-0").details).streak,
-          3,
-        );
-        assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, {
-          key: valid.key,
-          streak: 3,
-          lastTurn: 3,
-          evidence: "Still unavailable",
-        });
-      },
-    );
 
-    const unicode = "\u{10400}".repeat(1_000) + "e\u0301".repeat(500);
-    await history(
-      t,
-      "goals.blockers",
-      "unicode-audit-roundtrip",
-      { launches: 2, requests: 3 },
-      (manager) => {
-        savedGoal(manager, "blocker-audit", {
-          ...base,
-          blockerAudit: {
-            key: "external",
-            streak: 1,
-            lastTurn: 1,
-            evidence: unicode,
-          },
-        });
-      },
-      async (f) => {
-        const decision = f.enqueue(
-          { kind: "calls", decisions: [blocked("external", unicode)] },
-          true,
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.blockers",
+            histories: 4,
+            piLaunches: 6,
+            providerRequests: 26,
+            fixtureGitLaunches: 0,
+            nestedChildAccounting: "pending",
+          }),
         );
-        const followup = f.enqueue({ kind: "stop" }, true);
-        await f.launch();
-        await reached(
-          decision.started.promise,
-          t.signal,
-          "Unicode saved audit",
-        );
-        assert.equal(
-          record(f.goals().at(-1)?.state.blockerAudit).evidence,
-          unicode,
-        );
-        assert.equal(f.continuations().length, 1);
-        const tool = records(decision.body?.tools).find(
-          (tool) => record(tool.function).name === "killeros_goal_update",
-        );
-        const properties = record(
-          record(record(tool?.function).parameters).properties,
-        );
-        assert.equal(record(properties.evidence).maxLength, 2_000);
-        decision.release.release();
-        await reached(
-          followup.started.promise,
-          t.signal,
-          "Unicode tool decision",
-        );
-        assert.equal(toolResult(await f.entries(), "audit-1-0").isError, false);
-        const produced = record(f.goals().at(-1)?.state.blockerAudit);
-        assert.deepEqual(produced, {
-          key: "external",
-          streak: 1,
-          lastTurn: 3,
-          evidence: unicode,
-        });
-        const paused = f.rpc().currentSequence;
-        await f.prompt("/goal pause");
-        await f.settled(paused);
-        await f.close();
-        savedGoal(SessionManager.open(f.file), "blocker-audit", {
-          ...base,
-          turns: 3,
-          blockerAudit: produced,
-        });
-        const reopened = f.enqueue({ kind: "stop" }, true);
-        await f.launch();
-        await reached(
-          reopened.started.promise,
-          t.signal,
-          "Unicode audit reopened",
-        );
-        assert.equal(f.continuations().length, 2);
-        assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, produced);
-        const finish = f.rpc().currentSequence;
-        reopened.release.release();
-        await f.settled(finish);
-        assert.deepEqual(f.goals().at(-1)?.state.blockerAudit, produced);
-      },
-    );
-
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.blockers",
-        histories: 4,
-        piLaunches: 6,
-        providerRequests: 26,
-        fixtureGitLaunches: 0,
-        nestedChildAccounting: "pending",
       }),
-    );
-  },
+    ),
 );
 
 type GoalScenarioPlan = ProviderPlan & { beforeReply?: (body: Json) => void };
@@ -2141,24 +2330,33 @@ class GoalScenarioProvider {
   });
   private baseUrl: string | undefined;
 
-  async listen(): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error): void => reject(error);
-      this.server.once("error", onError);
-      this.server.listen(0, "127.0.0.1", () => {
-        this.server.off("error", onError);
-        const address = this.server.address();
-        if (!address || typeof address === "string") {
-          reject(
-            new Error(
-              "The goal scenario provider did not receive a TCP address",
-            ),
-          );
-          return;
-        }
-        this.baseUrl = `http://127.0.0.1:${address.port}/v1`;
-        resolve();
-      });
+  listen(): Effect.Effect<void> {
+    const server = this.server;
+    const setBaseUrl = (url: string): void => {
+      this.baseUrl = url;
+    };
+    return Effect.gen(function* () {
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            const onError = (error: Error): void => reject(error);
+            server.once("error", onError);
+            server.listen(0, "127.0.0.1", () => {
+              server.off("error", onError);
+              const address = server.address();
+              if (!address || typeof address === "string") {
+                reject(
+                  new Error(
+                    "The goal scenario provider did not receive a TCP address",
+                  ),
+                );
+                return;
+              }
+              setBaseUrl(`http://127.0.0.1:${address.port}/v1`);
+              resolve();
+            });
+          }),
+      );
     });
   }
 
@@ -2280,21 +2478,34 @@ class GoalScenarioProvider {
     for (const item of this.plans) item.release.release();
   }
 
-  async close(): Promise<void> {
-    this.releaseAll();
-    this.server.closeAllConnections();
-    if (this.server.listening) {
-      await new Promise<void>((resolve, reject) =>
-        this.server.close((error) => (error ? reject(error) : resolve())),
+  close(): Effect.Effect<void> {
+    const server = this.server;
+    const handlers = this.handlers;
+    const faults = this.faults;
+    const requests = this.requests;
+    const plans = this.plans;
+    const releaseAll = (): void => {
+      this.releaseAll();
+    };
+    return Effect.gen(function* () {
+      releaseAll();
+      server.closeAllConnections();
+      if (server.listening) {
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) =>
+              server.close((error) => (error ? reject(error) : resolve())),
+            ),
+        );
+      }
+      yield* Effect.promise(() => Promise.all(handlers));
+      assert.deepEqual(faults, []);
+      assert.equal(
+        requests.length,
+        plans.length,
+        "Every planned provider response must be exercised",
       );
-    }
-    await Promise.all(this.handlers);
-    assert.deepEqual(this.faults, []);
-    assert.equal(
-      this.requests.length,
-      this.plans.length,
-      "Every planned provider response must be exercised",
-    );
+    });
   }
 }
 
@@ -2363,11 +2574,11 @@ function seedGoalScenarioSession(
   return file;
 }
 
-async function createGoalScenarioFixture(
+const createGoalScenarioFixture = Effect.fnUntraced(function* (
   label: string,
   options: GoalScenarioOptions = {},
-): Promise<GoalScenarioFixture> {
-  const directory = await createIsolatedGoalDirectory(
+) {
+  const directory = yield* createIsolatedGoalDirectory(
     `.killeros-goal-scenario-${label}-`,
   );
   const project = path.join(directory, "project");
@@ -2376,7 +2587,7 @@ async function createGoalScenarioFixture(
   const temporary = path.join(directory, "tmp");
   for (const child of [project, agent, sessions, temporary]) mkdirSync(child);
   const provider = new GoalScenarioProvider();
-  await provider.listen();
+  yield* provider.listen();
   writeFileSync(
     path.join(agent, "settings.json"),
     JSON.stringify({
@@ -2452,7 +2663,7 @@ async function createGoalScenarioFixture(
     piLaunches: 0,
     naturalExits: 0,
   };
-}
+});
 
 function goalScenarioExtensions(fixture: GoalScenarioFixture): string[] {
   return [
@@ -2502,10 +2713,10 @@ function scenarioProcessId(fixture: GoalScenarioFixture): number {
   return diagnostics.pid;
 }
 
-async function launchGoalScenarioRpc(
+const launchGoalScenarioRpc = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   signal: AbortSignal,
-): Promise<PiRpcProcess> {
+) {
   assert.equal(fixture.rpc, undefined);
   fixture.piLaunches++;
   fixture.rpc = new PiRpcProcess({
@@ -2517,8 +2728,11 @@ async function launchGoalScenarioRpc(
     env: fixture.env,
     args: ["--mode", "rpc", ...goalScenarioArgs(fixture)],
   });
+  const launchedRpc = scenarioRpc(fixture);
   const state = record(
-    (await scenarioRpc(fixture).command("get_state", {}, { signal })).data,
+    (yield* Effect.promise(() =>
+      launchedRpc.command("get_state", {}, { signal }),
+    )).data,
   );
   if (fixture.sessionFile === undefined) {
     assert.equal(state.sessionFile, undefined);
@@ -2528,16 +2742,16 @@ async function launchGoalScenarioRpc(
       path.resolve(fixture.sessionFile),
     );
   }
-  return scenarioRpc(fixture);
-}
+  return launchedRpc;
+});
 
-async function launchGoalScenarioTerminal(
+const launchGoalScenarioTerminal = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   signal: AbortSignal,
-): Promise<PiTerminalProcess> {
+) {
   assert.equal(fixture.terminal, undefined);
   fixture.piLaunches++;
-  fixture.terminal = new PiTerminalProcess({
+  const terminal = new PiTerminalProcess({
     file: nodeExecutable(),
     args: [
       path.join(
@@ -2551,12 +2765,15 @@ async function launchGoalScenarioTerminal(
     cols: 110,
     rows: 32,
   });
-  await fixture.terminal.waitForScreen(
-    (screen) => screen.includes("KillerOS"),
-    { signal, timeoutMs: 30_000 },
+  fixture.terminal = terminal;
+  yield* Effect.promise(() =>
+    terminal.waitForScreen((screen) => screen.includes("KillerOS"), {
+      signal,
+      timeoutMs: 30_000,
+    }),
   );
-  return fixture.terminal;
-}
+  return terminal;
+});
 
 function parseJsonLines(file: string): Json[] {
   if (!existsSync(file)) return [];
@@ -2599,136 +2816,153 @@ function rpcGoalEntries(
   });
 }
 
-async function scenarioRpcEntries(
+const scenarioRpcEntries = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   signal: AbortSignal,
-): Promise<Json[]> {
+) {
+  const rpc = scenarioRpc(fixture);
   return records(
     record(
-      (await scenarioRpc(fixture).command("get_entries", {}, { signal })).data,
+      (yield* Effect.promise(() => rpc.command("get_entries", {}, { signal })))
+        .data,
     ).entries,
   );
-}
+});
 
-async function scenarioRpcState(
+const scenarioRpcState = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   signal: AbortSignal,
-): Promise<Json> {
+) {
+  const rpc = scenarioRpc(fixture);
   return record(
-    (await scenarioRpc(fixture).command("get_state", {}, { signal })).data,
+    (yield* Effect.promise(() => rpc.command("get_state", {}, { signal })))
+      .data,
   );
-}
+});
 
-async function scenarioRpcPrompt(
+const scenarioRpcPrompt = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   message: string,
   signal: AbortSignal,
-): Promise<number> {
+) {
   const rpc = scenarioRpc(fixture);
   const after = rpc.currentSequence;
-  const response = await rpc.command("prompt", { message }, { signal });
+  const response = yield* Effect.promise(() =>
+    rpc.command("prompt", { message }, { signal }),
+  );
   const data = record(response.data);
   assert.equal(
     data.disposition,
     message.startsWith("/") ? "handled" : "started",
   );
   return after;
-}
+});
 
-async function scenarioRpcSettled(
+const scenarioRpcSettled = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   after: number,
   signal: AbortSignal,
-): Promise<void> {
-  await scenarioRpc(fixture).waitFor(
-    (event) => event.type === "agent_settled",
-    { after, signal, timeoutMs: 45_000 },
+) {
+  const rpc = scenarioRpc(fixture);
+  yield* Effect.promise(() =>
+    rpc.waitFor((event) => event.type === "agent_settled", {
+      after,
+      signal,
+      timeoutMs: 45_000,
+    }),
   );
-  const state = await scenarioRpcState(fixture, signal);
+  const state = yield* scenarioRpcState(fixture, signal);
   assert.equal(state.isStreaming, false);
   assert.equal(state.isCompacting, false);
   assert.equal(state.pendingMessageCount, 0);
-}
+});
 
-async function scenarioRpcNotice(
+const scenarioRpcNotice = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   after: number,
   pattern: RegExp,
   signal: AbortSignal,
   severity?: "info" | "warning" | "error",
-): Promise<string> {
-  const event = await scenarioRpc(fixture).waitFor(
-    (item) =>
-      item.type === "extension_ui_request" &&
-      item.method === "notify" &&
-      typeof item.message === "string" &&
-      pattern.test(item.message),
-    { after, signal, timeoutMs: 20_000 },
+) {
+  const rpc = scenarioRpc(fixture);
+  const event = yield* Effect.promise(() =>
+    rpc.waitFor(
+      (item) =>
+        item.type === "extension_ui_request" &&
+        item.method === "notify" &&
+        typeof item.message === "string" &&
+        pattern.test(item.message),
+      { after, signal, timeoutMs: 20_000 },
+    ),
   );
   assert.ok(typeof event.message === "string");
   if (severity !== undefined) assert.equal(event.notifyType, severity);
   return event.message;
-}
+});
 
-async function scenarioObserverEvent(
+const scenarioObserverEvent = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   after: number,
   signal: AbortSignal,
-): Promise<Json> {
+) {
   signal.throwIfAborted();
   const find = (): Json | undefined =>
     parseJsonLines(fixture.observerFile)[after];
   const existing = find();
   if (existing) return existing;
-  return await new Promise<Json>((resolve, reject) => {
-    let watcher: FSWatcher | undefined;
-    let settled = false;
-    const finish = (error?: Error, event?: Json): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      watcher?.close();
-      signal.removeEventListener("abort", abort);
-      if (error) reject(error);
-      else if (event) resolve(event);
-      else reject(new Error("Goal observer closed without an event"));
-    };
-    const check = (): void => {
-      const event = find();
-      if (event) finish(undefined, event);
-    };
-    const abort = (): void =>
-      finish(
-        new Error("Waiting for the goal observer was cancelled", {
-          cause: signal.reason,
-        }),
-      );
-    const timer = setTimeout(
-      () => finish(new Error("Timed out waiting for the goal observer event")),
-      30_000,
-    );
-    try {
-      watcher = watch(
-        path.dirname(fixture.observerFile),
-        { persistent: false },
-        check,
-      );
-    } catch (error) {
-      finish(error instanceof Error ? error : new Error(String(error)));
-      return;
-    }
-    watcher.once("error", (error) => finish(error));
-    signal.addEventListener("abort", abort, { once: true });
-    check();
-  });
-}
+  return yield* Effect.promise(
+    () =>
+      new Promise<Json>((resolve, reject) => {
+        let watcher: FSWatcher | undefined;
+        let settled = false;
+        const finish = (error?: Error, event?: Json): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          watcher?.close();
+          signal.removeEventListener("abort", abort);
+          if (error) reject(error);
+          else if (event) resolve(event);
+          else reject(new Error("Goal observer closed without an event"));
+        };
+        const check = (): void => {
+          const event = find();
+          if (event) finish(undefined, event);
+        };
+        const abort = (): void =>
+          finish(
+            new Error("Waiting for the goal observer was cancelled", {
+              cause: signal.reason,
+            }),
+          );
+        const timer = setTimeout(
+          () =>
+            finish(new Error("Timed out waiting for the goal observer event")),
+          30_000,
+        );
+        try {
+          watcher = watch(
+            path.dirname(fixture.observerFile),
+            { persistent: false },
+            check,
+          );
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
+        watcher.once("error", (error) => finish(error));
+        signal.addEventListener("abort", abort, { once: true });
+        check();
+      }),
+  );
+});
 
-async function runGoalScenarioOneShot(
+const runGoalScenarioOneShot = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   mode: "print" | "json",
   prompt: string,
   signal: AbortSignal,
-): Promise<{ stdout: string; stderr: string }> {
+) {
   fixture.piLaunches++;
   const args = [
     path.join(
@@ -2748,92 +2982,99 @@ async function runGoalScenarioOneShot(
     signal,
   });
   invocation.child.stdin?.end();
-  const result = await invocation;
+  const result = yield* Effect.promise(() => invocation);
   assert.equal(invocation.child.exitCode, 0);
   assert.equal(invocation.child.signalCode, null);
   fixture.naturalExits++;
   return result;
-}
+});
 
-async function setScenarioFault(
+const setScenarioFault = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
   enabled: boolean,
-  repeat = false,
-): Promise<void> {
+  repeat: boolean = false,
+) {
   assert.ok(fixture.faultPlanFile);
   writeFileSync(
     fixture.faultPlanFile,
     JSON.stringify({ deny: enabled, repeat }),
   );
-}
+});
 
-async function closeGoalScenarioProcess(
+const closeGoalScenarioProcess = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
-): Promise<void> {
+) {
   const errors: unknown[] = [];
   if (fixture.rpc) {
-    try {
-      const closed = await fixture.rpc.close();
-      if (
-        closed.exit.code !== 0 ||
-        closed.exit.signal !== null ||
-        closed.forced ||
-        closed.treeCleanupError !== undefined
-      ) {
-        errors.push(
-          new Error(
-            `Goal RPC did not exit naturally: ${JSON.stringify(closed)}`,
-          ),
-        );
-      } else fixture.naturalExits++;
-    } catch (error) {
-      errors.push(error);
-    }
+    const rpcProcess = fixture.rpc;
+    const rpcOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        const closed = yield* Effect.promise(() => rpcProcess.close());
+        if (
+          closed.exit.code !== 0 ||
+          closed.exit.signal !== null ||
+          closed.forced ||
+          closed.treeCleanupError !== undefined
+        ) {
+          errors.push(
+            new Error(
+              `Goal RPC did not exit naturally: ${JSON.stringify(closed)}`,
+            ),
+          );
+        } else fixture.naturalExits++;
+      }),
+    );
+    if (Exit.isFailure(rpcOutcome)) errors.push(Cause.squash(rpcOutcome.cause));
     fixture.rpc = undefined;
   }
   if (fixture.terminal) {
-    try {
-      const closed = await fixture.terminal.close();
-      if (closed.code !== 0 || closed.forced || closed.failure !== undefined) {
-        errors.push(
-          new Error(
-            `Goal TUI did not exit naturally: ${JSON.stringify(closed)}`,
-          ),
-        );
-      } else fixture.naturalExits++;
-    } catch (error) {
-      errors.push(error);
-    }
+    const terminalProcess = fixture.terminal;
+    const terminalOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        const closed = yield* Effect.promise(() => terminalProcess.close());
+        if (
+          closed.code !== 0 ||
+          closed.forced ||
+          closed.failure !== undefined
+        ) {
+          errors.push(
+            new Error(
+              `Goal TUI did not exit naturally: ${JSON.stringify(closed)}`,
+            ),
+          );
+        } else fixture.naturalExits++;
+      }),
+    );
+    if (Exit.isFailure(terminalOutcome))
+      errors.push(Cause.squash(terminalOutcome.cause));
     fixture.terminal = undefined;
   }
   if (errors.length > 0)
     throw new AggregateError(errors, "Goal scenario process cleanup failed");
-}
+});
 
-async function closeGoalScenarioFixture(
+const closeGoalScenarioFixture = Effect.fnUntraced(function* (
   fixture: GoalScenarioFixture,
-): Promise<void> {
+) {
   const errors: unknown[] = [];
   fixture.provider.releaseAll();
-  try {
-    await closeGoalScenarioProcess(fixture);
-  } catch (error) {
-    errors.push(error);
-  }
-  try {
-    await fixture.provider.close();
-  } catch (error) {
-    errors.push(error);
-  }
-  try {
-    await removeDirectoryEventually(fixture.directory);
-    assert.equal(existsSync(fixture.directory), false);
-  } catch (error) {
-    errors.push(error);
-  }
+  const processOutcome = yield* Effect.exit(closeGoalScenarioProcess(fixture));
+  if (Exit.isFailure(processOutcome))
+    errors.push(Cause.squash(processOutcome.cause));
+  const providerOutcome = yield* Effect.exit(fixture.provider.close());
+  if (Exit.isFailure(providerOutcome))
+    errors.push(Cause.squash(providerOutcome.cause));
+  const removeOutcome = yield* Effect.exit(
+    Effect.gen(function* () {
+      yield* Effect.promise(() => removeDirectoryEventually(fixture.directory));
+      assert.equal(existsSync(fixture.directory), false);
+    }),
+  );
+  if (Exit.isFailure(removeOutcome))
+    errors.push(Cause.squash(removeOutcome.cause));
   if (errors.length > 0)
     throw new AggregateError(errors, "Goal scenario process cleanup failed");
-}
+});
 
 type PromiseOutcome<T> =
   | { kind: "resolved"; value: T }
@@ -2845,12 +3086,6 @@ function promiseOutcome<T>(promise: Promise<T>): Promise<PromiseOutcome<T>> {
     (error: unknown) => ({ kind: "rejected", error }),
   );
 }
-
-type GoalScenarioSummary = {
-  piLaunches: number;
-  providerRequests: number;
-  naturalExits: number;
-};
 
 function captureGoalScenarioDiagnostics(fixture: GoalScenarioFixture): Json {
   let rpc: Json | undefined;
@@ -2883,31 +3118,28 @@ function captureGoalScenarioDiagnostics(fixture: GoalScenarioFixture): Json {
   };
 }
 
-async function runGoalScenarioHistory(
+const runGoalScenarioHistory = Effect.fnUntraced(function* (
   t: TestContext,
   scenarioId: string,
   label: string,
   options: GoalScenarioOptions,
-  exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-): Promise<GoalScenarioSummary> {
-  const fixture = await createGoalScenarioFixture(label, options);
+  exercise: (fixture: GoalScenarioFixture) => Effect.Effect<void>,
+) {
+  const fixture = yield* createGoalScenarioFixture(label, options);
   let failed = false;
   let failure: unknown;
   const cleanupFailures: unknown[] = [];
-  try {
-    await exercise(fixture);
-  } catch (error) {
+  const exerciseOutcome = yield* Effect.exit(exercise(fixture));
+  if (Exit.isFailure(exerciseOutcome)) {
     failed = true;
-    failure = error;
+    failure = Cause.squash(exerciseOutcome.cause);
   }
   const failureDiagnostics = failed
     ? captureGoalScenarioDiagnostics(fixture)
     : undefined;
-  try {
-    await closeGoalScenarioFixture(fixture);
-  } catch (error) {
-    cleanupFailures.push(error);
-  }
+  const closeOutcome = yield* Effect.exit(closeGoalScenarioFixture(fixture));
+  if (Exit.isFailure(closeOutcome))
+    cleanupFailures.push(Cause.squash(closeOutcome.cause));
   t.diagnostic(
     JSON.stringify({
       scenarioId,
@@ -2949,7 +3181,7 @@ async function runGoalScenarioHistory(
     providerRequests: fixture.provider.requests.length,
     naturalExits: fixture.naturalExits,
   };
-}
+});
 
 function scenarioToolNames(body: Json | undefined): string[] {
   assert.ok(body);
@@ -3024,22 +3256,23 @@ function statusGoal(
 
 function modesHistories(t: TestContext) {
   const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-  const run = async (
+  const run = (
     label: string,
     options: GoalScenarioOptions,
-    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-  ) => {
-    const summary = await runGoalScenarioHistory(
-      t,
-      "goals.modes",
-      label,
-      options,
-      exercise,
-    );
-    totals.piLaunches += summary.piLaunches;
-    totals.providerRequests += summary.providerRequests;
-    totals.naturalExits += summary.naturalExits;
-  };
+    exercise: (fixture: GoalScenarioFixture) => Effect.Effect<void>,
+  ) =>
+    Effect.gen(function* () {
+      const summary = yield* runGoalScenarioHistory(
+        t,
+        "goals.modes",
+        label,
+        options,
+        exercise,
+      );
+      totals.piLaunches += summary.piLaunches;
+      totals.providerRequests += summary.providerRequests;
+      totals.naturalExits += summary.naturalExits;
+    });
   const finish = (expected: { providerRequests: number }): void => {
     assert.deepEqual(totals, {
       piLaunches: 1,
@@ -3070,196 +3303,232 @@ function savedActiveGoal() {
 test(
   "saved goals stay inactive outside TUI and RPC or without a saved session (tui-saved-active)",
   { timeout: 300_000 },
-  async (t) => {
-    const { run, finish } = modesHistories(t);
-    const { objective, active } = savedActiveGoal();
-    await run(
-      "tui-saved-active",
-      { session: { goal: { state: active, event: "set" } } },
-      async (fixture) => {
-        const request = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = modesHistories(t);
+        const { objective, active } = savedActiveGoal();
+        yield* run(
+          "tui-saved-active",
+          { session: { goal: { state: active, event: "set" } } },
+          (fixture) =>
+            Effect.gen(function* () {
+              const request = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              const terminal = yield* launchGoalScenarioTerminal(
+                fixture,
+                t.signal,
+              );
+              yield* reached(
+                request.started.promise,
+                t.signal,
+                "saved active TUI request",
+              );
+              assert.ok(
+                scenarioToolNames(request.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              assert.match(
+                scenarioMessageText(request.body),
+                /Active KillerOS goal/u,
+              );
+              assert.match(
+                scenarioMessageText(request.body),
+                new RegExp(objective, "u"),
+              );
+              request.release.release();
+              const settled = yield* scenarioObserverEvent(
+                fixture,
+                0,
+                t.signal,
+              );
+              assert.equal(settled.mode, "tui");
+              assert.equal(settled.aborted, false);
+              assert.equal(settled.idle, true);
+              assert.equal(fixture.provider.requests.length, 1);
+              const saved = sessionGoalEntries(fixture.sessionFile);
+              assert.equal(saved.at(-1)?.state?.status, "paused");
+              void terminal;
+            }),
         );
-        const terminal = await launchGoalScenarioTerminal(fixture, t.signal);
-        await reached(
-          request.started.promise,
-          t.signal,
-          "saved active TUI request",
-        );
-        assert.ok(
-          scenarioToolNames(request.body).includes("killeros_goal_update"),
-        );
-        assert.match(
-          scenarioMessageText(request.body),
-          /Active KillerOS goal/u,
-        );
-        assert.match(
-          scenarioMessageText(request.body),
-          new RegExp(objective, "u"),
-        );
-        request.release.release();
-        const settled = await scenarioObserverEvent(fixture, 0, t.signal);
-        assert.equal(settled.mode, "tui");
-        assert.equal(settled.aborted, false);
-        assert.equal(settled.idle, true);
-        assert.equal(fixture.provider.requests.length, 1);
-        const saved = sessionGoalEntries(fixture.sessionFile);
-        assert.equal(saved.at(-1)?.state?.status, "paused");
-        void terminal;
-      },
-    );
-    finish({ providerRequests: 1 });
-  },
+        finish({ providerRequests: 1 });
+      }),
+    ),
 );
 
 test(
   "saved goals stay inactive outside TUI and RPC or without a saved session (rpc-saved-active)",
   { timeout: 300_000 },
-  async (t) => {
-    const { run, finish } = modesHistories(t);
-    const { objective, active } = savedActiveGoal();
-    await run(
-      "rpc-saved-active",
-      { session: { goal: { state: active, event: "set" } } },
-      async (fixture) => {
-        const request = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = modesHistories(t);
+        const { objective, active } = savedActiveGoal();
+        yield* run(
+          "rpc-saved-active",
+          { session: { goal: { state: active, event: "set" } } },
+          (fixture) =>
+            Effect.gen(function* () {
+              const request = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              yield* launchGoalScenarioRpc(fixture, t.signal);
+              yield* reached(
+                request.started.promise,
+                t.signal,
+                "saved active RPC request",
+              );
+              assert.ok(
+                scenarioToolNames(request.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              assert.match(
+                scenarioMessageText(request.body),
+                /Active KillerOS goal/u,
+              );
+              assert.match(
+                scenarioMessageText(request.body),
+                new RegExp(objective, "u"),
+              );
+              const statusAfter = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal",
+                t.signal,
+              );
+              assert.match(
+                yield* scenarioRpcNotice(
+                  fixture,
+                  statusAfter,
+                  /Goal active/u,
+                  t.signal,
+                ),
+                /Goal active/u,
+              );
+              request.release.release();
+              yield* scenarioRpcSettled(fixture, 0, t.signal);
+              assert.equal(
+                rpcGoalEntries(yield* scenarioRpcEntries(fixture, t.signal)).at(
+                  -1,
+                )?.state?.status,
+                "paused",
+              );
+              assert.equal(fixture.provider.requests.length, 1);
+            }),
         );
-        await launchGoalScenarioRpc(fixture, t.signal);
-        await reached(
-          request.started.promise,
-          t.signal,
-          "saved active RPC request",
-        );
-        assert.ok(
-          scenarioToolNames(request.body).includes("killeros_goal_update"),
-        );
-        assert.match(
-          scenarioMessageText(request.body),
-          /Active KillerOS goal/u,
-        );
-        assert.match(
-          scenarioMessageText(request.body),
-          new RegExp(objective, "u"),
-        );
-        const statusAfter = await scenarioRpcPrompt(fixture, "/goal", t.signal);
-        assert.match(
-          await scenarioRpcNotice(
-            fixture,
-            statusAfter,
-            /Goal active/u,
-            t.signal,
-          ),
-          /Goal active/u,
-        );
-        request.release.release();
-        await scenarioRpcSettled(fixture, 0, t.signal);
-        assert.equal(
-          rpcGoalEntries(await scenarioRpcEntries(fixture, t.signal)).at(-1)
-            ?.state?.status,
-          "paused",
-        );
-        assert.equal(fixture.provider.requests.length, 1);
-      },
-    );
-    finish({ providerRequests: 1 });
-  },
+        finish({ providerRequests: 1 });
+      }),
+    ),
 );
 
 for (const mode of ["tui", "rpc"] as const) {
   test(
     `saved goals stay inactive outside TUI and RPC or without a saved session (${mode}-no-session)`,
     { timeout: 300_000 },
-    async (t) => {
-      const { run, finish } = modesHistories(t);
-      await run(`${mode}-no-session`, {}, async (fixture) => {
-        const attempt = fixture.provider.enqueue(
-          {
-            kind: "calls",
-            decisions: [
-              { status: "complete", evidence: "Try blocked completion" },
-            ],
-          },
-          { held: true },
-        );
-        const followup = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        let settledAfter = 0;
-        if (mode === "tui") {
-          const terminal = await launchGoalScenarioTerminal(fixture, t.signal);
-          settledAfter = parseJsonLines(fixture.observerFile).length;
-          await terminal.submitEditorText(
-            "Attempt a goal completion without a saved session",
-            { signal: t.signal },
+    (t) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, finish } = modesHistories(t);
+          yield* run(`${mode}-no-session`, {}, (fixture) =>
+            Effect.gen(function* () {
+              const attempt = fixture.provider.enqueue(
+                {
+                  kind: "calls",
+                  decisions: [
+                    { status: "complete", evidence: "Try blocked completion" },
+                  ],
+                },
+                { held: true },
+              );
+              const followup = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              let settledAfter = 0;
+              if (mode === "tui") {
+                const terminal = yield* launchGoalScenarioTerminal(
+                  fixture,
+                  t.signal,
+                );
+                settledAfter = parseJsonLines(fixture.observerFile).length;
+                yield* Effect.promise(() =>
+                  terminal.submitEditorText(
+                    "Attempt a goal completion without a saved session",
+                    { signal: t.signal },
+                  ),
+                );
+              } else {
+                const rpc = yield* launchGoalScenarioRpc(fixture, t.signal);
+                settledAfter = rpc.currentSequence;
+                yield* scenarioRpcPrompt(
+                  fixture,
+                  "Attempt a goal completion without a saved session",
+                  t.signal,
+                );
+              }
+              yield* reached(
+                attempt.started.promise,
+                t.signal,
+                `${mode} unsaved probe request`,
+              );
+              assert.ok(
+                !scenarioToolNames(attempt.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              assert.doesNotMatch(
+                scenarioMessageText(attempt.body),
+                /Active KillerOS goal/u,
+              );
+              attempt.release.release();
+              yield* reached(
+                followup.started.promise,
+                t.signal,
+                `${mode} unavailable completion result`,
+              );
+              assert.match(
+                scenarioMessageText(followup.body),
+                /not found|not available|no active|unknown tool/iu,
+              );
+              if (mode === "rpc") {
+                const entries = yield* scenarioRpcEntries(fixture, t.signal);
+                const rejected = toolResult(entries, "audit-1-0");
+                assert.equal(rejected.isError, true);
+                assert.match(
+                  JSON.stringify(rejected.content),
+                  /not found|not available|no active|unknown tool/iu,
+                );
+              }
+              followup.release.release();
+              if (mode === "rpc")
+                yield* scenarioRpcSettled(fixture, settledAfter, t.signal);
+              else {
+                const settled = yield* scenarioObserverEvent(
+                  fixture,
+                  settledAfter,
+                  t.signal,
+                );
+                assert.equal(settled.mode, "tui");
+                assert.equal(settled.idle, true);
+                assert.equal(settled.pending, false);
+              }
+              assert.deepEqual(sessionGoalEntries(fixture.sessionFile), []);
+              assert.equal(fixture.provider.requests.length, 2);
+              assert.equal(
+                fixture.sessionFile,
+                undefined,
+                "The launch must use explicit --no-session",
+              );
+              assert.deepEqual(readdirSync(fixture.sessions), []);
+            }),
           );
-        } else {
-          const rpc = await launchGoalScenarioRpc(fixture, t.signal);
-          settledAfter = rpc.currentSequence;
-          await scenarioRpcPrompt(
-            fixture,
-            "Attempt a goal completion without a saved session",
-            t.signal,
-          );
-        }
-        await reached(
-          attempt.started.promise,
-          t.signal,
-          `${mode} unsaved probe request`,
-        );
-        assert.ok(
-          !scenarioToolNames(attempt.body).includes("killeros_goal_update"),
-        );
-        assert.doesNotMatch(
-          scenarioMessageText(attempt.body),
-          /Active KillerOS goal/u,
-        );
-        attempt.release.release();
-        await reached(
-          followup.started.promise,
-          t.signal,
-          `${mode} unavailable completion result`,
-        );
-        assert.match(
-          scenarioMessageText(followup.body),
-          /not found|not available|no active|unknown tool/iu,
-        );
-        if (mode === "rpc") {
-          const entries = await scenarioRpcEntries(fixture, t.signal);
-          const rejected = toolResult(entries, "audit-1-0");
-          assert.equal(rejected.isError, true);
-          assert.match(
-            JSON.stringify(rejected.content),
-            /not found|not available|no active|unknown tool/iu,
-          );
-        }
-        followup.release.release();
-        if (mode === "rpc")
-          await scenarioRpcSettled(fixture, settledAfter, t.signal);
-        else {
-          const settled = await scenarioObserverEvent(
-            fixture,
-            settledAfter,
-            t.signal,
-          );
-          assert.equal(settled.mode, "tui");
-          assert.equal(settled.idle, true);
-          assert.equal(settled.pending, false);
-        }
-        assert.deepEqual(sessionGoalEntries(fixture.sessionFile), []);
-        assert.equal(fixture.provider.requests.length, 2);
-        assert.equal(
-          fixture.sessionFile,
-          undefined,
-          "The launch must use explicit --no-session",
-        );
-        assert.deepEqual(readdirSync(fixture.sessions), []);
-      });
-      finish({ providerRequests: 2 });
-    },
+          finish({ providerRequests: 2 });
+        }),
+      ),
   );
 }
 
@@ -3267,100 +3536,289 @@ for (const status of ["paused", "complete", "absent"] as const) {
   test(
     `saved goals stay inactive outside TUI and RPC or without a saved session (rpc-saved-${status}-blocked-completion)`,
     { timeout: 300_000 },
-    async (t) => {
-      const { run, finish } = modesHistories(t);
-      const options: GoalScenarioOptions =
-        status === "absent"
-          ? { session: {} }
-          : {
-              session: {
-                goal: {
-                  state: statusGoal(`Saved ${status} goal`, status),
-                  event: status,
-                },
-              },
-            };
-      await run(
-        `rpc-saved-${status}-blocked-completion`,
-        options,
-        async (fixture) => {
-          const rejected = fixture.provider.enqueue(
-            {
-              kind: "calls",
-              decisions: [
-                { status: "complete", evidence: "Try blocked completion" },
-              ],
-            },
-            { held: true },
+    (t) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, finish } = modesHistories(t);
+          const options: GoalScenarioOptions =
+            status === "absent"
+              ? { session: {} }
+              : {
+                  session: {
+                    goal: {
+                      state: statusGoal(`Saved ${status} goal`, status),
+                      event: status,
+                    },
+                  },
+                };
+          yield* run(
+            `rpc-saved-${status}-blocked-completion`,
+            options,
+            (fixture) =>
+              Effect.gen(function* () {
+                const rejected = fixture.provider.enqueue(
+                  {
+                    kind: "calls",
+                    decisions: [
+                      {
+                        status: "complete",
+                        evidence: "Try blocked completion",
+                      },
+                    ],
+                  },
+                  { held: true },
+                );
+                const followup = fixture.provider.enqueue(
+                  { kind: "stop" },
+                  { held: true },
+                );
+                const rpc = yield* launchGoalScenarioRpc(fixture, t.signal);
+                const before = rpcGoalEntries(
+                  yield* scenarioRpcEntries(fixture, t.signal),
+                );
+                const settledAfter = yield* scenarioRpcPrompt(
+                  fixture,
+                  "Attempt a blocked goal completion",
+                  t.signal,
+                );
+                yield* reached(
+                  rejected.started.promise,
+                  t.signal,
+                  `${status} RPC completion probe`,
+                );
+                assert.ok(
+                  !scenarioToolNames(rejected.body).includes(
+                    "killeros_goal_update",
+                  ),
+                );
+                assert.doesNotMatch(
+                  scenarioMessageText(rejected.body),
+                  /Active KillerOS goal|Blocked KillerOS goal/u,
+                );
+                rejected.release.release();
+                yield* reached(
+                  followup.started.promise,
+                  t.signal,
+                  `${status} RPC rejected tool result`,
+                );
+                const result = toolResult(
+                  yield* scenarioRpcEntries(fixture, t.signal),
+                  "audit-1-0",
+                );
+                assert.equal(result.isError, true);
+                assert.match(
+                  JSON.stringify(result.content),
+                  /not found|not available|no active|unknown tool/iu,
+                );
+                followup.release.release();
+                yield* scenarioRpcSettled(fixture, settledAfter, t.signal);
+                assert.deepEqual(
+                  rpcGoalEntries(yield* scenarioRpcEntries(fixture, t.signal)),
+                  before,
+                );
+                assert.equal(fixture.provider.requests.length, 2);
+                assert.equal(rpc.currentSequence >= settledAfter, true);
+              }),
           );
-          const followup = fixture.provider.enqueue(
-            { kind: "stop" },
-            { held: true },
-          );
-          const rpc = await launchGoalScenarioRpc(fixture, t.signal);
-          const before = rpcGoalEntries(
-            await scenarioRpcEntries(fixture, t.signal),
-          );
-          const settledAfter = await scenarioRpcPrompt(
-            fixture,
-            "Attempt a blocked goal completion",
-            t.signal,
-          );
-          await reached(
-            rejected.started.promise,
-            t.signal,
-            `${status} RPC completion probe`,
-          );
-          assert.ok(
-            !scenarioToolNames(rejected.body).includes("killeros_goal_update"),
-          );
-          assert.doesNotMatch(
-            scenarioMessageText(rejected.body),
-            /Active KillerOS goal|Blocked KillerOS goal/u,
-          );
-          rejected.release.release();
-          await reached(
-            followup.started.promise,
-            t.signal,
-            `${status} RPC rejected tool result`,
-          );
-          const result = toolResult(
-            await scenarioRpcEntries(fixture, t.signal),
-            "audit-1-0",
-          );
-          assert.equal(result.isError, true);
-          assert.match(
-            JSON.stringify(result.content),
-            /not found|not available|no active|unknown tool/iu,
-          );
-          followup.release.release();
-          await scenarioRpcSettled(fixture, settledAfter, t.signal);
-          assert.deepEqual(
-            rpcGoalEntries(await scenarioRpcEntries(fixture, t.signal)),
-            before,
-          );
-          assert.equal(fixture.provider.requests.length, 2);
-          assert.equal(rpc.currentSequence >= settledAfter, true);
-        },
-      );
-      finish({ providerRequests: 2 });
-    },
+          finish({ providerRequests: 2 });
+        }),
+      ),
   );
 }
 
 test(
   "goal tool availability follows RPC start pause resume and completion",
   { timeout: 90_000 },
-  async (t) => {
-    const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-    const run = async (
-      label: string,
-      options: GoalScenarioOptions,
-      exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-    ) => {
-      const summary = await runGoalScenarioHistory(
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+        const run = (
+          label: string,
+          options: GoalScenarioOptions,
+          exercise: (fixture: GoalScenarioFixture) => Effect.Effect<void>,
+        ) =>
+          Effect.gen(function* () {
+            const summary = yield* runGoalScenarioHistory(
+              t,
+              "goals.tool-availability",
+              label,
+              options,
+              exercise,
+            );
+            totals.piLaunches += summary.piLaunches;
+            totals.providerRequests += summary.providerRequests;
+            totals.naturalExits += summary.naturalExits;
+          });
+        yield* run(
+          "rpc-tool-availability-transitions",
+          { session: {} },
+          (fixture) =>
+            Effect.gen(function* () {
+              const inactive = fixture.provider.enqueue({ kind: "stop" });
+              const active = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              const paused = fixture.provider.enqueue({ kind: "stop" });
+              const completing = fixture.provider.enqueue(
+                { kind: "complete", evidence: "Verified complete" },
+                { held: true },
+              );
+              const followup = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              const completed = fixture.provider.enqueue({ kind: "stop" });
+              yield* launchGoalScenarioRpc(fixture, t.signal);
+
+              yield* scenarioRpcSettled(
+                fixture,
+                yield* scenarioRpcPrompt(
+                  fixture,
+                  "Inspect inactive tools",
+                  t.signal,
+                ),
+                t.signal,
+              );
+              assert.ok(
+                !scenarioToolNames(inactive.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              const start = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal Finish only after explicit activation",
+                t.signal,
+              );
+              yield* reached(
+                active.started.promise,
+                t.signal,
+                "active tool request",
+              );
+              assert.ok(
+                scenarioToolNames(active.body).includes("killeros_goal_update"),
+              );
+              const pause = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal pause",
+                t.signal,
+              );
+              yield* reached(
+                active.closed.promise,
+                t.signal,
+                "tool activation pause",
+              );
+              yield* scenarioRpcNotice(
+                fixture,
+                pause,
+                /Goal paused/u,
+                t.signal,
+              );
+              yield* scenarioRpcSettled(fixture, start, t.signal);
+              assert.equal(
+                sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
+                "paused",
+              );
+
+              yield* scenarioRpcSettled(
+                fixture,
+                yield* scenarioRpcPrompt(
+                  fixture,
+                  "Inspect paused tools",
+                  t.signal,
+                ),
+                t.signal,
+              );
+              assert.ok(
+                !scenarioToolNames(paused.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              const resume = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal resume",
+                t.signal,
+              );
+              yield* reached(
+                completing.started.promise,
+                t.signal,
+                "resumed tool request",
+              );
+              assert.ok(
+                scenarioToolNames(completing.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              completing.release.release();
+              yield* reached(
+                followup.started.promise,
+                t.signal,
+                "completion tool result",
+              );
+              const result = toolResult(
+                yield* scenarioRpcEntries(fixture, t.signal),
+                "goal-complete-4",
+              );
+              assert.equal(result.isError, false);
+              assert.equal(record(result.details).status, "complete");
+              assert.equal(
+                sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
+                "complete",
+              );
+              assert.ok(
+                !scenarioToolNames(followup.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              followup.release.release();
+              yield* scenarioRpcSettled(fixture, resume, t.signal);
+              yield* scenarioRpcSettled(
+                fixture,
+                yield* scenarioRpcPrompt(
+                  fixture,
+                  "Inspect completed tools",
+                  t.signal,
+                ),
+                t.signal,
+              );
+              assert.ok(
+                !scenarioToolNames(completed.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              assert.equal(fixture.provider.requests.length, 6);
+            }),
+        );
+
+        assert.deepEqual(totals, {
+          piLaunches: 1,
+          providerRequests: 6,
+          naturalExits: 1,
+        });
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.tool-availability",
+            histories: 1,
+            ...totals,
+            fixtureGitLaunches: 0,
+          }),
+        );
+      }),
+    ),
+);
+
+function legacyModesHistories(t: TestContext) {
+  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const run = (
+    label: string,
+    options: GoalScenarioOptions,
+    exercise: (fixture: GoalScenarioFixture) => Effect.Effect<void>,
+  ) =>
+    Effect.gen(function* () {
+      const summary = yield* runGoalScenarioHistory(
         t,
-        "goals.tool-availability",
+        "goals.legacy-modes",
         label,
         options,
         exercise,
@@ -3368,142 +3826,7 @@ test(
       totals.piLaunches += summary.piLaunches;
       totals.providerRequests += summary.providerRequests;
       totals.naturalExits += summary.naturalExits;
-    };
-    await run(
-      "rpc-tool-availability-transitions",
-      { session: {} },
-      async (fixture) => {
-        const inactive = fixture.provider.enqueue({ kind: "stop" });
-        const active = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const paused = fixture.provider.enqueue({ kind: "stop" });
-        const completing = fixture.provider.enqueue(
-          { kind: "complete", evidence: "Verified complete" },
-          { held: true },
-        );
-        const followup = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const completed = fixture.provider.enqueue({ kind: "stop" });
-        await launchGoalScenarioRpc(fixture, t.signal);
-
-        await scenarioRpcSettled(
-          fixture,
-          await scenarioRpcPrompt(fixture, "Inspect inactive tools", t.signal),
-          t.signal,
-        );
-        assert.ok(
-          !scenarioToolNames(inactive.body).includes("killeros_goal_update"),
-        );
-        const start = await scenarioRpcPrompt(
-          fixture,
-          "/goal Finish only after explicit activation",
-          t.signal,
-        );
-        await reached(active.started.promise, t.signal, "active tool request");
-        assert.ok(
-          scenarioToolNames(active.body).includes("killeros_goal_update"),
-        );
-        const pause = await scenarioRpcPrompt(fixture, "/goal pause", t.signal);
-        await reached(active.closed.promise, t.signal, "tool activation pause");
-        await scenarioRpcNotice(fixture, pause, /Goal paused/u, t.signal);
-        await scenarioRpcSettled(fixture, start, t.signal);
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
-          "paused",
-        );
-
-        await scenarioRpcSettled(
-          fixture,
-          await scenarioRpcPrompt(fixture, "Inspect paused tools", t.signal),
-          t.signal,
-        );
-        assert.ok(
-          !scenarioToolNames(paused.body).includes("killeros_goal_update"),
-        );
-        const resume = await scenarioRpcPrompt(
-          fixture,
-          "/goal resume",
-          t.signal,
-        );
-        await reached(
-          completing.started.promise,
-          t.signal,
-          "resumed tool request",
-        );
-        assert.ok(
-          scenarioToolNames(completing.body).includes("killeros_goal_update"),
-        );
-        completing.release.release();
-        await reached(
-          followup.started.promise,
-          t.signal,
-          "completion tool result",
-        );
-        const result = toolResult(
-          await scenarioRpcEntries(fixture, t.signal),
-          "goal-complete-4",
-        );
-        assert.equal(result.isError, false);
-        assert.equal(record(result.details).status, "complete");
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
-          "complete",
-        );
-        assert.ok(
-          !scenarioToolNames(followup.body).includes("killeros_goal_update"),
-        );
-        followup.release.release();
-        await scenarioRpcSettled(fixture, resume, t.signal);
-        await scenarioRpcSettled(
-          fixture,
-          await scenarioRpcPrompt(fixture, "Inspect completed tools", t.signal),
-          t.signal,
-        );
-        assert.ok(
-          !scenarioToolNames(completed.body).includes("killeros_goal_update"),
-        );
-        assert.equal(fixture.provider.requests.length, 6);
-      },
-    );
-
-    assert.deepEqual(totals, {
-      piLaunches: 1,
-      providerRequests: 6,
-      naturalExits: 1,
     });
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.tool-availability",
-        histories: 1,
-        ...totals,
-        fixtureGitLaunches: 0,
-      }),
-    );
-  },
-);
-
-function legacyModesHistories(t: TestContext) {
-  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-  const run = async (
-    label: string,
-    options: GoalScenarioOptions,
-    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-  ) => {
-    const summary = await runGoalScenarioHistory(
-      t,
-      "goals.legacy-modes",
-      label,
-      options,
-      exercise,
-    );
-    totals.piLaunches += summary.piLaunches;
-    totals.providerRequests += summary.providerRequests;
-    totals.naturalExits += summary.naturalExits;
-  };
   const finish = (expected: { providerRequests: number }): void => {
     assert.deepEqual(totals, {
       piLaunches: 1,
@@ -3527,203 +3850,230 @@ function legacyModesHistories(t: TestContext) {
 test(
   "legacy saved goals stay inactive in print and JSON modes (json-legacy-active-ordinary)",
   { timeout: 120_000 },
-  async (t) => {
-    const { run, finish } = legacyModesHistories(t);
-    const now = Date.now();
-    const legacyActive = {
-      version: 1,
-      revision: 1,
-      objective: "Do not auto-run here",
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-      activeMilliseconds: 0,
-      activeStartedAt: now,
-      turns: 1,
-      baselineTokens: 0,
-    };
-    await run(
-      "json-legacy-active-ordinary",
-      { session: { goal: { state: legacyActive, event: "turn" } } },
-      async (fixture) => {
-        const request = fixture.provider.enqueue({ kind: "stop" });
-        const before = sessionGoalEntries(fixture.sessionFile);
-        await runGoalScenarioOneShot(
-          fixture,
-          "json",
-          "Inspect the saved goal",
-          t.signal,
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = legacyModesHistories(t);
+        const now = Date.now();
+        const legacyActive = {
+          version: 1,
+          revision: 1,
+          objective: "Do not auto-run here",
+          status: "active",
+          createdAt: now,
+          updatedAt: now,
+          activeMilliseconds: 0,
+          activeStartedAt: now,
+          turns: 1,
+          baselineTokens: 0,
+        };
+        yield* run(
+          "json-legacy-active-ordinary",
+          { session: { goal: { state: legacyActive, event: "turn" } } },
+          (fixture) =>
+            Effect.gen(function* () {
+              const request = fixture.provider.enqueue({ kind: "stop" });
+              const before = sessionGoalEntries(fixture.sessionFile);
+              yield* runGoalScenarioOneShot(
+                fixture,
+                "json",
+                "Inspect the saved goal",
+                t.signal,
+              );
+              assert.equal(fixture.provider.requests.length, 1);
+              assert.match(
+                scenarioMessageText(request.body),
+                /Inspect the saved goal/u,
+              );
+              assert.ok(
+                !scenarioToolNames(request.body).includes(
+                  "killeros_goal_update",
+                ),
+              );
+              assert.doesNotMatch(
+                scenarioMessageText(request.body),
+                /Active KillerOS goal/u,
+              );
+              assert.deepEqual(sessionGoalEntries(fixture.sessionFile), before);
+            }),
         );
-        assert.equal(fixture.provider.requests.length, 1);
-        assert.match(
-          scenarioMessageText(request.body),
-          /Inspect the saved goal/u,
-        );
-        assert.ok(
-          !scenarioToolNames(request.body).includes("killeros_goal_update"),
-        );
-        assert.doesNotMatch(
-          scenarioMessageText(request.body),
-          /Active KillerOS goal/u,
-        );
-        assert.deepEqual(sessionGoalEntries(fixture.sessionFile), before);
-      },
-    );
-    finish({ providerRequests: 1 });
-  },
+        finish({ providerRequests: 1 });
+      }),
+    ),
 );
 
 test(
   "legacy saved goals stay inactive in print and JSON modes (print-legacy-active-status)",
   { timeout: 120_000 },
-  async (t) => {
-    const { run, finish } = legacyModesHistories(t);
-    const now = Date.now();
-    const legacyActive = {
-      version: 1,
-      revision: 1,
-      objective: "Do not auto-run here",
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-      activeMilliseconds: 0,
-      activeStartedAt: now,
-      turns: 1,
-      baselineTokens: 0,
-    };
-    await run(
-      "print-legacy-active-status",
-      { session: { goal: { state: legacyActive, event: "turn" } } },
-      async (fixture) => {
-        const before = sessionGoalEntries(fixture.sessionFile);
-        const result = await runGoalScenarioOneShot(
-          fixture,
-          "print",
-          "/goal",
-          t.signal,
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = legacyModesHistories(t);
+        const now = Date.now();
+        const legacyActive = {
+          version: 1,
+          revision: 1,
+          objective: "Do not auto-run here",
+          status: "active",
+          createdAt: now,
+          updatedAt: now,
+          activeMilliseconds: 0,
+          activeStartedAt: now,
+          turns: 1,
+          baselineTokens: 0,
+        };
+        yield* run(
+          "print-legacy-active-status",
+          { session: { goal: { state: legacyActive, event: "turn" } } },
+          (fixture) =>
+            Effect.gen(function* () {
+              const before = sessionGoalEntries(fixture.sessionFile);
+              const result = yield* runGoalScenarioOneShot(
+                fixture,
+                "print",
+                "/goal",
+                t.signal,
+              );
+              assert.equal(
+                result.stdout.trimEnd(),
+                "The previous work is saved.",
+              );
+              assert.equal(result.stderr, "");
+              assert.equal(fixture.provider.requests.length, 0);
+              assert.deepEqual(sessionGoalEntries(fixture.sessionFile), before);
+            }),
         );
-        assert.equal(result.stdout.trimEnd(), "The previous work is saved.");
-        assert.equal(result.stderr, "");
-        assert.equal(fixture.provider.requests.length, 0);
-        assert.deepEqual(sessionGoalEntries(fixture.sessionFile), before);
-      },
-    );
 
-    finish({ providerRequests: 0 });
-  },
+        finish({ providerRequests: 0 });
+      }),
+    ),
 );
 
 test(
   "explicit pause prevents another continuation after accepted goal progress",
   { timeout: 60_000 },
-  async (t) => {
-    await runGoalScenarioHistory(
-      t,
-      "goals.pause-after-progress",
-      "pause-after-continue",
-      { session: {} },
-      async (fixture) => {
-        fixture.provider.enqueue({
-          kind: "calls",
-          decisions: [
-            {
-              status: "continue",
-              evidence: "The first migration step passed",
-              nextAction: "Run the next migration step",
-            },
-          ],
-        });
-        fixture.provider.enqueue({ kind: "stop" });
-        const next = fixture.provider.enqueue({ kind: "stop" }, { held: true });
-        const rpc = await launchGoalScenarioRpc(fixture, t.signal);
-        await scenarioRpcPrompt(
-          fixture,
-          "/goal Finish the migration",
-          t.signal,
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runGoalScenarioHistory(
+          t,
+          "goals.pause-after-progress",
+          "pause-after-continue",
+          { session: {} },
+          (fixture) =>
+            Effect.gen(function* () {
+              fixture.provider.enqueue({
+                kind: "calls",
+                decisions: [
+                  {
+                    status: "continue",
+                    evidence: "The first migration step passed",
+                    nextAction: "Run the next migration step",
+                  },
+                ],
+              });
+              fixture.provider.enqueue({ kind: "stop" });
+              const next = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              const rpc = yield* launchGoalScenarioRpc(fixture, t.signal);
+              yield* scenarioRpcPrompt(
+                fixture,
+                "/goal Finish the migration",
+                t.signal,
+              );
+              yield* reached(
+                next.started.promise,
+                t.signal,
+                "authorized second goal turn",
+              );
+              assert.match(
+                scenarioMessageText(next.body),
+                /Finish the migration/u,
+              );
+              assert.match(
+                scenarioMessageText(next.body),
+                /Status: active · Turn: 2/u,
+              );
+              assert.equal(
+                sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.turns,
+                2,
+              );
+              const paused = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal pause",
+                t.signal,
+              );
+              yield* reached(
+                next.closed.promise,
+                t.signal,
+                "explicit second-turn pause",
+              );
+              yield* scenarioRpcSettled(fixture, paused, t.signal);
+              const state = sessionGoalEntries(fixture.sessionFile).at(
+                -1,
+              )?.state;
+              assert.equal(state?.status, "paused");
+              assert.equal(state?.turns, 2);
+              assert.equal(state?.resumeAfterManualCompaction, undefined);
+              assert.equal(fixture.provider.requests.length, 3);
+              const entries = yield* scenarioRpcEntries(fixture, t.signal);
+              assert.equal(
+                entries.filter(
+                  (entry) =>
+                    entry.type === "custom_message" &&
+                    entry.customType === "killeros-goal-continuation",
+                ).length,
+                2,
+              );
+              assert.equal(
+                sessionGoalEntries(fixture.sessionFile).filter(
+                  (entry) => entry.event === "continue",
+                ).length,
+                1,
+              );
+              assert.equal(
+                (yield* scenarioRpcState(fixture, t.signal))
+                  .pendingMessageCount,
+                0,
+              );
+              assert.equal(rpc.currentSequence > paused, true);
+            }),
         );
-        await reached(
-          next.started.promise,
-          t.signal,
-          "authorized second goal turn",
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "goals.pause-after-progress",
+            histories: 1,
+            piLaunches: 1,
+            providerRequests: 3,
+            naturalExits: 1,
+            fixtureGitLaunches: 0,
+          }),
         );
-        assert.match(scenarioMessageText(next.body), /Finish the migration/u);
-        assert.match(
-          scenarioMessageText(next.body),
-          /Status: active · Turn: 2/u,
-        );
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.turns,
-          2,
-        );
-        const paused = await scenarioRpcPrompt(
-          fixture,
-          "/goal pause",
-          t.signal,
-        );
-        await reached(
-          next.closed.promise,
-          t.signal,
-          "explicit second-turn pause",
-        );
-        await scenarioRpcSettled(fixture, paused, t.signal);
-        const state = sessionGoalEntries(fixture.sessionFile).at(-1)?.state;
-        assert.equal(state?.status, "paused");
-        assert.equal(state?.turns, 2);
-        assert.equal(state?.resumeAfterManualCompaction, undefined);
-        assert.equal(fixture.provider.requests.length, 3);
-        const entries = await scenarioRpcEntries(fixture, t.signal);
-        assert.equal(
-          entries.filter(
-            (entry) =>
-              entry.type === "custom_message" &&
-              entry.customType === "killeros-goal-continuation",
-          ).length,
-          2,
-        );
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).filter(
-            (entry) => entry.event === "continue",
-          ).length,
-          1,
-        );
-        assert.equal(
-          (await scenarioRpcState(fixture, t.signal)).pendingMessageCount,
-          0,
-        );
-        assert.equal(rpc.currentSequence > paused, true);
-      },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "goals.pause-after-progress",
-        histories: 1,
-        piLaunches: 1,
-        providerRequests: 3,
-        naturalExits: 1,
-        fixtureGitLaunches: 0,
       }),
-    );
-  },
+    ),
 );
 
 function pauseClearHistories(t: TestContext) {
   const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-  const run = async (
+  const run = (
     label: string,
     options: GoalScenarioOptions,
-    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-  ) => {
-    const summary = await runGoalScenarioHistory(
-      t,
-      "goals.pause-clear",
-      label,
-      options,
-      exercise,
-    );
-    totals.piLaunches += summary.piLaunches;
-    totals.providerRequests += summary.providerRequests;
-    totals.naturalExits += summary.naturalExits;
-  };
+    exercise: (fixture: GoalScenarioFixture) => Effect.Effect<void>,
+  ) =>
+    Effect.gen(function* () {
+      const summary = yield* runGoalScenarioHistory(
+        t,
+        "goals.pause-clear",
+        label,
+        options,
+        exercise,
+      );
+      totals.piLaunches += summary.piLaunches;
+      totals.providerRequests += summary.providerRequests;
+      totals.naturalExits += summary.naturalExits;
+    });
   const finish = (expected: {
     histories: number;
     providerRequests: number;
@@ -3750,515 +4100,594 @@ function pauseClearHistories(t: TestContext) {
 test(
   "pause and clear cancel goal work while inactive clears preserve unrelated work (clean pause, resume, and clear)",
   { timeout: 60_000 },
-  async (t) => {
-    const { run, finish } = pauseClearHistories(t);
-    await run(
-      "rpc-clean-pause-resume-clear",
-      { session: {} },
-      async (fixture) => {
-        const first = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        await launchGoalScenarioRpc(fixture, t.signal);
-        const started = await scenarioRpcPrompt(
-          fixture,
-          "/goal Persist clean pause and clear transitions",
-          t.signal,
-        );
-        await scenarioRpcNotice(
-          fixture,
-          started,
-          /^Goal started\. Each turn must record continue, complete, or a blocker decision before another turn starts\.$/u,
-          t.signal,
-          "info",
-        );
-        await reached(first.started.promise, t.signal, "clean goal start");
-        const paused = await scenarioRpcPrompt(
-          fixture,
-          "/goal pause",
-          t.signal,
-        );
-        await reached(
-          first.closed.promise,
-          t.signal,
-          "clean pause cancellation",
-        );
-        await scenarioRpcNotice(
-          fixture,
-          paused,
-          /^Goal paused\. Run \/goal resume to continue\.$/u,
-          t.signal,
-          "info",
-        );
-        await scenarioRpcSettled(fixture, started, t.signal);
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
-          "paused",
-        );
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = pauseClearHistories(t);
+        yield* run("rpc-clean-pause-resume-clear", { session: {} }, (fixture) =>
+          Effect.gen(function* () {
+            const first = fixture.provider.enqueue(
+              { kind: "stop" },
+              { held: true },
+            );
+            yield* launchGoalScenarioRpc(fixture, t.signal);
+            const started = yield* scenarioRpcPrompt(
+              fixture,
+              "/goal Persist clean pause and clear transitions",
+              t.signal,
+            );
+            yield* scenarioRpcNotice(
+              fixture,
+              started,
+              /^Goal started\. Each turn must record continue, complete, or a blocker decision before another turn starts\.$/u,
+              t.signal,
+              "info",
+            );
+            yield* reached(first.started.promise, t.signal, "clean goal start");
+            const paused = yield* scenarioRpcPrompt(
+              fixture,
+              "/goal pause",
+              t.signal,
+            );
+            yield* reached(
+              first.closed.promise,
+              t.signal,
+              "clean pause cancellation",
+            );
+            yield* scenarioRpcNotice(
+              fixture,
+              paused,
+              /^Goal paused\. Run \/goal resume to continue\.$/u,
+              t.signal,
+              "info",
+            );
+            yield* scenarioRpcSettled(fixture, started, t.signal);
+            assert.equal(
+              sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
+              "paused",
+            );
 
-        const second = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
+            const second = fixture.provider.enqueue(
+              { kind: "stop" },
+              { held: true },
+            );
+            const resumed = yield* scenarioRpcPrompt(
+              fixture,
+              "/goal resume",
+              t.signal,
+            );
+            yield* scenarioRpcNotice(
+              fixture,
+              resumed,
+              /^Goal resumed$/u,
+              t.signal,
+              "info",
+            );
+            yield* reached(
+              second.started.promise,
+              t.signal,
+              "clean resumed request",
+            );
+            assert.equal(
+              sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
+              "active",
+              "Resume persists active state before the held response settles",
+            );
+            assert.equal(
+              SessionManager.open(String(fixture.sessionFile))
+                .getEntries()
+                .filter(
+                  (entry) =>
+                    entry.type === "custom_message" &&
+                    entry.customType === "killeros-goal-continuation",
+                ).length,
+              2,
+              "Start and resume dispatch exactly two native goal continuations",
+            );
+            second.release.release();
+            yield* scenarioRpcSettled(fixture, resumed, t.signal);
+            const entries = yield* scenarioRpcEntries(fixture, t.signal);
+            const assistant = entries
+              .filter(
+                (entry) =>
+                  entry.type === "message" &&
+                  isRecord(entry.message) &&
+                  entry.message.role === "assistant",
+              )
+              .at(-1);
+            assert.ok(assistant && isRecord(assistant.message));
+            assert.equal(assistant.message.stopReason, "stop");
+            assert.ok(
+              records(assistant.message.content).some(
+                (part) =>
+                  part.type === "text" &&
+                  part.text === "The goal scenario request finished.",
+              ),
+            );
+            const cleared = yield* scenarioRpcPrompt(
+              fixture,
+              "/goal clear",
+              t.signal,
+            );
+            yield* scenarioRpcNotice(
+              fixture,
+              cleared,
+              /^Goal cleared$/u,
+              t.signal,
+              "info",
+            );
+            const final = sessionGoalEntries(fixture.sessionFile).at(-1);
+            assert.equal(final?.event, "clear");
+            assert.equal(final?.state, null);
+            const state = yield* scenarioRpcState(fixture, t.signal);
+            assert.equal(state.isStreaming, false);
+            assert.equal(state.isCompacting, false);
+            assert.equal(state.pendingMessageCount, 0);
+            assert.equal(fixture.provider.requests.length, 2);
+          }),
         );
-        const resumed = await scenarioRpcPrompt(
-          fixture,
-          "/goal resume",
-          t.signal,
-        );
-        await scenarioRpcNotice(
-          fixture,
-          resumed,
-          /^Goal resumed$/u,
-          t.signal,
-          "info",
-        );
-        await reached(
-          second.started.promise,
-          t.signal,
-          "clean resumed request",
-        );
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
-          "active",
-          "Resume persists active state before the held response settles",
-        );
-        assert.equal(
-          SessionManager.open(String(fixture.sessionFile))
-            .getEntries()
-            .filter(
-              (entry) =>
-                entry.type === "custom_message" &&
-                entry.customType === "killeros-goal-continuation",
-            ).length,
-          2,
-          "Start and resume dispatch exactly two native goal continuations",
-        );
-        second.release.release();
-        await scenarioRpcSettled(fixture, resumed, t.signal);
-        const entries = await scenarioRpcEntries(fixture, t.signal);
-        const assistant = entries
-          .filter(
-            (entry) =>
-              entry.type === "message" &&
-              isRecord(entry.message) &&
-              entry.message.role === "assistant",
-          )
-          .at(-1);
-        assert.ok(assistant && isRecord(assistant.message));
-        assert.equal(assistant.message.stopReason, "stop");
-        assert.ok(
-          records(assistant.message.content).some(
-            (part) =>
-              part.type === "text" &&
-              part.text === "The goal scenario request finished.",
-          ),
-        );
-        const cleared = await scenarioRpcPrompt(
-          fixture,
-          "/goal clear",
-          t.signal,
-        );
-        await scenarioRpcNotice(
-          fixture,
-          cleared,
-          /^Goal cleared$/u,
-          t.signal,
-          "info",
-        );
-        const final = sessionGoalEntries(fixture.sessionFile).at(-1);
-        assert.equal(final?.event, "clear");
-        assert.equal(final?.state, null);
-        const state = await scenarioRpcState(fixture, t.signal);
-        assert.equal(state.isStreaming, false);
-        assert.equal(state.isCompacting, false);
-        assert.equal(state.pendingMessageCount, 0);
-        assert.equal(fixture.provider.requests.length, 2);
-      },
-    );
-    finish({ histories: 1, providerRequests: 2 });
-  },
+        finish({ histories: 1, providerRequests: 2 });
+      }),
+    ),
 );
 
 test(
   "pause and clear cancel goal work while inactive clears preserve unrelated work (active work)",
   { timeout: 120_000 },
-  async (t) => {
-    const { run, finish } = pauseClearHistories(t);
-    for (const mode of ["tui", "rpc"] as const) {
-      for (const control of ["pause", "clear"] as const) {
-        const objective = `Immediately ${control} active work`;
-        await run(
-          `${mode}-${control}-active`,
-          {
-            session: {
-              goal: { state: activeGoal(objective, Date.now()), event: "set" },
-            },
-          },
-          async (fixture) => {
-            const request = fixture.provider.enqueue(
-              { kind: "stop" },
-              { held: true },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = pauseClearHistories(t);
+        for (const mode of ["tui", "rpc"] as const) {
+          for (const control of ["pause", "clear"] as const) {
+            const objective = `Immediately ${control} active work`;
+            yield* run(
+              `${mode}-${control}-active`,
+              {
+                session: {
+                  goal: {
+                    state: activeGoal(objective, Date.now()),
+                    event: "set",
+                  },
+                },
+              },
+              (fixture) =>
+                Effect.gen(function* () {
+                  const request = fixture.provider.enqueue(
+                    { kind: "stop" },
+                    { held: true },
+                  );
+                  const terminal =
+                    mode === "tui"
+                      ? yield* launchGoalScenarioTerminal(fixture, t.signal)
+                      : undefined;
+                  if (mode === "rpc")
+                    yield* launchGoalScenarioRpc(fixture, t.signal);
+                  yield* reached(
+                    request.started.promise,
+                    t.signal,
+                    `${mode} ${control} active provider request`,
+                  );
+                  assert.ok(
+                    scenarioToolNames(request.body).includes(
+                      "killeros_goal_update",
+                    ),
+                  );
+                  assert.equal(
+                    sessionGoalEntries(fixture.sessionFile).at(-1)?.state
+                      ?.status,
+                    "active",
+                  );
+                  const observerCursor = parseJsonLines(
+                    fixture.observerFile,
+                  ).length;
+                  const rpcCursor = fixture.rpc?.currentSequence ?? 0;
+                  if (terminal) {
+                    const currentTerminal = terminal;
+                    yield* Effect.promise(() =>
+                      currentTerminal.submitEditorText(`/goal ${control}`, {
+                        signal: t.signal,
+                      }),
+                    );
+                  } else
+                    yield* scenarioRpcPrompt(
+                      fixture,
+                      `/goal ${control}`,
+                      t.signal,
+                    );
+                  yield* reached(
+                    request.closed.promise,
+                    t.signal,
+                    `${mode} ${control} provider cancellation`,
+                  );
+                  if (mode === "rpc") {
+                    yield* scenarioRpcSettled(fixture, rpcCursor, t.signal);
+                    yield* scenarioRpcNotice(
+                      fixture,
+                      rpcCursor,
+                      control === "pause" ? /Goal paused/u : /Goal cleared/u,
+                      t.signal,
+                      "info",
+                    );
+                  } else {
+                    const settled = yield* scenarioObserverEvent(
+                      fixture,
+                      observerCursor,
+                      t.signal,
+                    );
+                    assert.equal(settled.mode, "tui");
+                    assert.equal(settled.idle, true);
+                    assert.equal(settled.pending, false);
+                    if (terminal) {
+                      const currentTerminal = terminal;
+                      yield* Effect.promise(() =>
+                        currentTerminal.waitForScreen(
+                          (screen) =>
+                            screen.includes(
+                              control === "pause"
+                                ? "Goal paused"
+                                : "Goal cleared",
+                            ),
+                          { signal: t.signal },
+                        ),
+                      );
+                    }
+                  }
+                  const terminalEntry = sessionGoalEntries(
+                    fixture.sessionFile,
+                  ).at(-1);
+                  assert.equal(terminalEntry?.event, control);
+                  if (control === "clear")
+                    assert.equal(terminalEntry?.state, null);
+                  else {
+                    assert.equal(terminalEntry?.state?.status, "paused");
+                    assert.equal(terminalEntry?.state?.objective, objective);
+                  }
+                  yield* closeGoalScenarioProcess(fixture);
+                  const durable = sessionGoalEntries(fixture.sessionFile).at(
+                    -1,
+                  );
+                  assert.equal(
+                    control === "clear"
+                      ? durable?.state
+                      : durable?.state?.status,
+                    control === "clear" ? null : "paused",
+                  );
+                  assert.equal(
+                    fixture.provider.requests.length,
+                    1,
+                    "Explicit cancellation must not dispatch another goal turn",
+                  );
+                }),
             );
-            const terminal =
-              mode === "tui"
-                ? await launchGoalScenarioTerminal(fixture, t.signal)
-                : undefined;
-            if (mode === "rpc") await launchGoalScenarioRpc(fixture, t.signal);
-            await reached(
-              request.started.promise,
-              t.signal,
-              `${mode} ${control} active provider request`,
-            );
-            assert.ok(
-              scenarioToolNames(request.body).includes("killeros_goal_update"),
-            );
-            assert.equal(
-              sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
-              "active",
-            );
-            const observerCursor = parseJsonLines(fixture.observerFile).length;
-            const rpcCursor = fixture.rpc?.currentSequence ?? 0;
-            if (terminal)
-              await terminal.submitEditorText(`/goal ${control}`, {
-                signal: t.signal,
-              });
-            else await scenarioRpcPrompt(fixture, `/goal ${control}`, t.signal);
-            await reached(
-              request.closed.promise,
-              t.signal,
-              `${mode} ${control} provider cancellation`,
-            );
-            if (mode === "rpc") {
-              await scenarioRpcSettled(fixture, rpcCursor, t.signal);
-              await scenarioRpcNotice(
-                fixture,
-                rpcCursor,
-                control === "pause" ? /Goal paused/u : /Goal cleared/u,
-                t.signal,
-                "info",
-              );
-            } else {
-              const settled = await scenarioObserverEvent(
-                fixture,
-                observerCursor,
-                t.signal,
-              );
-              assert.equal(settled.mode, "tui");
-              assert.equal(settled.idle, true);
-              assert.equal(settled.pending, false);
-              await terminal?.waitForScreen(
-                (screen) =>
-                  screen.includes(
-                    control === "pause" ? "Goal paused" : "Goal cleared",
-                  ),
-                { signal: t.signal },
-              );
-            }
-            const terminalEntry = sessionGoalEntries(fixture.sessionFile).at(
-              -1,
-            );
-            assert.equal(terminalEntry?.event, control);
-            if (control === "clear") assert.equal(terminalEntry?.state, null);
-            else {
-              assert.equal(terminalEntry?.state?.status, "paused");
-              assert.equal(terminalEntry?.state?.objective, objective);
-            }
-            await closeGoalScenarioProcess(fixture);
-            const durable = sessionGoalEntries(fixture.sessionFile).at(-1);
-            assert.equal(
-              control === "clear" ? durable?.state : durable?.state?.status,
-              control === "clear" ? null : "paused",
-            );
-            assert.equal(
-              fixture.provider.requests.length,
-              1,
-              "Explicit cancellation must not dispatch another goal turn",
-            );
-          },
-        );
-      }
-    }
-    finish({ histories: 4, providerRequests: 4 });
-  },
+          }
+        }
+        finish({ histories: 4, providerRequests: 4 });
+      }),
+    ),
 );
 
 test(
   "pause and clear cancel goal work while inactive clears preserve unrelated work (inactive clears)",
   { timeout: 120_000 },
-  async (t) => {
-    const { run, finish } = pauseClearHistories(t);
-    for (const status of ["paused", "blocked", "complete"] as const) {
-      await run(
-        `clear-${status}-during-unrelated-work`,
-        {
-          session: {
-            goal: {
-              state: statusGoal(`${status} objective`, status),
-              event: status,
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = pauseClearHistories(t);
+        for (const status of ["paused", "blocked", "complete"] as const) {
+          yield* run(
+            `clear-${status}-during-unrelated-work`,
+            {
+              session: {
+                goal: {
+                  state: statusGoal(`${status} objective`, status),
+                  event: status,
+                },
+              },
             },
-          },
-        },
-        async (fixture) => {
-          const request = fixture.provider.enqueue(
-            { kind: "stop" },
-            { held: true },
+            (fixture) =>
+              Effect.gen(function* () {
+                const request = fixture.provider.enqueue(
+                  { kind: "stop" },
+                  { held: true },
+                );
+                const rpc = yield* launchGoalScenarioRpc(fixture, t.signal);
+                const cursor = yield* scenarioRpcPrompt(
+                  fixture,
+                  "Finish this unrelated ordinary request",
+                  t.signal,
+                );
+                yield* reached(
+                  request.started.promise,
+                  t.signal,
+                  `${status} unrelated provider request`,
+                );
+                assert.doesNotMatch(
+                  scenarioMessageText(request.body),
+                  /Active KillerOS goal/u,
+                );
+                const cleared = yield* scenarioRpcPrompt(
+                  fixture,
+                  "/goal clear",
+                  t.signal,
+                );
+                yield* scenarioRpcNotice(
+                  fixture,
+                  cleared,
+                  /Goal cleared/u,
+                  t.signal,
+                  "info",
+                );
+                assert.equal(
+                  sessionGoalEntries(fixture.sessionFile).at(-1)?.event,
+                  "clear",
+                );
+                assert.equal(
+                  sessionGoalEntries(fixture.sessionFile).at(-1)?.state,
+                  null,
+                );
+                assert.equal(
+                  (yield* scenarioRpcState(fixture, t.signal)).isStreaming,
+                  true,
+                  "Clearing an inactive goal must leave the held ordinary request running",
+                );
+                request.release.release();
+                yield* scenarioRpcSettled(fixture, cursor, t.signal);
+                const entries = yield* scenarioRpcEntries(fixture, t.signal);
+                const assistant = entries
+                  .filter(
+                    (entry) =>
+                      entry.type === "message" &&
+                      isRecord(entry.message) &&
+                      entry.message.role === "assistant",
+                  )
+                  .at(-1);
+                assert.ok(assistant && isRecord(assistant.message));
+                assert.equal(assistant.message.stopReason, "stop");
+                assert.ok(
+                  records(assistant.message.content).some(
+                    (part) =>
+                      part.type === "text" &&
+                      part.text === "The goal scenario request finished.",
+                  ),
+                  "The held ordinary response must finish normally after clear",
+                );
+                yield* closeGoalScenarioProcess(fixture);
+                assert.equal(
+                  sessionGoalEntries(fixture.sessionFile).at(-1)?.state,
+                  null,
+                );
+                assert.equal(fixture.provider.requests.length, 1);
+                assert.ok(rpc.currentSequence >= cursor);
+              }),
           );
-          const rpc = await launchGoalScenarioRpc(fixture, t.signal);
-          const cursor = await scenarioRpcPrompt(
-            fixture,
-            "Finish this unrelated ordinary request",
-            t.signal,
-          );
-          await reached(
-            request.started.promise,
-            t.signal,
-            `${status} unrelated provider request`,
-          );
-          assert.doesNotMatch(
-            scenarioMessageText(request.body),
-            /Active KillerOS goal/u,
-          );
-          const cleared = await scenarioRpcPrompt(
-            fixture,
-            "/goal clear",
-            t.signal,
-          );
-          await scenarioRpcNotice(
-            fixture,
-            cleared,
-            /Goal cleared/u,
-            t.signal,
-            "info",
-          );
-          assert.equal(
-            sessionGoalEntries(fixture.sessionFile).at(-1)?.event,
-            "clear",
-          );
-          assert.equal(
-            sessionGoalEntries(fixture.sessionFile).at(-1)?.state,
-            null,
-          );
-          assert.equal(
-            (await scenarioRpcState(fixture, t.signal)).isStreaming,
-            true,
-            "Clearing an inactive goal must leave the held ordinary request running",
-          );
-          request.release.release();
-          await scenarioRpcSettled(fixture, cursor, t.signal);
-          const entries = await scenarioRpcEntries(fixture, t.signal);
-          const assistant = entries
-            .filter(
-              (entry) =>
-                entry.type === "message" &&
-                isRecord(entry.message) &&
-                entry.message.role === "assistant",
-            )
-            .at(-1);
-          assert.ok(assistant && isRecord(assistant.message));
-          assert.equal(assistant.message.stopReason, "stop");
-          assert.ok(
-            records(assistant.message.content).some(
-              (part) =>
-                part.type === "text" &&
-                part.text === "The goal scenario request finished.",
-            ),
-            "The held ordinary response must finish normally after clear",
-          );
-          await closeGoalScenarioProcess(fixture);
-          assert.equal(
-            sessionGoalEntries(fixture.sessionFile).at(-1)?.state,
-            null,
-          );
-          assert.equal(fixture.provider.requests.length, 1);
-          assert.ok(rpc.currentSequence >= cursor);
-        },
-      );
-    }
-    finish({ histories: 3, providerRequests: 3 });
-  },
+        }
+        finish({ histories: 3, providerRequests: 3 });
+      }),
+    ),
 );
 
 test(
   "pause and clear cancel goal work while inactive clears preserve unrelated work (write failure recovery)",
   { timeout: 120_000 },
-  async (t) => {
-    const { run, finish } = pauseClearHistories(t);
-    for (const mode of ["tui", "rpc"] as const) {
-      for (const control of ["pause", "clear"] as const) {
-        await run(
-          `${mode}-${control}-write-failure-recovery`,
-          {
-            session: {
-              goal: {
-                state: activeGoal(
-                  `Persist ${control} before abort`,
-                  Date.now(),
-                ),
-                event: "set",
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = pauseClearHistories(t);
+        for (const mode of ["tui", "rpc"] as const) {
+          for (const control of ["pause", "clear"] as const) {
+            yield* run(
+              `${mode}-${control}-write-failure-recovery`,
+              {
+                session: {
+                  goal: {
+                    state: activeGoal(
+                      `Persist ${control} before abort`,
+                      Date.now(),
+                    ),
+                    event: "set",
+                  },
+                },
+                faultMessage: `${control} write failed`,
               },
-            },
-            faultMessage: `${control} write failed`,
-          },
-          async (fixture) => {
-            const request = fixture.provider.enqueue(
-              { kind: "stop" },
-              { held: true },
+              (fixture) =>
+                Effect.gen(function* () {
+                  const request = fixture.provider.enqueue(
+                    { kind: "stop" },
+                    { held: true },
+                  );
+                  const terminal =
+                    mode === "tui"
+                      ? yield* launchGoalScenarioTerminal(fixture, t.signal)
+                      : undefined;
+                  if (mode === "rpc")
+                    yield* launchGoalScenarioRpc(fixture, t.signal);
+                  yield* reached(
+                    request.started.promise,
+                    t.signal,
+                    `${mode} failed ${control} active request`,
+                  );
+                  yield* setScenarioFault(fixture, true, true);
+                  const observerCursor = parseJsonLines(
+                    fixture.observerFile,
+                  ).length;
+                  const cursor = fixture.rpc?.currentSequence ?? 0;
+                  if (terminal) {
+                    const currentTerminal = terminal;
+                    yield* Effect.promise(() =>
+                      currentTerminal.submitEditorText(`/goal ${control}`, {
+                        signal: t.signal,
+                      }),
+                    );
+                  } else
+                    yield* scenarioRpcPrompt(
+                      fixture,
+                      `/goal ${control}`,
+                      t.signal,
+                    );
+                  yield* reached(
+                    request.closed.promise,
+                    t.signal,
+                    `${mode} failed ${control} cancellation`,
+                  );
+                  const failurePattern = new RegExp(
+                    `the requested ${control} could not be saved`,
+                    "u",
+                  );
+                  if (terminal) {
+                    const settled = yield* scenarioObserverEvent(
+                      fixture,
+                      observerCursor,
+                      t.signal,
+                    );
+                    assert.equal(settled.idle, true);
+                    assert.equal(settled.pending, false);
+                    const currentTerminal = terminal;
+                    yield* Effect.promise(() =>
+                      currentTerminal.waitForScreen(
+                        (screen) => failurePattern.test(screen),
+                        { signal: t.signal },
+                      ),
+                    );
+                    assert.ok(
+                      terminal
+                        .screen()
+                        .includes("Automatic continuation is stopped"),
+                    );
+                  } else {
+                    yield* scenarioRpcSettled(fixture, cursor, t.signal);
+                    const notice = yield* scenarioRpcNotice(
+                      fixture,
+                      cursor,
+                      failurePattern,
+                      t.signal,
+                      "error",
+                    );
+                    assert.match(notice, failurePattern);
+                    assert.match(notice, /Automatic continuation is stopped/u);
+                    const status = yield* Effect.promise(() =>
+                      scenarioRpc(fixture).waitFor(
+                        (event) =>
+                          event.type === "extension_ui_request" &&
+                          event.method === "setStatus" &&
+                          event.statusKey === "killeros-goal",
+                        { after: cursor, signal: t.signal },
+                      ),
+                    );
+                    assert.equal(
+                      status.statusText,
+                      `Goal paused · Persist ${control} before abort`,
+                    );
+                  }
+                  const observed = yield* scenarioObserverEvent(
+                    fixture,
+                    observerCursor,
+                    t.signal,
+                  );
+                  assert.ok(typeof observed.pid === "number");
+                  assert.equal(
+                    sessionGoalEntries(fixture.sessionFile).some(
+                      (entry) => entry.event === control,
+                    ),
+                    false,
+                    "The denied control write must not be durable",
+                  );
+                  if (terminal)
+                    assert.ok(terminal.screen().includes("/goal paused"));
+                  else {
+                    const statusCursor = yield* scenarioRpcPrompt(
+                      fixture,
+                      "/goal",
+                      t.signal,
+                    );
+                    yield* scenarioRpcNotice(
+                      fixture,
+                      statusCursor,
+                      /Goal paused/u,
+                      t.signal,
+                    );
+                  }
+                  yield* setScenarioFault(fixture, false);
+                  const retryCursor = fixture.rpc?.currentSequence ?? 0;
+                  if (terminal) {
+                    const currentTerminal = terminal;
+                    yield* Effect.promise(() =>
+                      currentTerminal.submitEditorText(`/goal ${control}`, {
+                        signal: t.signal,
+                      }),
+                    );
+                    yield* Effect.promise(() =>
+                      currentTerminal.waitForScreen(
+                        (screen) =>
+                          screen.includes(
+                            control === "pause"
+                              ? "Goal pause saved"
+                              : "Goal cleared",
+                          ),
+                        { signal: t.signal },
+                      ),
+                    );
+                  } else {
+                    yield* scenarioRpcPrompt(
+                      fixture,
+                      `/goal ${control}`,
+                      t.signal,
+                    );
+                    yield* scenarioRpcNotice(
+                      fixture,
+                      retryCursor,
+                      control === "pause"
+                        ? /Goal pause saved/u
+                        : /Goal cleared/u,
+                      t.signal,
+                      "info",
+                    );
+                  }
+                  const recovered = sessionGoalEntries(fixture.sessionFile).at(
+                    -1,
+                  );
+                  assert.equal(recovered?.event, control);
+                  assert.equal(
+                    control === "clear"
+                      ? recovered?.state
+                      : recovered?.state?.status,
+                    control === "clear" ? null : "paused",
+                  );
+                  yield* closeGoalScenarioProcess(fixture);
+                  assertGoalAppendFaultAdapter(
+                    fixture,
+                    String(fixture.sessionFile),
+                    observed.pid,
+                  );
+                  assert.equal(fixture.provider.requests.length, 1);
+                }),
             );
-            const terminal =
-              mode === "tui"
-                ? await launchGoalScenarioTerminal(fixture, t.signal)
-                : undefined;
-            if (mode === "rpc") await launchGoalScenarioRpc(fixture, t.signal);
-            await reached(
-              request.started.promise,
-              t.signal,
-              `${mode} failed ${control} active request`,
-            );
-            await setScenarioFault(fixture, true, true);
-            const observerCursor = parseJsonLines(fixture.observerFile).length;
-            const cursor = fixture.rpc?.currentSequence ?? 0;
-            if (terminal)
-              await terminal.submitEditorText(`/goal ${control}`, {
-                signal: t.signal,
-              });
-            else await scenarioRpcPrompt(fixture, `/goal ${control}`, t.signal);
-            await reached(
-              request.closed.promise,
-              t.signal,
-              `${mode} failed ${control} cancellation`,
-            );
-            const failurePattern = new RegExp(
-              `the requested ${control} could not be saved`,
-              "u",
-            );
-            if (terminal) {
-              const settled = await scenarioObserverEvent(
-                fixture,
-                observerCursor,
-                t.signal,
-              );
-              assert.equal(settled.idle, true);
-              assert.equal(settled.pending, false);
-              await terminal.waitForScreen(
-                (screen) => failurePattern.test(screen),
-                { signal: t.signal },
-              );
-              assert.ok(
-                terminal.screen().includes("Automatic continuation is stopped"),
-              );
-            } else {
-              await scenarioRpcSettled(fixture, cursor, t.signal);
-              const notice = await scenarioRpcNotice(
-                fixture,
-                cursor,
-                failurePattern,
-                t.signal,
-                "error",
-              );
-              assert.match(notice, failurePattern);
-              assert.match(notice, /Automatic continuation is stopped/u);
-              const status = await scenarioRpc(fixture).waitFor(
-                (event) =>
-                  event.type === "extension_ui_request" &&
-                  event.method === "setStatus" &&
-                  event.statusKey === "killeros-goal",
-                { after: cursor, signal: t.signal },
-              );
-              assert.equal(
-                status.statusText,
-                `Goal paused · Persist ${control} before abort`,
-              );
-            }
-            const observed = await scenarioObserverEvent(
-              fixture,
-              observerCursor,
-              t.signal,
-            );
-            assert.ok(typeof observed.pid === "number");
-            assert.equal(
-              sessionGoalEntries(fixture.sessionFile).some(
-                (entry) => entry.event === control,
-              ),
-              false,
-              "The denied control write must not be durable",
-            );
-            if (terminal) assert.ok(terminal.screen().includes("/goal paused"));
-            else {
-              const statusCursor = await scenarioRpcPrompt(
-                fixture,
-                "/goal",
-                t.signal,
-              );
-              await scenarioRpcNotice(
-                fixture,
-                statusCursor,
-                /Goal paused/u,
-                t.signal,
-              );
-            }
-            await setScenarioFault(fixture, false);
-            const retryCursor = fixture.rpc?.currentSequence ?? 0;
-            if (terminal) {
-              await terminal.submitEditorText(`/goal ${control}`, {
-                signal: t.signal,
-              });
-              await terminal.waitForScreen(
-                (screen) =>
-                  screen.includes(
-                    control === "pause" ? "Goal pause saved" : "Goal cleared",
-                  ),
-                { signal: t.signal },
-              );
-            } else {
-              await scenarioRpcPrompt(fixture, `/goal ${control}`, t.signal);
-              await scenarioRpcNotice(
-                fixture,
-                retryCursor,
-                control === "pause" ? /Goal pause saved/u : /Goal cleared/u,
-                t.signal,
-                "info",
-              );
-            }
-            const recovered = sessionGoalEntries(fixture.sessionFile).at(-1);
-            assert.equal(recovered?.event, control);
-            assert.equal(
-              control === "clear" ? recovered?.state : recovered?.state?.status,
-              control === "clear" ? null : "paused",
-            );
-            await closeGoalScenarioProcess(fixture);
-            assertGoalAppendFaultAdapter(
-              fixture,
-              String(fixture.sessionFile),
-              observed.pid,
-            );
-            assert.equal(fixture.provider.requests.length, 1);
-          },
-        );
-      }
-    }
-    finish({ histories: 4, providerRequests: 4 });
-  },
+          }
+        }
+        finish({ histories: 4, providerRequests: 4 });
+      }),
+    ),
 );
 
 function persistenceFailureHistories(t: TestContext) {
   const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-  const run = async (
+  const run = (
     label: string,
     options: GoalScenarioOptions,
-    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-  ) => {
-    const summary = await runGoalScenarioHistory(
-      t,
-      "goals.persistence-failures",
-      label,
-      options,
-      exercise,
-    );
-    totals.piLaunches += summary.piLaunches;
-    totals.providerRequests += summary.providerRequests;
-    totals.naturalExits += summary.naturalExits;
-  };
+    exercise: (fixture: GoalScenarioFixture) => Effect.Effect<void>,
+  ) =>
+    Effect.gen(function* () {
+      const summary = yield* runGoalScenarioHistory(
+        t,
+        "goals.persistence-failures",
+        label,
+        options,
+        exercise,
+      );
+      totals.piLaunches += summary.piLaunches;
+      totals.providerRequests += summary.providerRequests;
+      totals.naturalExits += summary.naturalExits;
+    });
   const finish = (expected: { providerRequests: number }): void => {
     assert.deepEqual(totals, {
       piLaunches: 1,
@@ -4281,514 +4710,601 @@ function persistenceFailureHistories(t: TestContext) {
 test(
   "replacement, start, and edit write failures leave truthful state (active-replacement)",
   { timeout: 240_000 },
-  async (t) => {
-    const { run, finish } = persistenceFailureHistories(t);
-    const signal = t.signal;
-    await run(
-      "active-replacement",
-      { session: {}, faultMessage: "replacement write failed" },
-      async (fixture) => {
-        const first = fixture.provider.enqueue(
-          {
-            kind: "calls",
-            decisions: [
-              {
-                status: "continue",
-                evidence: "First step passed",
-                nextAction: "Continue the original objective",
-              },
-            ],
-          },
-          { held: true },
-        );
-        const followup = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const rpc = await launchGoalScenarioRpc(fixture, signal);
-        await scenarioRpcPrompt(fixture, "/goal Old objective", signal);
-        await reached(
-          first.started.promise,
-          signal,
-          "active replacement first turn",
-        );
-        assert.ok(
-          scenarioToolNames(first.body).includes("killeros_goal_update"),
-        );
-        first.release.release();
-        await reached(
-          followup.started.promise,
-          signal,
-          "active replacement continuation",
-        );
-        const accepted = toolResult(
-          await scenarioRpcEntries(fixture, signal),
-          "audit-1-0",
-        );
-        assert.equal(accepted.isError, false);
-        assert.equal(record(accepted.details).status, "continue");
-        const originalRaw = readFileSync(String(fixture.sessionFile), "utf8");
-        const processId = scenarioProcessId(fixture);
-        await setScenarioFault(fixture, true);
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = persistenceFailureHistories(t);
+        const signal = t.signal;
+        yield* run(
+          "active-replacement",
+          { session: {}, faultMessage: "replacement write failed" },
+          (fixture) =>
+            Effect.gen(function* () {
+              const first = fixture.provider.enqueue(
+                {
+                  kind: "calls",
+                  decisions: [
+                    {
+                      status: "continue",
+                      evidence: "First step passed",
+                      nextAction: "Continue the original objective",
+                    },
+                  ],
+                },
+                { held: true },
+              );
+              const followup = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              const rpc = yield* launchGoalScenarioRpc(fixture, signal);
+              yield* scenarioRpcPrompt(fixture, "/goal Old objective", signal);
+              yield* reached(
+                first.started.promise,
+                signal,
+                "active replacement first turn",
+              );
+              assert.ok(
+                scenarioToolNames(first.body).includes("killeros_goal_update"),
+              );
+              first.release.release();
+              yield* reached(
+                followup.started.promise,
+                signal,
+                "active replacement continuation",
+              );
+              const accepted = toolResult(
+                yield* scenarioRpcEntries(fixture, signal),
+                "audit-1-0",
+              );
+              assert.equal(accepted.isError, false);
+              assert.equal(record(accepted.details).status, "continue");
+              const originalRaw = readFileSync(
+                String(fixture.sessionFile),
+                "utf8",
+              );
+              const processId = scenarioProcessId(fixture);
+              yield* setScenarioFault(fixture, true);
 
-        const cursor = rpc.currentSequence;
-        const replacement = promiseOutcome(
-          rpc.command("prompt", { message: "/goal New objective" }, { signal }),
-        );
-        const confirmation = await rpc.waitFor(
-          (event) =>
-            event.type === "extension_ui_request" && event.method === "confirm",
-          { after: cursor, signal, timeoutMs: 20_000 },
-        );
-        assert.equal(confirmation.title, "Replace active goal");
-        assert.equal(
-          confirmation.message,
-          "Replace the current unfinished goal and discard its continuation state?",
-        );
-        assert.equal(typeof confirmation.id, "string");
-        await rpc.send({
-          type: "extension_ui_response",
-          id: confirmation.id,
-          confirmed: true,
-        });
-        await rpc.command("get_state", {}, { signal });
-        const settleAfter = rpc.currentSequence;
-        followup.release.release();
-        await scenarioRpcSettled(fixture, settleAfter, signal);
-        const response = await replacement;
-        assert.equal(response.kind, "resolved");
-        if (response.kind === "resolved")
-          assert.equal(record(response.value.data).disposition, "handled");
-        const notice = await scenarioRpcNotice(
-          fixture,
-          cursor,
-          /Goal could not be replaced: replacement write failed/u,
-          signal,
-        );
-        assert.match(notice, /Old objective|Goal paused/u);
+              const cursor = rpc.currentSequence;
+              const replacement = promiseOutcome(
+                rpc.command(
+                  "prompt",
+                  { message: "/goal New objective" },
+                  { signal },
+                ),
+              );
+              const confirmation = yield* Effect.promise(() =>
+                rpc.waitFor(
+                  (event) =>
+                    event.type === "extension_ui_request" &&
+                    event.method === "confirm",
+                  { after: cursor, signal, timeoutMs: 20_000 },
+                ),
+              );
+              assert.equal(confirmation.title, "Replace active goal");
+              assert.equal(
+                confirmation.message,
+                "Replace the current unfinished goal and discard its continuation state?",
+              );
+              assert.equal(typeof confirmation.id, "string");
+              yield* Effect.promise(() =>
+                rpc.send({
+                  type: "extension_ui_response",
+                  id: confirmation.id,
+                  confirmed: true,
+                }),
+              );
+              yield* Effect.promise(() =>
+                rpc.command("get_state", {}, { signal }),
+              );
+              const settleAfter = rpc.currentSequence;
+              followup.release.release();
+              yield* scenarioRpcSettled(fixture, settleAfter, signal);
+              const response = yield* Effect.promise(() => replacement);
+              assert.equal(response.kind, "resolved");
+              if (response.kind === "resolved")
+                assert.equal(
+                  record(response.value.data).disposition,
+                  "handled",
+                );
+              const notice = yield* scenarioRpcNotice(
+                fixture,
+                cursor,
+                /Goal could not be replaced: replacement write failed/u,
+                signal,
+              );
+              assert.match(notice, /Old objective|Goal paused/u);
 
-        const saved = rpcGoalEntries(await scenarioRpcEntries(fixture, signal));
-        assert.equal(
-          saved.some(
-            (entry) =>
-              entry.event === "replace" ||
-              entry.state?.objective === "New objective",
-          ),
-          false,
-          "The denied replacement must not enter the live session view",
+              const saved = rpcGoalEntries(
+                yield* scenarioRpcEntries(fixture, signal),
+              );
+              assert.equal(
+                saved.some(
+                  (entry) =>
+                    entry.event === "replace" ||
+                    entry.state?.objective === "New objective",
+                ),
+                false,
+                "The denied replacement must not enter the live session view",
+              );
+              assert.equal(saved.at(-1)?.event, "error");
+              assert.equal(saved.at(-1)?.state?.status, "paused");
+              assert.equal(saved.at(-1)?.state?.objective, "Old objective");
+              assert.equal(
+                saved.at(-1)?.state?.result,
+                "Goal could not be replaced: replacement write failed",
+              );
+              assert.equal(
+                fixture.provider.requests.length,
+                2,
+                "The replacement objective must not reach the provider",
+              );
+              const afterRaw = readFileSync(
+                String(fixture.sessionFile),
+                "utf8",
+              );
+              assert.ok(
+                afterRaw.startsWith(originalRaw),
+                "Only later successful appends may follow the pre-failure session bytes",
+              );
+              const durable = sessionGoalEntries(fixture.sessionFile);
+              assert.equal(
+                durable.some((entry) => entry.event === "replace"),
+                false,
+                "The denied replacement write must not be durable",
+              );
+              assert.equal(
+                durable.some(
+                  (entry) => entry.state?.objective === "New objective",
+                ),
+                false,
+              );
+              assert.equal(
+                durable.at(-1)?.event,
+                "error",
+                "The durable session records the pause, not the replacement",
+              );
+              const statusCursor = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal",
+                signal,
+              );
+              assert.match(
+                yield* scenarioRpcNotice(
+                  fixture,
+                  statusCursor,
+                  /Goal paused/u,
+                  signal,
+                ),
+                /Old objective/u,
+              );
+              yield* closeGoalScenarioProcess(fixture);
+              assert.equal(
+                fixture.provider.requests.length,
+                2,
+                "Shutdown must not dispatch either objective after replacement failure",
+              );
+              assert.deepEqual(
+                sessionGoalEntries(fixture.sessionFile),
+                durable,
+              );
+              assertGoalAppendFaultAdapter(
+                fixture,
+                String(fixture.sessionFile),
+                processId,
+              );
+            }),
         );
-        assert.equal(saved.at(-1)?.event, "error");
-        assert.equal(saved.at(-1)?.state?.status, "paused");
-        assert.equal(saved.at(-1)?.state?.objective, "Old objective");
-        assert.equal(
-          saved.at(-1)?.state?.result,
-          "Goal could not be replaced: replacement write failed",
-        );
-        assert.equal(
-          fixture.provider.requests.length,
-          2,
-          "The replacement objective must not reach the provider",
-        );
-        const afterRaw = readFileSync(String(fixture.sessionFile), "utf8");
-        assert.ok(
-          afterRaw.startsWith(originalRaw),
-          "Only later successful appends may follow the pre-failure session bytes",
-        );
-        const durable = sessionGoalEntries(fixture.sessionFile);
-        assert.equal(
-          durable.some((entry) => entry.event === "replace"),
-          false,
-          "The denied replacement write must not be durable",
-        );
-        assert.equal(
-          durable.some((entry) => entry.state?.objective === "New objective"),
-          false,
-        );
-        assert.equal(
-          durable.at(-1)?.event,
-          "error",
-          "The durable session records the pause, not the replacement",
-        );
-        const statusCursor = await scenarioRpcPrompt(fixture, "/goal", signal);
-        assert.match(
-          await scenarioRpcNotice(
-            fixture,
-            statusCursor,
-            /Goal paused/u,
-            signal,
-          ),
-          /Old objective/u,
-        );
-        await closeGoalScenarioProcess(fixture);
-        assert.equal(
-          fixture.provider.requests.length,
-          2,
-          "Shutdown must not dispatch either objective after replacement failure",
-        );
-        assert.deepEqual(sessionGoalEntries(fixture.sessionFile), durable);
-        assertGoalAppendFaultAdapter(
-          fixture,
-          String(fixture.sessionFile),
-          processId,
-        );
-      },
-    );
-    finish({ providerRequests: 2 });
-  },
+        finish({ providerRequests: 2 });
+      }),
+    ),
 );
 
 for (const status of ["paused", "blocked"] as const) {
   test(
     `replacement, start, and edit write failures leave truthful state (${status}-replacement)`,
     { timeout: 240_000 },
-    async (t) => {
-      const { run, finish } = persistenceFailureHistories(t);
-      const signal = t.signal;
-      const objective = `Original ${status} objective`;
-      const now = Date.now();
-      const state = {
-        version: 1,
-        revision: 3,
-        objective,
-        status,
-        createdAt: now,
-        updatedAt: now,
-        activeMilliseconds: 0,
-        turns: 3,
-        blockedAuditStartTurn: 0,
-        baselineTokens: 0,
-        ...(status === "blocked" ? { result: "Blocked result" } : {}),
-      };
-      await run(
-        `${status}-replacement`,
-        {
-          session: { goal: { state, event: status } },
-          faultMessage: `${status} replacement failed`,
-        },
-        async (fixture) => {
-          const rpc = await launchGoalScenarioRpc(fixture, signal);
-          assert.equal(fixture.provider.requests.length, 0);
-          const before = sessionGoalEntries(fixture.sessionFile);
-          const rawBefore = readFileSync(String(fixture.sessionFile), "utf8");
-          const processId = scenarioProcessId(fixture);
-          await setScenarioFault(fixture, true);
-          const cursor = rpc.currentSequence;
-          const replacement = promiseOutcome(
-            rpc.command(
-              "prompt",
-              { message: "/goal Replacement objective" },
-              { signal },
-            ),
+    (t) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const { run, finish } = persistenceFailureHistories(t);
+          const signal = t.signal;
+          const objective = `Original ${status} objective`;
+          const now = Date.now();
+          const state = {
+            version: 1,
+            revision: 3,
+            objective,
+            status,
+            createdAt: now,
+            updatedAt: now,
+            activeMilliseconds: 0,
+            turns: 3,
+            blockedAuditStartTurn: 0,
+            baselineTokens: 0,
+            ...(status === "blocked" ? { result: "Blocked result" } : {}),
+          };
+          yield* run(
+            `${status}-replacement`,
+            {
+              session: { goal: { state, event: status } },
+              faultMessage: `${status} replacement failed`,
+            },
+            (fixture) =>
+              Effect.gen(function* () {
+                const rpc = yield* launchGoalScenarioRpc(fixture, signal);
+                assert.equal(fixture.provider.requests.length, 0);
+                const before = sessionGoalEntries(fixture.sessionFile);
+                const rawBefore = readFileSync(
+                  String(fixture.sessionFile),
+                  "utf8",
+                );
+                const processId = scenarioProcessId(fixture);
+                yield* setScenarioFault(fixture, true);
+                const cursor = rpc.currentSequence;
+                const replacement = promiseOutcome(
+                  rpc.command(
+                    "prompt",
+                    { message: "/goal Replacement objective" },
+                    { signal },
+                  ),
+                );
+                const confirmation = yield* Effect.promise(() =>
+                  rpc.waitFor(
+                    (event) =>
+                      event.type === "extension_ui_request" &&
+                      event.method === "confirm",
+                    { after: cursor, signal, timeoutMs: 20_000 },
+                  ),
+                );
+                assert.equal(confirmation.title, "Replace active goal");
+                assert.equal(typeof confirmation.id, "string");
+                yield* Effect.promise(() =>
+                  rpc.send({
+                    type: "extension_ui_response",
+                    id: confirmation.id,
+                    confirmed: true,
+                  }),
+                );
+                const response = yield* Effect.promise(() => replacement);
+                assert.equal(response.kind, "resolved");
+                const notice = yield* scenarioRpcNotice(
+                  fixture,
+                  cursor,
+                  new RegExp(`${status} replacement failed`, "u"),
+                  signal,
+                );
+                assert.match(notice, /Goal could not be replaced/u);
+                const saved = rpcGoalEntries(
+                  yield* scenarioRpcEntries(fixture, signal),
+                );
+                assert.equal(
+                  saved.some(
+                    (entry) =>
+                      entry.event === "replace" ||
+                      entry.state?.objective === "Replacement objective",
+                  ),
+                  false,
+                  `${status}: the denied replacement must not enter the live session view`,
+                );
+                assert.deepEqual(
+                  sessionGoalEntries(fixture.sessionFile),
+                  before,
+                  `${status}: the denied append leaves the durable saved goal untouched`,
+                );
+                assert.ok(
+                  readFileSync(String(fixture.sessionFile), "utf8").startsWith(
+                    rawBefore,
+                  ),
+                );
+                assert.equal(fixture.provider.requests.length, 0);
+                const statusCursor = yield* scenarioRpcPrompt(
+                  fixture,
+                  "/goal",
+                  signal,
+                );
+                const statusNotice = yield* scenarioRpcNotice(
+                  fixture,
+                  statusCursor,
+                  new RegExp(`Goal ${status}`, "u"),
+                  signal,
+                );
+                assert.match(statusNotice, new RegExp(objective, "u"));
+                yield* closeGoalScenarioProcess(fixture);
+                assert.equal(
+                  fixture.provider.requests.length,
+                  0,
+                  `${status}: failed replacement must never dispatch`,
+                );
+                assert.deepEqual(
+                  sessionGoalEntries(fixture.sessionFile),
+                  before,
+                  `${status}: shutdown must preserve the original durable goal`,
+                );
+                assertGoalAppendFaultAdapter(
+                  fixture,
+                  String(fixture.sessionFile),
+                  processId,
+                );
+              }),
           );
-          const confirmation = await rpc.waitFor(
-            (event) =>
-              event.type === "extension_ui_request" &&
-              event.method === "confirm",
-            { after: cursor, signal, timeoutMs: 20_000 },
-          );
-          assert.equal(confirmation.title, "Replace active goal");
-          assert.equal(typeof confirmation.id, "string");
-          await rpc.send({
-            type: "extension_ui_response",
-            id: confirmation.id,
-            confirmed: true,
-          });
-          const response = await replacement;
-          assert.equal(response.kind, "resolved");
-          const notice = await scenarioRpcNotice(
-            fixture,
-            cursor,
-            new RegExp(`${status} replacement failed`, "u"),
-            signal,
-          );
-          assert.match(notice, /Goal could not be replaced/u);
-          const saved = rpcGoalEntries(
-            await scenarioRpcEntries(fixture, signal),
-          );
-          assert.equal(
-            saved.some(
-              (entry) =>
-                entry.event === "replace" ||
-                entry.state?.objective === "Replacement objective",
-            ),
-            false,
-            `${status}: the denied replacement must not enter the live session view`,
-          );
-          assert.deepEqual(
-            sessionGoalEntries(fixture.sessionFile),
-            before,
-            `${status}: the denied append leaves the durable saved goal untouched`,
-          );
-          assert.ok(
-            readFileSync(String(fixture.sessionFile), "utf8").startsWith(
-              rawBefore,
-            ),
-          );
-          assert.equal(fixture.provider.requests.length, 0);
-          const statusCursor = await scenarioRpcPrompt(
-            fixture,
-            "/goal",
-            signal,
-          );
-          const statusNotice = await scenarioRpcNotice(
-            fixture,
-            statusCursor,
-            new RegExp(`Goal ${status}`, "u"),
-            signal,
-          );
-          assert.match(statusNotice, new RegExp(objective, "u"));
-          await closeGoalScenarioProcess(fixture);
-          assert.equal(
-            fixture.provider.requests.length,
-            0,
-            `${status}: failed replacement must never dispatch`,
-          );
-          assert.deepEqual(
-            sessionGoalEntries(fixture.sessionFile),
-            before,
-            `${status}: shutdown must preserve the original durable goal`,
-          );
-          assertGoalAppendFaultAdapter(
-            fixture,
-            String(fixture.sessionFile),
-            processId,
-          );
-        },
-      );
-      finish({ providerRequests: 0 });
-    },
+          finish({ providerRequests: 0 });
+        }),
+      ),
   );
 }
 
 test(
   "replacement, start, and edit write failures leave truthful state (first-start)",
   { timeout: 240_000 },
-  async (t) => {
-    const { run, finish } = persistenceFailureHistories(t);
-    const signal = t.signal;
-    await run(
-      "first-start",
-      { session: {}, faultMessage: "first write failed" },
-      async (fixture) => {
-        await launchGoalScenarioRpc(fixture, signal);
-        const rawBefore = readFileSync(String(fixture.sessionFile), "utf8");
-        const processId = scenarioProcessId(fixture);
-        await setScenarioFault(fixture, true);
-        const cursor = await scenarioRpcPrompt(
-          fixture,
-          "/goal New objective",
-          signal,
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = persistenceFailureHistories(t);
+        const signal = t.signal;
+        yield* run(
+          "first-start",
+          { session: {}, faultMessage: "first write failed" },
+          (fixture) =>
+            Effect.gen(function* () {
+              yield* launchGoalScenarioRpc(fixture, signal);
+              const rawBefore = readFileSync(
+                String(fixture.sessionFile),
+                "utf8",
+              );
+              const processId = scenarioProcessId(fixture);
+              yield* setScenarioFault(fixture, true);
+              const cursor = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal New objective",
+                signal,
+              );
+              assert.match(
+                yield* scenarioRpcNotice(
+                  fixture,
+                  cursor,
+                  /Goal could not be started: first write failed/u,
+                  signal,
+                ),
+                /Goal could not be started: first write failed/u,
+              );
+              assert.deepEqual(
+                rpcGoalEntries(yield* scenarioRpcEntries(fixture, signal)),
+                [],
+                "The denied start must not enter the live session view",
+              );
+              assert.deepEqual(
+                sessionGoalEntries(fixture.sessionFile),
+                [],
+                "The denied start must not be durable",
+              );
+              assert.equal(fixture.provider.requests.length, 0);
+              assert.equal(
+                readFileSync(String(fixture.sessionFile), "utf8").includes(
+                  '"customType":"killeros-goal"',
+                ),
+                false,
+              );
+              assert.ok(
+                readFileSync(String(fixture.sessionFile), "utf8").startsWith(
+                  rawBefore,
+                ),
+              );
+              const statusCursor = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal",
+                signal,
+              );
+              assert.match(
+                yield* scenarioRpcNotice(
+                  fixture,
+                  statusCursor,
+                  /No goal/u,
+                  signal,
+                ),
+                /No goal/u,
+              );
+              yield* closeGoalScenarioProcess(fixture);
+              assert.equal(
+                fixture.provider.requests.length,
+                0,
+                "A denied first write must never dispatch",
+              );
+              assert.deepEqual(
+                sessionGoalEntries(fixture.sessionFile),
+                [],
+                "Shutdown must not persist the denied first goal",
+              );
+              assertGoalAppendFaultAdapter(
+                fixture,
+                String(fixture.sessionFile),
+                processId,
+              );
+            }),
         );
-        assert.match(
-          await scenarioRpcNotice(
-            fixture,
-            cursor,
-            /Goal could not be started: first write failed/u,
-            signal,
-          ),
-          /Goal could not be started: first write failed/u,
-        );
-        assert.deepEqual(
-          rpcGoalEntries(await scenarioRpcEntries(fixture, signal)),
-          [],
-          "The denied start must not enter the live session view",
-        );
-        assert.deepEqual(
-          sessionGoalEntries(fixture.sessionFile),
-          [],
-          "The denied start must not be durable",
-        );
-        assert.equal(fixture.provider.requests.length, 0);
-        assert.equal(
-          readFileSync(String(fixture.sessionFile), "utf8").includes(
-            '"customType":"killeros-goal"',
-          ),
-          false,
-        );
-        assert.ok(
-          readFileSync(String(fixture.sessionFile), "utf8").startsWith(
-            rawBefore,
-          ),
-        );
-        const statusCursor = await scenarioRpcPrompt(fixture, "/goal", signal);
-        assert.match(
-          await scenarioRpcNotice(fixture, statusCursor, /No goal/u, signal),
-          /No goal/u,
-        );
-        await closeGoalScenarioProcess(fixture);
-        assert.equal(
-          fixture.provider.requests.length,
-          0,
-          "A denied first write must never dispatch",
-        );
-        assert.deepEqual(
-          sessionGoalEntries(fixture.sessionFile),
-          [],
-          "Shutdown must not persist the denied first goal",
-        );
-        assertGoalAppendFaultAdapter(
-          fixture,
-          String(fixture.sessionFile),
-          processId,
-        );
-      },
-    );
-    finish({ providerRequests: 0 });
-  },
+        finish({ providerRequests: 0 });
+      }),
+    ),
 );
 
 test(
   "replacement, start, and edit write failures leave truthful state (edit)",
   { timeout: 240_000 },
-  async (t) => {
-    const { run, finish } = persistenceFailureHistories(t);
-    const signal = t.signal;
-    await run(
-      "edit",
-      { session: {}, faultMessage: "edit write failed" },
-      async (fixture) => {
-        const first = fixture.provider.enqueue(
-          {
-            kind: "calls",
-            decisions: [
-              {
-                status: "continue",
-                evidence: "First step passed",
-                nextAction: "Continue the original objective",
-              },
-            ],
-          },
-          { held: true },
-        );
-        const followup = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const rpc = await launchGoalScenarioRpc(fixture, signal);
-        await scenarioRpcPrompt(fixture, "/goal Original objective", signal);
-        await reached(first.started.promise, signal, "failed edit first turn");
-        first.release.release();
-        await reached(
-          followup.started.promise,
-          signal,
-          "failed edit continuation",
-        );
-        const processId = scenarioProcessId(fixture);
-        const rawBefore = readFileSync(String(fixture.sessionFile), "utf8");
-        await setScenarioFault(fixture, true);
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = persistenceFailureHistories(t);
+        const signal = t.signal;
+        yield* run(
+          "edit",
+          { session: {}, faultMessage: "edit write failed" },
+          (fixture) =>
+            Effect.gen(function* () {
+              const first = fixture.provider.enqueue(
+                {
+                  kind: "calls",
+                  decisions: [
+                    {
+                      status: "continue",
+                      evidence: "First step passed",
+                      nextAction: "Continue the original objective",
+                    },
+                  ],
+                },
+                { held: true },
+              );
+              const followup = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              const rpc = yield* launchGoalScenarioRpc(fixture, signal);
+              yield* scenarioRpcPrompt(
+                fixture,
+                "/goal Original objective",
+                signal,
+              );
+              yield* reached(
+                first.started.promise,
+                signal,
+                "failed edit first turn",
+              );
+              first.release.release();
+              yield* reached(
+                followup.started.promise,
+                signal,
+                "failed edit continuation",
+              );
+              const processId = scenarioProcessId(fixture);
+              const rawBefore = readFileSync(
+                String(fixture.sessionFile),
+                "utf8",
+              );
+              yield* setScenarioFault(fixture, true);
 
-        const cursor = rpc.currentSequence;
-        const edit = promiseOutcome(
-          rpc.command(
-            "prompt",
-            { message: "/goal edit Revised objective" },
-            { signal },
-          ),
+              const cursor = rpc.currentSequence;
+              const edit = promiseOutcome(
+                rpc.command(
+                  "prompt",
+                  { message: "/goal edit Revised objective" },
+                  { signal },
+                ),
+              );
+              const stateWhileHeld = yield* scenarioRpcState(fixture, signal);
+              assert.equal(stateWhileHeld.isStreaming, true);
+              followup.release.release();
+              yield* scenarioRpcSettled(fixture, cursor, signal);
+              const response = yield* Effect.promise(() => edit);
+              assert.equal(response.kind, "resolved");
+              const notice = yield* scenarioRpcNotice(
+                fixture,
+                cursor,
+                /Goal objective could not be updated: edit write failed/u,
+                signal,
+                "error",
+              );
+              assert.match(
+                notice,
+                /Goal paused: Goal objective could not be updated: edit write failed/u,
+              );
+              const saved = rpcGoalEntries(
+                yield* scenarioRpcEntries(fixture, signal),
+              );
+              assert.equal(
+                saved.some(
+                  (entry) =>
+                    entry.event === "edit" ||
+                    entry.state?.objective === "Revised objective",
+                ),
+                false,
+                "The denied edit must not enter the live session view",
+              );
+              assert.equal(
+                sessionGoalEntries(fixture.sessionFile).some(
+                  (entry) => entry.event === "edit",
+                ),
+                false,
+                "The denied edit must not be durable",
+              );
+              assert.equal(saved.at(-1)?.state?.status, "paused");
+              assert.equal(
+                saved.at(-1)?.state?.objective,
+                "Original objective",
+              );
+              assert.equal(
+                saved.at(-1)?.state?.result,
+                "Goal objective could not be updated: edit write failed",
+              );
+              assert.equal(
+                saved.at(-1)?.state?.stopReason,
+                "Goal objective could not be updated: edit write failed",
+              );
+              assert.equal(fixture.provider.requests.length, 2);
+              assert.ok(
+                readFileSync(String(fixture.sessionFile), "utf8").startsWith(
+                  rawBefore,
+                ),
+              );
+              const statusCursor = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal",
+                signal,
+              );
+              const statusNotice = yield* scenarioRpcNotice(
+                fixture,
+                statusCursor,
+                /Goal paused/u,
+                signal,
+              );
+              assert.match(statusNotice, /Original objective/u);
+              assert.match(
+                statusNotice,
+                /Reason · Goal objective could not be updated: edit write failed/u,
+              );
+              yield* closeGoalScenarioProcess(fixture);
+              const durableAfterClose = sessionGoalEntries(fixture.sessionFile);
+              assert.equal(
+                durableAfterClose.some((entry) => entry.event === "edit"),
+                false,
+                "The denied edit must remain absent after orderly shutdown",
+              );
+              assert.equal(
+                durableAfterClose.at(-1)?.state?.objective,
+                "Original objective",
+              );
+              assert.equal(durableAfterClose.at(-1)?.state?.status, "paused");
+              assertGoalAppendFaultAdapter(
+                fixture,
+                String(fixture.sessionFile),
+                processId,
+              );
+            }),
         );
-        const stateWhileHeld = await scenarioRpcState(fixture, signal);
-        assert.equal(stateWhileHeld.isStreaming, true);
-        followup.release.release();
-        await scenarioRpcSettled(fixture, cursor, signal);
-        const response = await edit;
-        assert.equal(response.kind, "resolved");
-        const notice = await scenarioRpcNotice(
-          fixture,
-          cursor,
-          /Goal objective could not be updated: edit write failed/u,
-          signal,
-          "error",
-        );
-        assert.match(
-          notice,
-          /Goal paused: Goal objective could not be updated: edit write failed/u,
-        );
-        const saved = rpcGoalEntries(await scenarioRpcEntries(fixture, signal));
-        assert.equal(
-          saved.some(
-            (entry) =>
-              entry.event === "edit" ||
-              entry.state?.objective === "Revised objective",
-          ),
-          false,
-          "The denied edit must not enter the live session view",
-        );
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).some(
-            (entry) => entry.event === "edit",
-          ),
-          false,
-          "The denied edit must not be durable",
-        );
-        assert.equal(saved.at(-1)?.state?.status, "paused");
-        assert.equal(saved.at(-1)?.state?.objective, "Original objective");
-        assert.equal(
-          saved.at(-1)?.state?.result,
-          "Goal objective could not be updated: edit write failed",
-        );
-        assert.equal(
-          saved.at(-1)?.state?.stopReason,
-          "Goal objective could not be updated: edit write failed",
-        );
-        assert.equal(fixture.provider.requests.length, 2);
-        assert.ok(
-          readFileSync(String(fixture.sessionFile), "utf8").startsWith(
-            rawBefore,
-          ),
-        );
-        const statusCursor = await scenarioRpcPrompt(fixture, "/goal", signal);
-        const statusNotice = await scenarioRpcNotice(
-          fixture,
-          statusCursor,
-          /Goal paused/u,
-          signal,
-        );
-        assert.match(statusNotice, /Original objective/u);
-        assert.match(
-          statusNotice,
-          /Reason · Goal objective could not be updated: edit write failed/u,
-        );
-        await closeGoalScenarioProcess(fixture);
-        const durableAfterClose = sessionGoalEntries(fixture.sessionFile);
-        assert.equal(
-          durableAfterClose.some((entry) => entry.event === "edit"),
-          false,
-          "The denied edit must remain absent after orderly shutdown",
-        );
-        assert.equal(
-          durableAfterClose.at(-1)?.state?.objective,
-          "Original objective",
-        );
-        assert.equal(durableAfterClose.at(-1)?.state?.status, "paused");
-        assertGoalAppendFaultAdapter(
-          fixture,
-          String(fixture.sessionFile),
-          processId,
-        );
-      },
-    );
 
-    finish({ providerRequests: 2 });
-  },
+        finish({ providerRequests: 2 });
+      }),
+    ),
 );
 
 function editHistories(t: TestContext) {
   const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
-  const run = async (
+  const run = (
     label: string,
     options: GoalScenarioOptions,
-    exercise: (fixture: GoalScenarioFixture) => Promise<void>,
-  ) => {
-    const summary = await runGoalScenarioHistory(
-      t,
-      "goals.edit",
-      label,
-      options,
-      exercise,
-    );
-    totals.piLaunches += summary.piLaunches;
-    totals.providerRequests += summary.providerRequests;
-    totals.naturalExits += summary.naturalExits;
-  };
+    exercise: (fixture: GoalScenarioFixture) => Effect.Effect<void>,
+  ) =>
+    Effect.gen(function* () {
+      const summary = yield* runGoalScenarioHistory(
+        t,
+        "goals.edit",
+        label,
+        options,
+        exercise,
+      );
+      totals.piLaunches += summary.piLaunches;
+      totals.providerRequests += summary.providerRequests;
+      totals.naturalExits += summary.naturalExits;
+    });
   const finish = (expected: { providerRequests: number }): void => {
     assert.deepEqual(totals, {
       piLaunches: 1,
@@ -4810,702 +5326,749 @@ function editHistories(t: TestContext) {
 test(
   "editing preserves identity, status, and the current proof contract (active-edit-after-continue)",
   { timeout: 300_000 },
-  async (t) => {
-    const { run, finish } = editHistories(t);
-    const signal = t.signal;
-    await run(
-      "active-edit-after-continue",
-      { session: {} },
-      async (fixture) => {
-        const first = fixture.provider.enqueue(
-          {
-            kind: "calls",
-            decisions: [
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = editHistories(t);
+        const signal = t.signal;
+        yield* run("active-edit-after-continue", { session: {} }, (fixture) =>
+          Effect.gen(function* () {
+            const first = fixture.provider.enqueue(
               {
-                status: "continue",
-                evidence: "First step passed",
-                nextAction: "Run the next step",
+                kind: "calls",
+                decisions: [
+                  {
+                    status: "continue",
+                    evidence: "First step passed",
+                    nextAction: "Run the next step",
+                  },
+                ],
               },
-            ],
-          },
-          { held: true },
-        );
-        const firstFollowup = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const activeTurn = fixture.provider.enqueue(
-          {
-            kind: "calls",
-            decisions: [
+              { held: true },
+            );
+            const firstFollowup = fixture.provider.enqueue(
+              { kind: "stop" },
+              { held: true },
+            );
+            const activeTurn = fixture.provider.enqueue(
               {
-                status: "continue",
-                evidence: "Second step passed",
-                nextAction: "Finish the original objective",
+                kind: "calls",
+                decisions: [
+                  {
+                    status: "continue",
+                    evidence: "Second step passed",
+                    nextAction: "Finish the original objective",
+                  },
+                ],
               },
-            ],
-          },
-          { held: true },
-        );
-        const activeFollowup = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const editedContinuation = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const rpc = await launchGoalScenarioRpc(fixture, signal);
-        const objective = "Original objective";
-        const revised = "Revised objective";
-        await scenarioRpcPrompt(fixture, `/goal ${objective}`, signal);
-        await reached(first.started.promise, signal, "active edit first turn");
-        assert.ok(
-          scenarioToolNames(first.body).includes("killeros_goal_update"),
-        );
-        first.release.release();
-        await reached(
-          firstFollowup.started.promise,
-          signal,
-          "active edit first continuation",
-        );
-        firstFollowup.release.release();
-        await reached(
-          activeTurn.started.promise,
-          signal,
-          "active edit second goal turn",
-        );
+              { held: true },
+            );
+            const activeFollowup = fixture.provider.enqueue(
+              { kind: "stop" },
+              { held: true },
+            );
+            const editedContinuation = fixture.provider.enqueue(
+              { kind: "stop" },
+              { held: true },
+            );
+            const rpc = yield* launchGoalScenarioRpc(fixture, signal);
+            const objective = "Original objective";
+            const revised = "Revised objective";
+            yield* scenarioRpcPrompt(fixture, `/goal ${objective}`, signal);
+            yield* reached(
+              first.started.promise,
+              signal,
+              "active edit first turn",
+            );
+            assert.ok(
+              scenarioToolNames(first.body).includes("killeros_goal_update"),
+            );
+            first.release.release();
+            yield* reached(
+              firstFollowup.started.promise,
+              signal,
+              "active edit first continuation",
+            );
+            firstFollowup.release.release();
+            yield* reached(
+              activeTurn.started.promise,
+              signal,
+              "active edit second goal turn",
+            );
 
-        const before = sessionGoalEntries(fixture.sessionFile).at(-1)?.state;
-        assert.ok(before);
-        assert.equal(before.status, "active");
-        assert.equal(before.turns, 2);
-        assert.ok(before.lastDecision);
-        assert.ok(before.lastContinueReport);
-        const continuationCount = goalContinuations(
-          String(fixture.sessionFile),
-        ).length;
-        const editCursor = rpc.currentSequence;
-        const editing = promiseOutcome(
-          rpc.command(
-            "prompt",
-            { message: `/goal edit ${revised}` },
-            { signal },
-          ),
-        );
-        const stateWhileHeld = await scenarioRpcState(fixture, signal);
-        assert.equal(
-          stateWhileHeld.isStreaming,
-          true,
-          "The public RPC state confirms the edit arrived during the active turn",
-        );
-        activeTurn.release.release();
-        await reached(
-          activeFollowup.started.promise,
-          signal,
-          "active edit second continuation",
-        );
-        const acceptedDuringEdit = toolResult(
-          await scenarioRpcEntries(fixture, signal),
-          "audit-3-0",
-        );
-        assert.equal(acceptedDuringEdit.isError, false);
-        assert.equal(record(acceptedDuringEdit.details).status, "continue");
-        assert.equal(
-          record(
-            sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.turnDecision,
-          ).evidence,
-          "Second step passed",
-        );
-        activeFollowup.release.release();
-        const response = await editing;
-        assert.equal(response.kind, "resolved");
-        if (response.kind === "resolved")
-          assert.equal(record(response.value.data).disposition, "handled");
-        assert.match(
-          await scenarioRpcNotice(
-            fixture,
-            editCursor,
-            /Goal objective updated/u,
-            signal,
-          ),
-          /Goal objective updated/u,
-        );
-        await reached(
-          editedContinuation.started.promise,
-          signal,
-          "edited goal continuation",
-        );
-        assert.ok(
-          scenarioToolNames(editedContinuation.body).includes(
-            "killeros_goal_update",
-          ),
-        );
-        assert.match(
-          scenarioMessageText(editedContinuation.body),
-          /Active KillerOS goal/u,
-        );
-        assert.match(
-          scenarioMessageText(editedContinuation.body),
-          new RegExp(revised, "u"),
-        );
+            const before = sessionGoalEntries(fixture.sessionFile).at(
+              -1,
+            )?.state;
+            assert.ok(before);
+            assert.equal(before.status, "active");
+            assert.equal(before.turns, 2);
+            assert.ok(before.lastDecision);
+            assert.ok(before.lastContinueReport);
+            const continuationCount = goalContinuations(
+              String(fixture.sessionFile),
+            ).length;
+            const editCursor = rpc.currentSequence;
+            const editing = promiseOutcome(
+              rpc.command(
+                "prompt",
+                { message: `/goal edit ${revised}` },
+                { signal },
+              ),
+            );
+            const stateWhileHeld = yield* scenarioRpcState(fixture, signal);
+            assert.equal(
+              stateWhileHeld.isStreaming,
+              true,
+              "The public RPC state confirms the edit arrived during the active turn",
+            );
+            activeTurn.release.release();
+            yield* reached(
+              activeFollowup.started.promise,
+              signal,
+              "active edit second continuation",
+            );
+            const acceptedDuringEdit = toolResult(
+              yield* scenarioRpcEntries(fixture, signal),
+              "audit-3-0",
+            );
+            assert.equal(acceptedDuringEdit.isError, false);
+            assert.equal(record(acceptedDuringEdit.details).status, "continue");
+            assert.equal(
+              record(
+                sessionGoalEntries(fixture.sessionFile).at(-1)?.state
+                  ?.turnDecision,
+              ).evidence,
+              "Second step passed",
+            );
+            activeFollowup.release.release();
+            const response = yield* Effect.promise(() => editing);
+            assert.equal(response.kind, "resolved");
+            if (response.kind === "resolved")
+              assert.equal(record(response.value.data).disposition, "handled");
+            assert.match(
+              yield* scenarioRpcNotice(
+                fixture,
+                editCursor,
+                /Goal objective updated/u,
+                signal,
+              ),
+              /Goal objective updated/u,
+            );
+            yield* reached(
+              editedContinuation.started.promise,
+              signal,
+              "edited goal continuation",
+            );
+            assert.ok(
+              scenarioToolNames(editedContinuation.body).includes(
+                "killeros_goal_update",
+              ),
+            );
+            assert.match(
+              scenarioMessageText(editedContinuation.body),
+              /Active KillerOS goal/u,
+            );
+            assert.match(
+              scenarioMessageText(editedContinuation.body),
+              new RegExp(revised, "u"),
+            );
 
-        const goalEntries = sessionGoalEntries(fixture.sessionFile);
-        const edit = goalEntries
-          .filter((entry) => entry.event === "edit")
-          .at(-1);
-        assert.ok(edit?.state);
-        const edited = edit.state;
-        assert.equal(edited.objective, revised);
-        assert.equal(edited.status, "active");
-        assert.equal(edited.turns, before.turns);
-        assert.equal(edited.createdAt, before.createdAt);
-        assert.equal(edited.maxTurns, before.maxTurns);
-        assert.ok(
-          typeof edited.revision === "number" &&
-            typeof before.revision === "number",
+            const goalEntries = sessionGoalEntries(fixture.sessionFile);
+            const edit = goalEntries
+              .filter((entry) => entry.event === "edit")
+              .at(-1);
+            assert.ok(edit?.state);
+            const edited = edit.state;
+            assert.equal(edited.objective, revised);
+            assert.equal(edited.status, "active");
+            assert.equal(edited.turns, before.turns);
+            assert.equal(edited.createdAt, before.createdAt);
+            assert.equal(edited.maxTurns, before.maxTurns);
+            assert.ok(
+              typeof edited.revision === "number" &&
+                typeof before.revision === "number",
+            );
+            assert.ok(edited.revision > before.revision);
+            assert.equal(edited.turnDecision, undefined);
+            assert.equal(edited.lastDecision, undefined);
+            assert.equal(edited.lastContinueReport, undefined);
+            assert.equal(edited.blockerAudit, undefined);
+            assert.equal(edited.turnPhase, "ready");
+            const continuations = goalContinuations(
+              String(fixture.sessionFile),
+            );
+            assert.equal(continuations.length, continuationCount + 1);
+            assert.match(continuations.at(-1) ?? "", new RegExp(revised, "u"));
+            assert.doesNotMatch(
+              continuations.at(-1) ?? "",
+              new RegExp(objective, "u"),
+            );
+            const finalEditCursor = rpc.currentSequence;
+            editedContinuation.release.release();
+            yield* scenarioRpcSettled(fixture, finalEditCursor, signal);
+            assert.equal(fixture.provider.requests.length, 5);
+          }),
         );
-        assert.ok(edited.revision > before.revision);
-        assert.equal(edited.turnDecision, undefined);
-        assert.equal(edited.lastDecision, undefined);
-        assert.equal(edited.lastContinueReport, undefined);
-        assert.equal(edited.blockerAudit, undefined);
-        assert.equal(edited.turnPhase, "ready");
-        const continuations = goalContinuations(String(fixture.sessionFile));
-        assert.equal(continuations.length, continuationCount + 1);
-        assert.match(continuations.at(-1) ?? "", new RegExp(revised, "u"));
-        assert.doesNotMatch(
-          continuations.at(-1) ?? "",
-          new RegExp(objective, "u"),
-        );
-        const finalEditCursor = rpc.currentSequence;
-        editedContinuation.release.release();
-        await scenarioRpcSettled(fixture, finalEditCursor, signal);
-        assert.equal(fixture.provider.requests.length, 5);
-      },
-    );
-    finish({ providerRequests: 5 });
-  },
+        finish({ providerRequests: 5 });
+      }),
+    ),
 );
 
 test(
   "editing preserves identity, status, and the current proof contract (paused-edit-clears-blocker-audit)",
   { timeout: 300_000 },
-  async (t) => {
-    const { run, finish } = editHistories(t);
-    const signal = t.signal;
-    await run(
-      "paused-edit-clears-blocker-audit",
-      { session: {} },
-      async (fixture) => {
-        const first = fixture.provider.enqueue(
-          {
-            kind: "calls",
-            decisions: [
-              {
-                status: "blocked",
-                blockerKey: "missing-credential",
-                evidence: "The credential is still unavailable",
-              },
-            ],
-          },
-          { held: true },
-        );
-        const firstFollowup = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const activeTurn = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        const rpc = await launchGoalScenarioRpc(fixture, signal);
-        await scenarioRpcPrompt(fixture, "/goal Original objective", signal);
-        await reached(
-          first.started.promise,
-          signal,
-          "paused edit blocker audit",
-        );
-        first.release.release();
-        await reached(
-          firstFollowup.started.promise,
-          signal,
-          "paused edit blocker follow-up",
-        );
-        const audit = toolResult(
-          await scenarioRpcEntries(fixture, signal),
-          "audit-1-0",
-        );
-        assert.equal(audit.isError, false);
-        assert.equal(record(audit.details).status, "blocker-audit");
-        assert.equal(record(audit.details).streak, 1);
-        firstFollowup.release.release();
-        await reached(
-          activeTurn.started.promise,
-          signal,
-          "paused edit active request",
-        );
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = editHistories(t);
+        const signal = t.signal;
+        yield* run(
+          "paused-edit-clears-blocker-audit",
+          { session: {} },
+          (fixture) =>
+            Effect.gen(function* () {
+              const first = fixture.provider.enqueue(
+                {
+                  kind: "calls",
+                  decisions: [
+                    {
+                      status: "blocked",
+                      blockerKey: "missing-credential",
+                      evidence: "The credential is still unavailable",
+                    },
+                  ],
+                },
+                { held: true },
+              );
+              const firstFollowup = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              const activeTurn = fixture.provider.enqueue(
+                { kind: "stop" },
+                { held: true },
+              );
+              const rpc = yield* launchGoalScenarioRpc(fixture, signal);
+              yield* scenarioRpcPrompt(
+                fixture,
+                "/goal Original objective",
+                signal,
+              );
+              yield* reached(
+                first.started.promise,
+                signal,
+                "paused edit blocker audit",
+              );
+              first.release.release();
+              yield* reached(
+                firstFollowup.started.promise,
+                signal,
+                "paused edit blocker follow-up",
+              );
+              const audit = toolResult(
+                yield* scenarioRpcEntries(fixture, signal),
+                "audit-1-0",
+              );
+              assert.equal(audit.isError, false);
+              assert.equal(record(audit.details).status, "blocker-audit");
+              assert.equal(record(audit.details).streak, 1);
+              firstFollowup.release.release();
+              yield* reached(
+                activeTurn.started.promise,
+                signal,
+                "paused edit active request",
+              );
 
-        const pauseCursor = rpc.currentSequence;
-        const pausing = promiseOutcome(
-          rpc.command("prompt", { message: "/goal pause" }, { signal }),
+              const pauseCursor = rpc.currentSequence;
+              const pausing = promiseOutcome(
+                rpc.command("prompt", { message: "/goal pause" }, { signal }),
+              );
+              yield* scenarioRpcState(fixture, signal);
+              yield* reached(
+                activeTurn.closed.promise,
+                signal,
+                "paused edit request cancellation",
+              );
+              const pausedNotice = yield* scenarioRpcNotice(
+                fixture,
+                pauseCursor,
+                /Goal paused/u,
+                signal,
+              );
+              assert.match(pausedNotice, /Goal paused/u);
+              yield* scenarioRpcSettled(fixture, pauseCursor, signal);
+              const pauseResponse = yield* Effect.promise(() => pausing);
+              assert.equal(pauseResponse.kind, "resolved");
+              const paused = sessionGoalEntries(fixture.sessionFile).at(
+                -1,
+              )?.state;
+              assert.ok(paused);
+              assert.equal(paused.status, "paused");
+              assert.equal(record(paused.blockerAudit).streak, 1);
+              const requestCount = fixture.provider.requests.length;
+              const editCursor = yield* scenarioRpcPrompt(
+                fixture,
+                "/goal edit Revised objective",
+                signal,
+              );
+              assert.match(
+                yield* scenarioRpcNotice(
+                  fixture,
+                  editCursor,
+                  /Goal objective updated/u,
+                  signal,
+                ),
+                /goal is paused/u,
+              );
+              const edit = sessionGoalEntries(fixture.sessionFile)
+                .filter((entry) => entry.event === "edit")
+                .at(-1)?.state;
+              assert.ok(edit);
+              assert.equal(edit.status, "paused");
+              assert.equal(edit.objective, "Revised objective");
+              assert.equal(edit.blockerAudit, undefined);
+              assert.equal(edit.blockedAuditStartTurn, edit.turns);
+              assert.equal(
+                fixture.provider.requests.length,
+                requestCount,
+                "Editing a paused goal must not continue it",
+              );
+              assert.equal(fixture.provider.requests.length, 3);
+              assert.equal(
+                rpcGoalEntries(yield* scenarioRpcEntries(fixture, signal)).at(
+                  -1,
+                )?.state?.status,
+                "paused",
+              );
+            }),
         );
-        await scenarioRpcState(fixture, signal);
-        await reached(
-          activeTurn.closed.promise,
-          signal,
-          "paused edit request cancellation",
-        );
-        const pausedNotice = await scenarioRpcNotice(
-          fixture,
-          pauseCursor,
-          /Goal paused/u,
-          signal,
-        );
-        assert.match(pausedNotice, /Goal paused/u);
-        await scenarioRpcSettled(fixture, pauseCursor, signal);
-        const pauseResponse = await pausing;
-        assert.equal(pauseResponse.kind, "resolved");
-        const paused = sessionGoalEntries(fixture.sessionFile).at(-1)?.state;
-        assert.ok(paused);
-        assert.equal(paused.status, "paused");
-        assert.equal(record(paused.blockerAudit).streak, 1);
-        const requestCount = fixture.provider.requests.length;
-        const editCursor = await scenarioRpcPrompt(
-          fixture,
-          "/goal edit Revised objective",
-          signal,
-        );
-        assert.match(
-          await scenarioRpcNotice(
-            fixture,
-            editCursor,
-            /Goal objective updated/u,
-            signal,
-          ),
-          /goal is paused/u,
-        );
-        const edit = sessionGoalEntries(fixture.sessionFile)
-          .filter((entry) => entry.event === "edit")
-          .at(-1)?.state;
-        assert.ok(edit);
-        assert.equal(edit.status, "paused");
-        assert.equal(edit.objective, "Revised objective");
-        assert.equal(edit.blockerAudit, undefined);
-        assert.equal(edit.blockedAuditStartTurn, edit.turns);
-        assert.equal(
-          fixture.provider.requests.length,
-          requestCount,
-          "Editing a paused goal must not continue it",
-        );
-        assert.equal(fixture.provider.requests.length, 3);
-        assert.equal(
-          rpcGoalEntries(await scenarioRpcEntries(fixture, signal)).at(-1)
-            ?.state?.status,
-          "paused",
-        );
-      },
-    );
-    finish({ providerRequests: 3 });
-  },
+        finish({ providerRequests: 3 });
+      }),
+    ),
 );
 
 test(
   "editing preserves identity, status, and the current proof contract (edit-fallback-and-bare-edit)",
   { timeout: 300_000 },
-  async (t) => {
-    const { run, finish } = editHistories(t);
-    const signal = t.signal;
-    await run(
-      "edit-fallback-and-bare-edit",
-      { session: {} },
-      async (fixture) => {
-        const request = fixture.provider.enqueue(
-          { kind: "stop" },
-          { held: true },
-        );
-        await launchGoalScenarioRpc(fixture, signal);
-        assert.deepEqual(sessionGoalEntries(fixture.sessionFile), []);
-        const bareCursor = await scenarioRpcPrompt(
-          fixture,
-          "/goal edit",
-          signal,
-        );
-        assert.equal(
-          await scenarioRpcNotice(
-            fixture,
-            bareCursor,
-            /^Provide the new objective: \/goal edit <objective>$/u,
-            signal,
-            "error",
-          ),
-          "Provide the new objective: /goal edit <objective>",
-        );
-        assert.deepEqual(sessionGoalEntries(fixture.sessionFile), []);
-        assert.equal(fixture.provider.requests.length, 0);
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = editHistories(t);
+        const signal = t.signal;
+        yield* run("edit-fallback-and-bare-edit", { session: {} }, (fixture) =>
+          Effect.gen(function* () {
+            const request = fixture.provider.enqueue(
+              { kind: "stop" },
+              { held: true },
+            );
+            yield* launchGoalScenarioRpc(fixture, signal);
+            assert.deepEqual(sessionGoalEntries(fixture.sessionFile), []);
+            const bareCursor = yield* scenarioRpcPrompt(
+              fixture,
+              "/goal edit",
+              signal,
+            );
+            assert.equal(
+              yield* scenarioRpcNotice(
+                fixture,
+                bareCursor,
+                /^Provide the new objective: \/goal edit <objective>$/u,
+                signal,
+                "error",
+              ),
+              "Provide the new objective: /goal edit <objective>",
+            );
+            assert.deepEqual(sessionGoalEntries(fixture.sessionFile), []);
+            assert.equal(fixture.provider.requests.length, 0);
 
-        const fallbackCursor = await scenarioRpcPrompt(
-          fixture,
-          "/goal edit the file",
-          signal,
+            const fallbackCursor = yield* scenarioRpcPrompt(
+              fixture,
+              "/goal edit the file",
+              signal,
+            );
+            assert.match(
+              yield* scenarioRpcNotice(
+                fixture,
+                fallbackCursor,
+                /Goal started/u,
+                signal,
+              ),
+              /Goal started/u,
+            );
+            yield* reached(
+              request.started.promise,
+              signal,
+              "edit fallback goal request",
+            );
+            assert.equal(
+              sessionGoalEntries(fixture.sessionFile).find(
+                (entry) => entry.event === "set",
+              )?.state?.objective,
+              "edit the file",
+            );
+            assert.equal(
+              sessionGoalEntries(fixture.sessionFile).at(-1)?.event,
+              "turn",
+            );
+            assert.equal(
+              sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.objective,
+              "edit the file",
+            );
+            request.release.release();
+            yield* scenarioRpcSettled(fixture, fallbackCursor, signal);
+            assert.equal(fixture.provider.requests.length, 1);
+          }),
         );
-        assert.match(
-          await scenarioRpcNotice(
-            fixture,
-            fallbackCursor,
-            /Goal started/u,
-            signal,
-          ),
-          /Goal started/u,
-        );
-        await reached(
-          request.started.promise,
-          signal,
-          "edit fallback goal request",
-        );
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).find(
-            (entry) => entry.event === "set",
-          )?.state?.objective,
-          "edit the file",
-        );
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).at(-1)?.event,
-          "turn",
-        );
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.objective,
-          "edit the file",
-        );
-        request.release.release();
-        await scenarioRpcSettled(fixture, fallbackCursor, signal);
-        assert.equal(fixture.provider.requests.length, 1);
-      },
-    );
-    finish({ providerRequests: 1 });
-  },
+        finish({ providerRequests: 1 });
+      }),
+    ),
 );
 
 test(
   "editing preserves identity, status, and the current proof contract (file-rebaseline-and-file-to-prose)",
   { timeout: 300_000 },
-  async (t) => {
-    const { run, finish } = editHistories(t);
-    const signal = t.signal;
-    await run(
-      "file-rebaseline-and-file-to-prose",
-      { session: {} },
-      async (fixture) => {
-        const deliverableA = path.join(fixture.directory, "A.md");
-        const targetY = path.join(fixture.directory, "Y.md");
-        writeFileSync(deliverableA, "original A");
-        writeFileSync(targetY, "original Y");
-        const plans = [
-          fixture.provider.enqueue(
-            {
-              kind: "calls",
-              decisions: [
-                {
-                  status: "continue",
-                  evidence: "Started A",
-                  nextAction: "Edit A",
-                },
-              ],
-            },
-            { held: true },
-          ),
-          fixture.provider.enqueue({ kind: "stop" }, { held: true }),
-          fixture.provider.enqueue(
-            {
-              kind: "calls",
-              decisions: [
-                {
-                  status: "continue",
-                  evidence: "Updated A",
-                  nextAction: "Edit the new target",
-                },
-              ],
-            },
-            { held: true },
-          ),
-          fixture.provider.enqueue({ kind: "stop" }, { held: true }),
-          fixture.provider.enqueue(
-            { kind: "complete", evidence: "Check the new deliverable" },
-            { held: true },
-          ),
-          fixture.provider.enqueue(
-            {
-              kind: "complete",
-              evidence: "The changed new deliverable is verified",
-            },
-            { held: true },
-          ),
-          fixture.provider.enqueue({ kind: "stop" }, { held: true }),
-          fixture.provider.enqueue(
-            {
-              kind: "calls",
-              decisions: [
-                {
-                  status: "continue",
-                  evidence: "Started a second file goal",
-                  nextAction: "Continue the file goal",
-                },
-              ],
-            },
-            { held: true },
-          ),
-          fixture.provider.enqueue({ kind: "stop" }, { held: true }),
-          fixture.provider.enqueue(
-            {
-              kind: "calls",
-              decisions: [
-                {
-                  status: "continue",
-                  evidence: "Second file goal progress",
-                  nextAction: "Finish the second file goal",
-                },
-              ],
-            },
-            { held: true },
-          ),
-          fixture.provider.enqueue({ kind: "stop" }, { held: true }),
-          fixture.provider.enqueue(
-            { kind: "complete", evidence: "The prose objective is verified" },
-            { held: true },
-          ),
-          fixture.provider.enqueue({ kind: "stop" }, { held: true }),
-        ];
-        const rpc = await launchGoalScenarioRpc(fixture, signal);
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const { run, finish } = editHistories(t);
+        const signal = t.signal;
+        yield* run(
+          "file-rebaseline-and-file-to-prose",
+          { session: {} },
+          (fixture) =>
+            Effect.gen(function* () {
+              const deliverableA = path.join(fixture.directory, "A.md");
+              const targetY = path.join(fixture.directory, "Y.md");
+              writeFileSync(deliverableA, "original A");
+              writeFileSync(targetY, "original Y");
+              const plans = [
+                fixture.provider.enqueue(
+                  {
+                    kind: "calls",
+                    decisions: [
+                      {
+                        status: "continue",
+                        evidence: "Started A",
+                        nextAction: "Edit A",
+                      },
+                    ],
+                  },
+                  { held: true },
+                ),
+                fixture.provider.enqueue({ kind: "stop" }, { held: true }),
+                fixture.provider.enqueue(
+                  {
+                    kind: "calls",
+                    decisions: [
+                      {
+                        status: "continue",
+                        evidence: "Updated A",
+                        nextAction: "Edit the new target",
+                      },
+                    ],
+                  },
+                  { held: true },
+                ),
+                fixture.provider.enqueue({ kind: "stop" }, { held: true }),
+                fixture.provider.enqueue(
+                  { kind: "complete", evidence: "Check the new deliverable" },
+                  { held: true },
+                ),
+                fixture.provider.enqueue(
+                  {
+                    kind: "complete",
+                    evidence: "The changed new deliverable is verified",
+                  },
+                  { held: true },
+                ),
+                fixture.provider.enqueue({ kind: "stop" }, { held: true }),
+                fixture.provider.enqueue(
+                  {
+                    kind: "calls",
+                    decisions: [
+                      {
+                        status: "continue",
+                        evidence: "Started a second file goal",
+                        nextAction: "Continue the file goal",
+                      },
+                    ],
+                  },
+                  { held: true },
+                ),
+                fixture.provider.enqueue({ kind: "stop" }, { held: true }),
+                fixture.provider.enqueue(
+                  {
+                    kind: "calls",
+                    decisions: [
+                      {
+                        status: "continue",
+                        evidence: "Second file goal progress",
+                        nextAction: "Finish the second file goal",
+                      },
+                    ],
+                  },
+                  { held: true },
+                ),
+                fixture.provider.enqueue({ kind: "stop" }, { held: true }),
+                fixture.provider.enqueue(
+                  {
+                    kind: "complete",
+                    evidence: "The prose objective is verified",
+                  },
+                  { held: true },
+                ),
+                fixture.provider.enqueue({ kind: "stop" }, { held: true }),
+              ];
+              const rpc = yield* launchGoalScenarioRpc(fixture, signal);
 
-        await scenarioRpcPrompt(
-          fixture,
-          `/goal Write the Markdown file to \`${deliverableA}\``,
-          signal,
-        );
-        await reached(
-          plans[0].started.promise,
-          signal,
-          "file-to-file original goal",
-        );
-        const original = sessionGoalEntries(fixture.sessionFile).at(-1)?.state;
-        assert.ok(original);
-        assert.equal(record(original.verification).path, deliverableA);
-        writeFileSync(deliverableA, "changed A");
-        plans[0].release.release();
-        await reached(
-          plans[1].started.promise,
-          signal,
-          "file-to-file original follow-up",
-        );
-        plans[1].release.release();
-        await reached(
-          plans[2].started.promise,
-          signal,
-          "file-to-file edit turn",
+              yield* scenarioRpcPrompt(
+                fixture,
+                `/goal Write the Markdown file to \`${deliverableA}\``,
+                signal,
+              );
+              yield* reached(
+                plans[0].started.promise,
+                signal,
+                "file-to-file original goal",
+              );
+              const original = sessionGoalEntries(fixture.sessionFile).at(
+                -1,
+              )?.state;
+              assert.ok(original);
+              assert.equal(record(original.verification).path, deliverableA);
+              writeFileSync(deliverableA, "changed A");
+              plans[0].release.release();
+              yield* reached(
+                plans[1].started.promise,
+                signal,
+                "file-to-file original follow-up",
+              );
+              plans[1].release.release();
+              yield* reached(
+                plans[2].started.promise,
+                signal,
+                "file-to-file edit turn",
+              );
+
+              const editCursor = rpc.currentSequence;
+              const editing = promiseOutcome(
+                rpc.command(
+                  "prompt",
+                  { message: `/goal edit Update \`${targetY}\`` },
+                  { signal },
+                ),
+              );
+              yield* scenarioRpcState(fixture, signal);
+              plans[2].release.release();
+              yield* reached(
+                plans[3].started.promise,
+                signal,
+                "file-to-file edit follow-up",
+              );
+              plans[3].release.release();
+              const editResponse = yield* Effect.promise(() => editing);
+              assert.equal(editResponse.kind, "resolved");
+              assert.match(
+                yield* scenarioRpcNotice(
+                  fixture,
+                  editCursor,
+                  /Goal objective updated/u,
+                  signal,
+                ),
+                /Goal objective updated/u,
+              );
+              yield* reached(
+                plans[4].started.promise,
+                signal,
+                "edited file completion attempt",
+              );
+              const fileEdit = sessionGoalEntries(fixture.sessionFile)
+                .filter((entry) => entry.event === "edit")
+                .at(-1)?.state;
+              assert.ok(fileEdit);
+              assert.equal(fileEdit.objective, `Update \`${targetY}\``);
+              const newVerification = record(fileEdit.verification);
+              assert.equal(newVerification.kind, "file");
+              assert.equal(newVerification.path, targetY);
+              const oldPath = record(original.verification).path;
+              assert.equal(oldPath, deliverableA);
+
+              plans[4].release.release();
+              yield* reached(
+                plans[5].started.promise,
+                signal,
+                "failed file proof returned to model",
+              );
+              const failedTool = toolResult(
+                yield* scenarioRpcEntries(fixture, signal),
+                "goal-complete-5",
+              );
+              assert.equal(failedTool.isError, true);
+              const proofError = toolContentText(failedTool);
+              assert.match(
+                proofError,
+                /has not changed since the goal started/u,
+              );
+              assert.ok(proofError.includes(targetY));
+              assert.equal(proofError.includes(deliverableA), false);
+              assert.equal(
+                sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
+                "active",
+              );
+              const currentDirective = records(plans[5].body?.messages)
+                .flatMap((message) => {
+                  const text =
+                    typeof message.content === "string"
+                      ? message.content
+                      : Array.isArray(message.content)
+                        ? records(message.content)
+                            .flatMap((part) =>
+                              typeof part.text === "string" ? [part.text] : [],
+                            )
+                            .join("\n")
+                        : "";
+                  return text.includes("# KillerOS long-running goal turn")
+                    ? [text]
+                    : [];
+                })
+                .at(-1);
+              assert.ok(typeof currentDirective === "string");
+              assert.ok(currentDirective.includes(targetY));
+              assert.equal(currentDirective.includes(deliverableA), false);
+              writeFileSync(targetY, "re-baselined deliverable");
+              plans[5].release.release();
+              yield* reached(
+                plans[6].started.promise,
+                signal,
+                "file completion follow-up",
+              );
+              const completedTool = toolResult(
+                yield* scenarioRpcEntries(fixture, signal),
+                "goal-complete-6",
+              );
+              assert.equal(completedTool.isError, false);
+              assert.equal(record(completedTool.details).status, "complete");
+              assert.equal(record(completedTool.details).verification, "file");
+              const fileCompletionCursor = rpc.currentSequence;
+              plans[6].release.release();
+              yield* scenarioRpcSettled(fixture, fileCompletionCursor, signal);
+              const completedFileGoal = sessionGoalEntries(fixture.sessionFile)
+                .filter((entry) => entry.event === "complete")
+                .at(-1)?.state;
+              assert.ok(completedFileGoal);
+              assert.equal(completedFileGoal.status, "complete");
+              assert.equal(
+                record(completedFileGoal.verification).path,
+                targetY,
+              );
+
+              yield* scenarioRpcPrompt(
+                fixture,
+                `/goal Write the Markdown file to \`${deliverableA}\``,
+                signal,
+              );
+              yield* reached(
+                plans[7].started.promise,
+                signal,
+                "file-to-prose original goal",
+              );
+              const proseOriginal = sessionGoalEntries(fixture.sessionFile).at(
+                -1,
+              )?.state;
+              assert.ok(proseOriginal);
+              assert.equal(record(proseOriginal.verification).kind, "file");
+              assert.equal(
+                record(proseOriginal.verification).path,
+                deliverableA,
+              );
+              plans[7].release.release();
+              yield* reached(
+                plans[8].started.promise,
+                signal,
+                "file-to-prose first follow-up",
+              );
+              plans[8].release.release();
+              yield* reached(
+                plans[9].started.promise,
+                signal,
+                "file-to-prose active goal turn",
+              );
+
+              const proseEditCursor = rpc.currentSequence;
+              const proseEdit = promiseOutcome(
+                rpc.command(
+                  "prompt",
+                  { message: "/goal edit Improve the error messages" },
+                  { signal },
+                ),
+              );
+              yield* scenarioRpcState(fixture, signal);
+              plans[9].release.release();
+              yield* reached(
+                plans[10].started.promise,
+                signal,
+                "file-to-prose edit follow-up",
+              );
+              plans[10].release.release();
+              const proseEditResponse = yield* Effect.promise(() => proseEdit);
+              assert.equal(proseEditResponse.kind, "resolved");
+              assert.match(
+                yield* scenarioRpcNotice(
+                  fixture,
+                  proseEditCursor,
+                  /Goal objective updated/u,
+                  signal,
+                ),
+                /Goal objective updated/u,
+              );
+              yield* reached(
+                plans[11].started.promise,
+                signal,
+                "prose completion",
+              );
+              const proseEditEntry = sessionGoalEntries(fixture.sessionFile)
+                .filter((entry) => entry.event === "edit")
+                .at(-1)?.state;
+              assert.ok(proseEditEntry);
+              assert.equal(
+                proseEditEntry.objective,
+                "Improve the error messages",
+              );
+              assert.equal(proseEditEntry.verification, undefined);
+              plans[11].release.release();
+              yield* reached(
+                plans[12].started.promise,
+                signal,
+                "prose completion follow-up",
+              );
+              const proseCompletion = toolResult(
+                yield* scenarioRpcEntries(fixture, signal),
+                "goal-complete-12",
+              );
+              assert.equal(proseCompletion.isError, false);
+              assert.equal(record(proseCompletion.details).status, "complete");
+              assert.equal(
+                record(proseCompletion.details).verification,
+                "model-reported",
+              );
+              const proseCompletionCursor = rpc.currentSequence;
+              plans[12].release.release();
+              yield* scenarioRpcSettled(fixture, proseCompletionCursor, signal);
+              const completedProseGoal = sessionGoalEntries(fixture.sessionFile)
+                .filter((entry) => entry.event === "complete")
+                .at(-1)?.state;
+              assert.ok(completedProseGoal);
+              assert.equal(completedProseGoal.status, "complete");
+              assert.equal(completedProseGoal.verification, undefined);
+              assert.equal(
+                record(completedProseGoal.lastDecision).verification,
+                "model-reported",
+              );
+              assert.equal(fixture.provider.requests.length, 13);
+            }),
         );
 
-        const editCursor = rpc.currentSequence;
-        const editing = promiseOutcome(
-          rpc.command(
-            "prompt",
-            { message: `/goal edit Update \`${targetY}\`` },
-            { signal },
-          ),
-        );
-        await scenarioRpcState(fixture, signal);
-        plans[2].release.release();
-        await reached(
-          plans[3].started.promise,
-          signal,
-          "file-to-file edit follow-up",
-        );
-        plans[3].release.release();
-        const editResponse = await editing;
-        assert.equal(editResponse.kind, "resolved");
-        assert.match(
-          await scenarioRpcNotice(
-            fixture,
-            editCursor,
-            /Goal objective updated/u,
-            signal,
-          ),
-          /Goal objective updated/u,
-        );
-        await reached(
-          plans[4].started.promise,
-          signal,
-          "edited file completion attempt",
-        );
-        const fileEdit = sessionGoalEntries(fixture.sessionFile)
-          .filter((entry) => entry.event === "edit")
-          .at(-1)?.state;
-        assert.ok(fileEdit);
-        assert.equal(fileEdit.objective, `Update \`${targetY}\``);
-        const newVerification = record(fileEdit.verification);
-        assert.equal(newVerification.kind, "file");
-        assert.equal(newVerification.path, targetY);
-        const oldPath = record(original.verification).path;
-        assert.equal(oldPath, deliverableA);
-
-        plans[4].release.release();
-        await reached(
-          plans[5].started.promise,
-          signal,
-          "failed file proof returned to model",
-        );
-        const failedTool = toolResult(
-          await scenarioRpcEntries(fixture, signal),
-          "goal-complete-5",
-        );
-        assert.equal(failedTool.isError, true);
-        const proofError = toolContentText(failedTool);
-        assert.match(proofError, /has not changed since the goal started/u);
-        assert.ok(proofError.includes(targetY));
-        assert.equal(proofError.includes(deliverableA), false);
-        assert.equal(
-          sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
-          "active",
-        );
-        const currentDirective = records(plans[5].body?.messages)
-          .flatMap((message) => {
-            const text =
-              typeof message.content === "string"
-                ? message.content
-                : Array.isArray(message.content)
-                  ? records(message.content)
-                      .flatMap((part) =>
-                        typeof part.text === "string" ? [part.text] : [],
-                      )
-                      .join("\n")
-                  : "";
-            return text.includes("# KillerOS long-running goal turn")
-              ? [text]
-              : [];
-          })
-          .at(-1);
-        assert.ok(typeof currentDirective === "string");
-        assert.ok(currentDirective.includes(targetY));
-        assert.equal(currentDirective.includes(deliverableA), false);
-        writeFileSync(targetY, "re-baselined deliverable");
-        plans[5].release.release();
-        await reached(
-          plans[6].started.promise,
-          signal,
-          "file completion follow-up",
-        );
-        const completedTool = toolResult(
-          await scenarioRpcEntries(fixture, signal),
-          "goal-complete-6",
-        );
-        assert.equal(completedTool.isError, false);
-        assert.equal(record(completedTool.details).status, "complete");
-        assert.equal(record(completedTool.details).verification, "file");
-        const fileCompletionCursor = rpc.currentSequence;
-        plans[6].release.release();
-        await scenarioRpcSettled(fixture, fileCompletionCursor, signal);
-        const completedFileGoal = sessionGoalEntries(fixture.sessionFile)
-          .filter((entry) => entry.event === "complete")
-          .at(-1)?.state;
-        assert.ok(completedFileGoal);
-        assert.equal(completedFileGoal.status, "complete");
-        assert.equal(record(completedFileGoal.verification).path, targetY);
-
-        await scenarioRpcPrompt(
-          fixture,
-          `/goal Write the Markdown file to \`${deliverableA}\``,
-          signal,
-        );
-        await reached(
-          plans[7].started.promise,
-          signal,
-          "file-to-prose original goal",
-        );
-        const proseOriginal = sessionGoalEntries(fixture.sessionFile).at(
-          -1,
-        )?.state;
-        assert.ok(proseOriginal);
-        assert.equal(record(proseOriginal.verification).kind, "file");
-        assert.equal(record(proseOriginal.verification).path, deliverableA);
-        plans[7].release.release();
-        await reached(
-          plans[8].started.promise,
-          signal,
-          "file-to-prose first follow-up",
-        );
-        plans[8].release.release();
-        await reached(
-          plans[9].started.promise,
-          signal,
-          "file-to-prose active goal turn",
-        );
-
-        const proseEditCursor = rpc.currentSequence;
-        const proseEdit = promiseOutcome(
-          rpc.command(
-            "prompt",
-            { message: "/goal edit Improve the error messages" },
-            { signal },
-          ),
-        );
-        await scenarioRpcState(fixture, signal);
-        plans[9].release.release();
-        await reached(
-          plans[10].started.promise,
-          signal,
-          "file-to-prose edit follow-up",
-        );
-        plans[10].release.release();
-        const proseEditResponse = await proseEdit;
-        assert.equal(proseEditResponse.kind, "resolved");
-        assert.match(
-          await scenarioRpcNotice(
-            fixture,
-            proseEditCursor,
-            /Goal objective updated/u,
-            signal,
-          ),
-          /Goal objective updated/u,
-        );
-        await reached(plans[11].started.promise, signal, "prose completion");
-        const proseEditEntry = sessionGoalEntries(fixture.sessionFile)
-          .filter((entry) => entry.event === "edit")
-          .at(-1)?.state;
-        assert.ok(proseEditEntry);
-        assert.equal(proseEditEntry.objective, "Improve the error messages");
-        assert.equal(proseEditEntry.verification, undefined);
-        plans[11].release.release();
-        await reached(
-          plans[12].started.promise,
-          signal,
-          "prose completion follow-up",
-        );
-        const proseCompletion = toolResult(
-          await scenarioRpcEntries(fixture, signal),
-          "goal-complete-12",
-        );
-        assert.equal(proseCompletion.isError, false);
-        assert.equal(record(proseCompletion.details).status, "complete");
-        assert.equal(
-          record(proseCompletion.details).verification,
-          "model-reported",
-        );
-        const proseCompletionCursor = rpc.currentSequence;
-        plans[12].release.release();
-        await scenarioRpcSettled(fixture, proseCompletionCursor, signal);
-        const completedProseGoal = sessionGoalEntries(fixture.sessionFile)
-          .filter((entry) => entry.event === "complete")
-          .at(-1)?.state;
-        assert.ok(completedProseGoal);
-        assert.equal(completedProseGoal.status, "complete");
-        assert.equal(completedProseGoal.verification, undefined);
-        assert.equal(
-          record(completedProseGoal.lastDecision).verification,
-          "model-reported",
-        );
-        assert.equal(fixture.provider.requests.length, 13);
-      },
-    );
-
-    finish({ providerRequests: 13 });
-  },
+        finish({ providerRequests: 13 });
+      }),
+    ),
 );

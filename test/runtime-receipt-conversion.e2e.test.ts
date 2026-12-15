@@ -8,6 +8,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
+import { Effect } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -166,67 +167,83 @@ function seedLegacySession(family: Family): string {
 test(
   "real Pi loads a saved receipt with a changes field without showing it",
   { timeout: 120_000 },
-  async (t: TestContext) => {
-    const family = createFamily();
-    let terminal: PiTerminalProcess | undefined;
-    try {
-      const sessionFile = seedLegacySession(family);
-      terminal = new PiTerminalProcess({
-        file: nodeExecutable(),
-        args: [
-          cliPath,
-          "--model",
-          "legacy-local/receipt-model",
-          "--thinking",
-          "off",
-          "--session",
-          sessionFile,
-          "--offline",
-          "--approve",
-          "--no-context-files",
-          "--no-skills",
-          "--no-prompt-templates",
-          "--no-themes",
-          "--no-mcp",
-          "--no-extensions",
-          "--extension",
-          path.join(repositoryRoot, "Killeros.ts"),
-        ],
-        cwd: family.project,
-        env: family.env,
-        cols: 120,
-        rows: 50,
-      });
-      const screen = await terminal.waitForScreen(
-        (value) =>
-          value.includes(
-            "✓ Done · 1m 24s · ↑ 18.2k tokens · 73.4 tok/s · legacy model",
-          ) &&
-          value.includes("✓ Done · 2s · ↑ 5 tokens") &&
-          value.includes("Check passed: npm test ✓"),
-        { signal: t.signal },
-      );
-      assert.doesNotMatch(
-        screen,
-        /legacy-file\.ts|Changed 1 file|No files changed/u,
-        "Saved changes are never shown",
-      );
-      const before = terminal.sequence;
-      terminal.write("\x0f");
-      const expanded = await terminal.waitForScreen(
-        (value) => value.includes("✓ npm test"),
-        { signal: t.signal, after: before },
-      );
-      assert.doesNotMatch(
-        expanded,
-        /legacy-file\.ts|Changed 1 file/u,
-        "Expanded saved receipts never show saved changes",
-      );
-      assert.deepEqual(await terminal.close(), { code: 0, forced: false });
-      terminal = undefined;
-    } finally {
-      if (terminal) await terminal.close();
-      await removeDirectoryEventually(family.directory);
-    }
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const family = createFamily();
+        let terminal: PiTerminalProcess | undefined;
+        const body = Effect.gen(function* () {
+          const sessionFile = seedLegacySession(family);
+          const created = new PiTerminalProcess({
+            file: nodeExecutable(),
+            args: [
+              cliPath,
+              "--model",
+              "legacy-local/receipt-model",
+              "--thinking",
+              "off",
+              "--session",
+              sessionFile,
+              "--offline",
+              "--approve",
+              "--no-context-files",
+              "--no-skills",
+              "--no-prompt-templates",
+              "--no-themes",
+              "--no-mcp",
+              "--no-extensions",
+              "--extension",
+              path.join(repositoryRoot, "Killeros.ts"),
+            ],
+            cwd: family.project,
+            env: family.env,
+            cols: 120,
+            rows: 50,
+          });
+          terminal = created;
+          const screen = yield* Effect.promise(() =>
+            created.waitForScreen(
+              (value) =>
+                value.includes(
+                  "✓ Done · 1m 24s · ↑ 18.2k tokens · 73.4 tok/s · legacy model",
+                ) &&
+                value.includes("✓ Done · 2s · ↑ 5 tokens") &&
+                value.includes("Check passed: npm test ✓"),
+              { signal: t.signal },
+            ),
+          );
+          assert.doesNotMatch(
+            screen,
+            /legacy-file\.ts|Changed 1 file|No files changed/u,
+            "Saved changes are never shown",
+          );
+          const before = created.sequence;
+          created.write("\x0f");
+          const expanded = yield* Effect.promise(() =>
+            created.waitForScreen((value) => value.includes("✓ npm test"), {
+              signal: t.signal,
+              after: before,
+            }),
+          );
+          assert.doesNotMatch(
+            expanded,
+            /legacy-file\.ts|Changed 1 file/u,
+            "Expanded saved receipts never show saved changes",
+          );
+          const closed = yield* Effect.promise(() => created.close());
+          assert.deepEqual(closed, { code: 0, forced: false });
+          terminal = undefined;
+        });
+        const cleanup = Effect.gen(function* () {
+          if (terminal) {
+            const active = terminal;
+            yield* Effect.promise(() => active.close());
+          }
+          yield* Effect.promise(() =>
+            removeDirectoryEventually(family.directory),
+          );
+        });
+        yield* body.pipe(Effect.ensuring(cleanup));
+      }),
+    ),
 );

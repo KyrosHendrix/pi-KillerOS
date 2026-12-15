@@ -17,6 +17,7 @@ import { shareLaunchCaches } from "./support/LaunchCaches.ts";
 import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const scenarioId = "runtime.print-json-trust";
@@ -180,11 +181,11 @@ function assertNoGoalOrCompactionEntries(entries: unknown[]): void {
   );
 }
 
-async function runHistory(
+const runHistory = Effect.fnUntraced(function* (
   mode: OutputMode,
   trusted: boolean,
   signal: AbortSignal,
-): Promise<HistoryResult> {
+) {
   const directory = mkdtempSync(
     path.join(repositoryRoot, "node_modules", ".killeros-print-json-"),
   );
@@ -194,8 +195,6 @@ async function runHistory(
   let session = "";
   let env: NodeJS.ProcessEnv = {};
   let args: string[] = [];
-  let failure: unknown;
-  let failed = false;
   const cleanupFailures: unknown[] = [];
   const observations: ProviderObservation[] = [];
   const faults: string[] = [];
@@ -206,7 +205,7 @@ async function runHistory(
   let jsonSettlementObserved = false;
   const gitActivity = { fixtureGitInitializations: 0, gitCommands: 0 };
 
-  try {
+  const body = Effect.gen(function* () {
     project = path.join(directory, "project");
     agentDir = path.join(directory, "agent");
     session = path.join(directory, "session.jsonl");
@@ -242,115 +241,122 @@ async function runHistory(
     );
 
     const providerServer = createServer((request, response) => {
-      void (async () => {
-        const step = providerRequests++;
-        assert.equal(request.method, "POST");
-        assert.equal(request.url, "/v1/chat/completions");
-        assert.equal(
-          request.headers.authorization,
-          "Bearer noninteractive-local-key",
-        );
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const chunk of request) {
-          assert.ok(chunk instanceof Uint8Array);
-          size += chunk.length;
-          assert.ok(size <= 1_048_576, "Local provider request exceeds 1 MiB");
-          chunks.push(Buffer.from(chunk));
-        }
-
-        const body: unknown = JSON.parse(
-          Buffer.concat(chunks).toString("utf8"),
-        );
-        assert.ok(
-          isUnknownRecord(body) &&
-            isUnknownArray(body.messages) &&
-            isUnknownArray(body.tools),
-        );
-        const personalMarkerCount =
-          JSON.stringify(body.messages).split(personalMarker).length - 1;
-        assert.equal(personalMarkerCount, trusted ? 1 : 0);
-        const toolNames = body.tools.map((tool) => {
-          assert.ok(isUnknownRecord(tool) && isUnknownRecord(tool.function));
-          const name = tool.function.name;
-          assert.ok(typeof name === "string");
-          return name;
-        });
-        assert.deepEqual(
-          toolNames,
-          ["question", "killeros_task_list"],
-          "No goal tool may activate in print or JSON mode",
-        );
-        const last = body.messages.at(-1);
-        assert.ok(isUnknownRecord(last));
-        assert.ok(
-          step < 2,
-          "Noninteractive modes must not start compaction continuations",
-        );
-
-        let questionErrorObserved = false;
-        if (step === 0) {
-          assert.equal(last.role, "user");
-        } else {
-          assert.equal(last.role, "tool");
-          const toolContent = JSON.stringify(last.content);
-          assert.ok(typeof toolContent === "string");
-          assert.match(
-            toolContent,
-            /The question tool requires interactive TUI mode/u,
+      void Effect.runPromise(
+        Effect.gen(function* () {
+          const step = providerRequests++;
+          assert.equal(request.method, "POST");
+          assert.equal(request.url, "/v1/chat/completions");
+          assert.equal(
+            request.headers.authorization,
+            "Bearer noninteractive-local-key",
           );
-          questionErrorObserved = true;
-        }
-        observations.push({
-          step,
-          lastRole: last.role,
-          personalMarkerCount,
-          toolNames,
-          questionErrorObserved,
-        });
+          const chunks: Buffer[] = [];
+          let size = 0;
+          yield* Effect.promise(async () => {
+            for await (const chunk of request) {
+              assert.ok(chunk instanceof Uint8Array);
+              size += chunk.length;
+              assert.ok(
+                size <= 1_048_576,
+                "Local provider request exceeds 1 MiB",
+              );
+              chunks.push(Buffer.from(chunk));
+            }
+          });
 
-        const delta =
-          step === 0
-            ? {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: "noninteractive-question",
-                    type: "function",
-                    function: {
-                      name: "question",
-                      arguments: JSON.stringify({
-                        question: "Choose",
-                        options: [{ label: "Alpha" }],
-                      }),
+          const body: unknown = JSON.parse(
+            Buffer.concat(chunks).toString("utf8"),
+          );
+          assert.ok(
+            isUnknownRecord(body) &&
+              isUnknownArray(body.messages) &&
+              isUnknownArray(body.tools),
+          );
+          const personalMarkerCount =
+            JSON.stringify(body.messages).split(personalMarker).length - 1;
+          assert.equal(personalMarkerCount, trusted ? 1 : 0);
+          const toolNames = body.tools.map((tool) => {
+            assert.ok(isUnknownRecord(tool) && isUnknownRecord(tool.function));
+            const name = tool.function.name;
+            assert.ok(typeof name === "string");
+            return name;
+          });
+          assert.deepEqual(
+            toolNames,
+            ["question", "killeros_task_list"],
+            "No goal tool may activate in print or JSON mode",
+          );
+          const last = body.messages.at(-1);
+          assert.ok(isUnknownRecord(last));
+          assert.ok(
+            step < 2,
+            "Noninteractive modes must not start compaction continuations",
+          );
+
+          let questionErrorObserved = false;
+          if (step === 0) {
+            assert.equal(last.role, "user");
+          } else {
+            assert.equal(last.role, "tool");
+            const toolContent = JSON.stringify(last.content);
+            assert.ok(typeof toolContent === "string");
+            assert.match(
+              toolContent,
+              /The question tool requires interactive TUI mode/u,
+            );
+            questionErrorObserved = true;
+          }
+          observations.push({
+            step,
+            lastRole: last.role,
+            personalMarkerCount,
+            toolNames,
+            questionErrorObserved,
+          });
+
+          const delta =
+            step === 0
+              ? {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "noninteractive-question",
+                      type: "function",
+                      function: {
+                        name: "question",
+                        arguments: JSON.stringify({
+                          question: "Choose",
+                          options: [{ label: "Alpha" }],
+                        }),
+                      },
                     },
-                  },
-                ],
-              }
-            : { content: "Noninteractive workflow verified" };
-        response.writeHead(200, {
-          "content-type": "text/event-stream",
-          connection: "close",
-        });
-        response.end(
-          `data: ${JSON.stringify({
-            id: `noninteractive-${step}`,
-            model: "local",
-            choices: [
-              {
-                index: 0,
-                delta,
-                finish_reason: step === 0 ? "tool_calls" : "stop",
+                  ],
+                }
+              : { content: "Noninteractive workflow verified" };
+          response.writeHead(200, {
+            "content-type": "text/event-stream",
+            connection: "close",
+          });
+          response.end(
+            `data: ${JSON.stringify({
+              id: `noninteractive-${step}`,
+              model: "local",
+              choices: [
+                {
+                  index: 0,
+                  delta,
+                  finish_reason: step === 0 ? "tool_calls" : "stop",
+                },
+              ],
+              usage: {
+                prompt_tokens: 2_000,
+                completion_tokens: 20,
+                total_tokens: 2_020,
               },
-            ],
-            usage: {
-              prompt_tokens: 2_000,
-              completion_tokens: 20,
-              total_tokens: 2_020,
-            },
-          })}\n\ndata: [DONE]\n\n`,
-        );
-      })().catch((error: unknown) => {
+            })}\n\ndata: [DONE]\n\n`,
+          );
+        }),
+      ).catch((error: unknown) => {
         if (faults.length < 8)
           faults.push(
             (error instanceof Error ? error.message : String(error)).slice(
@@ -366,14 +372,17 @@ async function runHistory(
     });
     server = providerServer;
 
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error): void => reject(error);
-      providerServer.once("error", onError);
-      providerServer.listen(0, "127.0.0.1", () => {
-        providerServer.off("error", onError);
-        resolve();
-      });
-    });
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const onError = (error: Error): void => reject(error);
+          providerServer.once("error", onError);
+          providerServer.listen(0, "127.0.0.1", () => {
+            providerServer.off("error", onError);
+            resolve();
+          });
+        }),
+    );
     const address = providerServer.address();
     assert.ok(address && typeof address !== "string");
 
@@ -476,7 +485,7 @@ async function runHistory(
       "No MCP configuration may reach the fixture process",
     );
 
-    const run = async (prompt: string) => {
+    const run = Effect.fnUntraced(function* (prompt: string) {
       piLaunches += 1;
       const invocation = promisify(execFile)(
         nodeExecutable(),
@@ -495,17 +504,19 @@ async function runHistory(
       } catch (error) {
         stdinFailure = error;
       }
-      let result: Awaited<typeof invocation>;
-      try {
-        result = await invocation;
-      } catch (error) {
+      const invocationOutcome = yield* Effect.exit(
+        Effect.promise(() => invocation),
+      );
+      if (Exit.isFailure(invocationOutcome)) {
+        const invocationError = Cause.squash(invocationOutcome.cause);
         if (stdinFailure !== undefined)
           throw new AggregateError(
-            [error, stdinFailure],
+            [invocationError, stdinFailure],
             "Could not close Pi stdin",
           );
-        throw error;
+        throw invocationError;
       }
+      const result = invocationOutcome.value;
       if (stdinFailure !== undefined)
         throw new Error("Could not close Pi stdin", { cause: stdinFailure });
       assert.equal(
@@ -520,9 +531,9 @@ async function runHistory(
       );
       naturalExits += 1;
       return result;
-    };
+    });
 
-    await run("/goal Unsupported noninteractive goal");
+    yield* run("/goal Unsupported noninteractive goal");
     assert.equal(
       providerRequests,
       0,
@@ -530,7 +541,7 @@ async function runHistory(
     );
     assertNoGoalOrCompactionEntries(sessionEntries(session));
 
-    const result = await run("Verify noninteractive restrictions");
+    const result = yield* run("Verify noninteractive restrictions");
     assert.match(result.stdout, /Noninteractive workflow verified/u);
     assert.equal(
       providerRequests,
@@ -573,47 +584,56 @@ async function runHistory(
       );
     }
     assert.equal(providerRequests, observations.length);
-  } catch (error) {
-    failed = true;
-    failure = error;
-  } finally {
-    if (server?.listening) {
-      try {
-        server.closeAllConnections();
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
-      try {
-        await new Promise<void>((resolve, reject) => {
-          server?.close((error) => (error ? reject(error) : resolve()));
-        });
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
-    }
+  });
+  const outcome = yield* Effect.exit(body);
+  const failed = Exit.isFailure(outcome);
+  const failure: unknown = failed ? Cause.squash(outcome.cause) : undefined;
+  if (server?.listening) {
     try {
-      await removeDirectoryEventually(directory);
+      server.closeAllConnections();
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+    const closeOutcome = yield* Effect.exit(
+      Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            server?.close((error) => (error ? reject(error) : resolve()));
+          }),
+      ),
+    );
+    if (Exit.isFailure(closeOutcome)) {
+      cleanupFailures.push(Cause.squash(closeOutcome.cause));
+    }
+  }
+  const removeOutcome = yield* Effect.exit(
+    Effect.gen(function* () {
+      yield* Effect.promise(() => removeDirectoryEventually(directory));
       assert.equal(
         existsSync(directory),
         false,
         "All private history files must be removed",
       );
-    } catch (error) {
-      cleanupFailures.push(error);
-    }
+    }),
+  );
+  if (Exit.isFailure(removeOutcome)) {
+    cleanupFailures.push(Cause.squash(removeOutcome.cause));
   }
 
   if (failed || cleanupFailures.length > 0) {
     if (existsSync(directory)) {
-      try {
-        await removeDirectoryEventually(directory);
-        assert.equal(
-          existsSync(directory),
-          false,
-          "Fixture cleanup must finish after failure capture",
-        );
-      } catch (error) {
-        cleanupFailures.push(error);
+      const retryOutcome = yield* Effect.exit(
+        Effect.gen(function* () {
+          yield* Effect.promise(() => removeDirectoryEventually(directory));
+          assert.equal(
+            existsSync(directory),
+            false,
+            "Fixture cleanup must finish after failure capture",
+          );
+        }),
+      );
+      if (Exit.isFailure(retryOutcome)) {
+        cleanupFailures.push(Cause.squash(retryOutcome.cause));
       }
     }
     const diagnostics = JSON.stringify(
@@ -659,11 +679,12 @@ async function runHistory(
       });
     } catch (error) {
       if (!existsSync(path.join(failureDirectory, "failure.txt"))) {
-        try {
-          await removeDirectoryEventually(failureDirectory);
-        } catch (cleanupError) {
+        const evidenceCleanupOutcome = yield* Effect.exit(
+          Effect.promise(() => removeDirectoryEventually(failureDirectory)),
+        );
+        if (Exit.isFailure(evidenceCleanupOutcome)) {
           throw new AggregateError(
-            [error, cleanupError],
+            [error, Cause.squash(evidenceCleanupOutcome.cause)],
             `${scenarioId} failed and failure evidence cleanup failed`,
           );
         }
@@ -684,86 +705,90 @@ async function runHistory(
     jsonSettlementObserved,
     observations,
   };
-}
+});
 
 test(
   "installed Pi print and JSON preserve trust and reject interactive workflows",
   { timeout: 60_000 },
-  async (t) => {
-    const processEnvironmentBefore = JSON.stringify(
-      Object.entries(process.env).sort(([left], [right]) =>
-        left.localeCompare(right),
-      ),
-    );
-    const histories: HistoryResult[] = [];
-    for (const mode of ["print", "json"] as const) {
-      for (const trusted of [true, false] as const) {
-        const history = await runHistory(mode, trusted, t.signal);
-        histories.push(history);
-        t.diagnostic(
-          JSON.stringify({
-            scenarioId,
-            mode: history.mode,
-            trusted: history.trusted,
-            providerRequests: history.providerRequests,
-            piLaunches: history.piLaunches,
-            naturalExits: history.naturalExits,
-            fixtureGitInitializations: history.fixtureGitInitializations,
-            gitCommands: history.gitCommands,
-            sessionEntries: history.sessionEntries,
-            jsonSettlementObserved: history.jsonSettlementObserved,
-            observations: history.observations,
-          }),
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const processEnvironmentBefore = JSON.stringify(
+          Object.entries(process.env).sort(([left], [right]) =>
+            left.localeCompare(right),
+          ),
         );
-      }
-    }
+        const histories: HistoryResult[] = [];
+        for (const mode of ["print", "json"] as const) {
+          for (const trusted of [true, false] as const) {
+            const history = yield* runHistory(mode, trusted, t.signal);
+            histories.push(history);
+            t.diagnostic(
+              JSON.stringify({
+                scenarioId,
+                mode: history.mode,
+                trusted: history.trusted,
+                providerRequests: history.providerRequests,
+                piLaunches: history.piLaunches,
+                naturalExits: history.naturalExits,
+                fixtureGitInitializations: history.fixtureGitInitializations,
+                gitCommands: history.gitCommands,
+                sessionEntries: history.sessionEntries,
+                jsonSettlementObserved: history.jsonSettlementObserved,
+                observations: history.observations,
+              }),
+            );
+          }
+        }
 
-    assert.deepEqual(
-      histories.map((history) => [
-        history.mode,
-        history.trusted,
-        history.providerRequests,
-        history.piLaunches,
-        history.naturalExits,
-        history.fixtureGitInitializations,
-      ]),
-      [
-        ["print", true, 2, 2, 2, 1],
-        ["print", false, 2, 2, 2, 1],
-        ["json", true, 2, 2, 2, 1],
-        ["json", false, 2, 2, 2, 1],
-      ],
-    );
-    assert.equal(
-      new Set(histories.map((history) => history.fixtureDirectory)).size,
-      4,
-      "Each mode/trust history must own a fresh fixture directory",
-    );
-    assert.equal(
-      histories.reduce((total, history) => total + history.piLaunches, 0),
-      8,
-    );
-    assert.equal(
-      histories.reduce(
-        (total, history) => total + history.fixtureGitInitializations,
-        0,
-      ),
-      4,
-    );
-    assert.equal(
-      histories.filter(
-        (history) => history.mode === "json" && history.jsonSettlementObserved,
-      ).length,
-      2,
-    );
-    assert.equal(
-      JSON.stringify(
-        Object.entries(process.env).sort(([left], [right]) =>
-          left.localeCompare(right),
-        ),
-      ),
-      processEnvironmentBefore,
-      "Fixture setup must not mutate the runner environment",
-    );
-  },
+        assert.deepEqual(
+          histories.map((history) => [
+            history.mode,
+            history.trusted,
+            history.providerRequests,
+            history.piLaunches,
+            history.naturalExits,
+            history.fixtureGitInitializations,
+          ]),
+          [
+            ["print", true, 2, 2, 2, 1],
+            ["print", false, 2, 2, 2, 1],
+            ["json", true, 2, 2, 2, 1],
+            ["json", false, 2, 2, 2, 1],
+          ],
+        );
+        assert.equal(
+          new Set(histories.map((history) => history.fixtureDirectory)).size,
+          4,
+          "Each mode/trust history must own a fresh fixture directory",
+        );
+        assert.equal(
+          histories.reduce((total, history) => total + history.piLaunches, 0),
+          8,
+        );
+        assert.equal(
+          histories.reduce(
+            (total, history) => total + history.fixtureGitInitializations,
+            0,
+          ),
+          4,
+        );
+        assert.equal(
+          histories.filter(
+            (history) =>
+              history.mode === "json" && history.jsonSettlementObserved,
+          ).length,
+          2,
+        );
+        assert.equal(
+          JSON.stringify(
+            Object.entries(process.env).sort(([left], [right]) =>
+              left.localeCompare(right),
+            ),
+          ),
+          processEnvironmentBefore,
+          "Fixture setup must not mutate the runner environment",
+        );
+      }),
+    ),
 );

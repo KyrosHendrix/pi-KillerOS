@@ -33,6 +33,7 @@ import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const completionCatalogId = "goals.blocked-completion";
@@ -151,12 +152,15 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function outcome<T>(promise: Promise<T>): Promise<PromiseOutcome<T>> {
-  try {
-    return { kind: "resolved", value: await promise };
-  } catch (error) {
-    return { kind: "rejected", error };
-  }
+function outcome<T>(
+  effect: Effect.Effect<T>,
+): Effect.Effect<PromiseOutcome<T>> {
+  return Effect.gen(function* () {
+    const result = yield* Effect.exit(effect);
+    if (Exit.isFailure(result))
+      return { kind: "rejected", error: Cause.squash(result.cause) };
+    return { kind: "resolved", value: result.value };
+  });
 }
 
 class LocalProvider {
@@ -192,25 +196,32 @@ class LocalProvider {
     return this.requests.length;
   }
 
-  async listen(): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error) => reject(error);
-      this.server.once("error", onError);
-      this.server.listen(0, "127.0.0.1", () => {
-        this.server.off("error", onError);
-        const address = this.server.address();
-        if (!address || typeof address === "string") {
-          reject(
-            new Error(
-              "The loopback blocked-goal provider did not receive a TCP address",
-            ),
-          );
-          return;
-        }
-        this.address = `http://127.0.0.1:${address.port}/v1`;
-        resolve();
-      });
-    });
+  listen(): Effect.Effect<void> {
+    const server = this.server;
+    const setAddress = (address: string): void => {
+      this.address = address;
+    };
+    return Effect.promise(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const onError = (error: Error) => reject(error);
+          server.once("error", onError);
+          server.listen(0, "127.0.0.1", () => {
+            server.off("error", onError);
+            const address = server.address();
+            if (!address || typeof address === "string") {
+              reject(
+                new Error(
+                  "The loopback blocked-goal provider did not receive a TCP address",
+                ),
+              );
+              return;
+            }
+            setAddress(`http://127.0.0.1:${address.port}/v1`);
+            resolve();
+          });
+        }),
+    );
   }
 
   queueGoalDecision(decision: RecordValue): void {
@@ -233,117 +244,129 @@ class LocalProvider {
     this.plans.push({ kind: "error" });
   }
 
-  async waitForRequest(
+  waitForRequest(
     count: number,
     signal?: AbortSignal,
-  ): Promise<ProviderRequest> {
-    if (!Number.isSafeInteger(count) || count < 1)
-      throw new Error(`Invalid provider request count ${count}`);
-    const existing = this.requests[count - 1];
-    if (existing) return existing;
-    if (signal?.aborted)
-      throw signal.reason instanceof Error
-        ? signal.reason
-        : new Error("Provider wait was cancelled");
-    return await new Promise<ProviderRequest>((resolve, reject) => {
-      let settled = false;
-      let pollTimer: ReturnType<typeof setTimeout> | undefined;
-      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-      const clean = (): void => {
-        if (pollTimer) clearTimeout(pollTimer);
-        if (deadlineTimer) clearTimeout(deadlineTimer);
-        if (signal) signal.removeEventListener("abort", abort);
-      };
-      const abort = (): void => {
-        clean();
-        if (!settled) {
-          settled = true;
-          reject(
-            signal?.reason instanceof Error
-              ? signal.reason
-              : new Error("Provider wait was cancelled"),
-          );
-        }
-      };
-      let index = this.requests.length;
-      const poll = (): void => {
-        while (index < this.requests.length) {
-          const candidate = this.requests[index];
-          index += 1;
-          if (String(candidate.index) === String(count)) {
-            clean();
-            if (!settled) {
-              settled = true;
-              resolve(candidate);
-            }
-            return;
-          }
-        }
-        if (!settled) pollTimer = setTimeout(check, 25);
-      };
-      const check = poll;
-      signal?.addEventListener("abort", abort, { once: true });
-      deadlineTimer = setTimeout(() => {
-        clean();
-        if (!settled) {
-          settled = true;
-          reject(new Error(`Timed out waiting for provider request ${count}`));
-        }
-      }, 30_000);
-      poll();
+  ): Effect.Effect<ProviderRequest> {
+    const requests = this.requests;
+    return Effect.gen(function* () {
+      if (!Number.isSafeInteger(count) || count < 1)
+        throw new Error(`Invalid provider request count ${count}`);
+      const existing = requests[count - 1];
+      if (existing) return existing;
+      if (signal?.aborted)
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new Error("Provider wait was cancelled");
+      return yield* Effect.promise(
+        () =>
+          new Promise<ProviderRequest>((resolve, reject) => {
+            let settled = false;
+            let pollTimer: ReturnType<typeof setTimeout> | undefined;
+            let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+            const clean = (): void => {
+              if (pollTimer) clearTimeout(pollTimer);
+              if (deadlineTimer) clearTimeout(deadlineTimer);
+              if (signal) signal.removeEventListener("abort", abort);
+            };
+            const abort = (): void => {
+              clean();
+              if (!settled) {
+                settled = true;
+                reject(
+                  signal?.reason instanceof Error
+                    ? signal.reason
+                    : new Error("Provider wait was cancelled"),
+                );
+              }
+            };
+            let index = requests.length;
+            const poll = (): void => {
+              while (index < requests.length) {
+                const candidate = requests[index];
+                index += 1;
+                if (String(candidate.index) === String(count)) {
+                  clean();
+                  if (!settled) {
+                    settled = true;
+                    resolve(candidate);
+                  }
+                  return;
+                }
+              }
+              if (!settled) pollTimer = setTimeout(check, 25);
+            };
+            const check = poll;
+            signal?.addEventListener("abort", abort, { once: true });
+            deadlineTimer = setTimeout(() => {
+              clean();
+              if (!settled) {
+                settled = true;
+                reject(
+                  new Error(`Timed out waiting for provider request ${count}`),
+                );
+              }
+            }, 30_000);
+            poll();
+          }),
+      );
     });
   }
 
-  async close(): Promise<void> {
-    const errors: unknown[] = [];
-    if (this.server.listening) {
-      const closed = new Promise<void>((resolve, reject) => {
-        this.server.close((error) => (error ? reject(error) : resolve()));
-      });
-      const timer = setTimeout(() => this.server.closeAllConnections(), 5_000);
-      try {
-        await closed;
-      } catch (error) {
-        errors.push(error);
-      } finally {
+  close(): Effect.Effect<void> {
+    const server = this.server;
+    const handlers = this.handlers;
+    const faults = this.faults;
+    const plans = this.plans;
+    return Effect.gen(function* () {
+      const errors: unknown[] = [];
+      if (server.listening) {
+        const closed = new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+        const timer = setTimeout(() => server.closeAllConnections(), 5_000);
+        const closedOutcome = yield* Effect.exit(Effect.promise(() => closed));
+        if (Exit.isFailure(closedOutcome))
+          errors.push(Cause.squash(closedOutcome.cause));
         clearTimeout(timer);
       }
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        Promise.allSettled([...this.handlers]).then(() => undefined),
-        new Promise<void>((_, reject) => {
-          timer = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  `Loopback provider still has ${this.handlers.size} unfinished handlers`,
-                ),
-              ),
-            5_000,
-          );
-        }),
-      ]);
-    } catch (error) {
-      errors.push(error);
-    } finally {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const handlersOutcome = yield* Effect.exit(
+        Effect.promise(() =>
+          Promise.race([
+            Promise.allSettled([...handlers]).then(() => undefined),
+            new Promise<void>((_, reject) => {
+              timer = setTimeout(
+                () =>
+                  reject(
+                    new Error(
+                      `Loopback provider still has ${handlers.size} unfinished handlers`,
+                    ),
+                  ),
+                5_000,
+              );
+            }),
+          ]),
+        ),
+      );
+      if (Exit.isFailure(handlersOutcome))
+        errors.push(Cause.squash(handlersOutcome.cause));
       if (timer) clearTimeout(timer);
-    }
-    if (this.faults.length > 0)
-      errors.push(
-        new Error(
-          `Loopback provider recorded fixture faults: ${this.faults.slice(0, 4).join("; ")}`,
-        ),
-      );
-    if (this.plans.length > 0)
-      errors.push(
-        new Error(
-          `${this.plans.length} planned provider responses were never consumed`,
-        ),
-      );
-    if (errors.length > 0)
-      throw new AggregateError(errors, "Loopback provider cleanup failed");
+      if (faults.length > 0)
+        errors.push(
+          new Error(
+            `Loopback provider recorded fixture faults: ${faults.slice(0, 4).join("; ")}`,
+          ),
+        );
+      if (plans.length > 0)
+        errors.push(
+          new Error(
+            `${plans.length} planned provider responses were never consumed`,
+          ),
+        );
+      if (errors.length > 0)
+        throw new AggregateError(errors, "Loopback provider cleanup failed");
+    });
   }
 
   private async handle(
@@ -386,7 +409,7 @@ class LocalProvider {
       if (plan.kind === "error") {
         response.writeHead(500, { connection: "close" });
         response.end("planned provider failure");
-        await outcome(completion);
+        await completion;
         return;
       }
       const calls = plan.kind === "calls" ? plan.calls : undefined;
@@ -804,17 +827,17 @@ type RpcFixtureOptions = {
   plan?: FixturePlan;
 };
 
-async function createBlockedGoalRpcFixture(
+const createBlockedGoalRpcFixture = Effect.fnUntraced(function* (
   parentDirectory: string,
   label: string,
   signal: AbortSignal,
   options: RpcFixtureOptions = {},
-): Promise<BlockedGoalFixture> {
+) {
   const directory = path.join(parentDirectory, label);
   let ownsDirectory = false;
   let provider: LocalProvider | undefined;
   let rpc: PiRpcProcess | undefined;
-  try {
+  const setup = Effect.gen(function* () {
     mkdirSync(directory);
     ownsDirectory = true;
     const agent = path.join(directory, "agent");
@@ -823,9 +846,10 @@ async function createBlockedGoalRpcFixture(
     const temporary = path.join(directory, "tmp");
     for (const sub of [agent, project, sessions, temporary]) mkdirSync(sub);
 
-    provider = new LocalProvider();
-    await provider.listen();
-    writeProviderCatalog(agent, provider);
+    const createdProvider = new LocalProvider();
+    provider = createdProvider;
+    yield* createdProvider.listen();
+    writeProviderCatalog(agent, createdProvider);
 
     const session = SessionManager.create(project, sessions);
     session.appendMessage({
@@ -896,29 +920,39 @@ async function createBlockedGoalRpcFixture(
       environment.NODE_OPTIONS = `--require "${adapterPath.replaceAll("\\", "/")}"`;
     }
 
-    rpc = new PiRpcProcess({
+    const createdRpc = new PiRpcProcess({
       cliPath: repositoryCliPath,
       cwd: project,
       env: environment,
       args,
     });
+    rpc = createdRpc;
     return {
       directory,
       project,
       sessionFile,
       currentSessionFile: sessionFile,
-      provider,
-      rpc,
+      provider: createdProvider,
+      rpc: createdRpc,
       batches: [],
       acknowledgedSequence: 0,
       observerPath,
       signal,
     };
-  } catch (error) {
+  });
+  const setupOutcome = yield* Effect.exit(setup);
+  if (Exit.isFailure(setupOutcome)) {
+    const error = Cause.squash(setupOutcome.cause);
     const cleanupErrors: unknown[] = [];
     if (rpc) {
-      try {
-        const closed = await rpc.close();
+      const currentRpc = rpc;
+      const closedOutcome = yield* Effect.exit(
+        Effect.promise(() => currentRpc.close()),
+      );
+      if (Exit.isFailure(closedOutcome)) {
+        cleanupErrors.push(Cause.squash(closedOutcome.cause));
+      } else {
+        const closed = closedOutcome.value;
         if (
           closed.forced ||
           closed.treeCleanupError !== undefined ||
@@ -931,35 +965,33 @@ async function createBlockedGoalRpcFixture(
             ),
           );
         }
-      } catch (closeError) {
-        cleanupErrors.push(closeError);
       }
     }
     if (provider) {
-      try {
-        await provider.close();
-      } catch (closeError) {
-        cleanupErrors.push(closeError);
-      }
+      const currentProvider = provider;
+      const providerOutcome = yield* Effect.exit(currentProvider.close());
+      if (Exit.isFailure(providerOutcome))
+        cleanupErrors.push(Cause.squash(providerOutcome.cause));
     }
     if (ownsDirectory) {
-      try {
-        await removeDirectoryNow(directory);
-      } catch (cleanupError) {
-        cleanupErrors.push(cleanupError);
-      }
+      const removeOutcome = yield* Effect.exit(removeDirectoryNow(directory));
+      if (Exit.isFailure(removeOutcome))
+        cleanupErrors.push(Cause.squash(removeOutcome.cause));
     }
     throw new AggregateError(
       [error, ...cleanupErrors],
       `${label}: blocked goal fixture setup failed\n${rpc?.diagnostics() ?? "rpc not started"}`,
     );
   }
-}
+  return setupOutcome.value;
+});
 
-async function removeDirectoryNow(directory: string): Promise<void> {
+const removeDirectoryNow = Effect.fnUntraced(function* (directory: string) {
   rmSync(directory, { recursive: true, force: true });
   if (existsSync(directory)) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    yield* Effect.promise(
+      () => new Promise<void>((resolve) => setTimeout(resolve, 50)),
+    );
     rmSync(directory, {
       recursive: true,
       force: true,
@@ -972,13 +1004,13 @@ async function removeDirectoryNow(directory: string): Promise<void> {
     false,
     `the owned fixture directory must be removed: ${directory}`,
   );
-}
+});
 
-async function failedRpcCleanup(
+const failedRpcCleanup = Effect.fnUntraced(function* (
   fixture: Pick<BlockedGoalFixture, "rpc" | "provider" | "directory">,
   label: string,
   options: { release?: string; remove?: boolean } = {},
-): Promise<unknown[]> {
+) {
   const errors: unknown[] = [];
   if (options.release && !existsSync(options.release)) {
     try {
@@ -987,9 +1019,13 @@ async function failedRpcCleanup(
       errors.push(error);
     }
   }
-  if (fixture.rpc) {
-    try {
-      const closed = await fixture.rpc.close();
+  const rpc = fixture.rpc;
+  if (rpc) {
+    const closedOutcome = yield* Effect.exit(Effect.promise(() => rpc.close()));
+    if (Exit.isFailure(closedOutcome)) {
+      errors.push(Cause.squash(closedOutcome.cause));
+    } else {
+      const closed = closedOutcome.value;
       if (
         closed.forced ||
         closed.treeCleanupError !== undefined ||
@@ -998,53 +1034,55 @@ async function failedRpcCleanup(
       ) {
         errors.push(
           new Error(
-            `${label}: RPC cleanup was not orderly: ${JSON.stringify(closed)}\n${fixture.rpc.diagnostics()}`,
+            `${label}: RPC cleanup was not orderly: ${JSON.stringify(closed)}\n${rpc.diagnostics()}`,
           ),
         );
       }
-    } catch (error) {
-      errors.push(error);
     }
   }
-  try {
-    await fixture.provider.close();
-  } catch (error) {
-    errors.push(error);
-  }
+  const providerOutcome = yield* Effect.exit(fixture.provider.close());
+  if (Exit.isFailure(providerOutcome))
+    errors.push(Cause.squash(providerOutcome.cause));
   if (options.remove) {
-    try {
-      await removeDirectoryNow(fixture.directory);
-    } catch (error) {
-      errors.push(error);
-    }
+    const removeOutcome = yield* Effect.exit(
+      removeDirectoryNow(fixture.directory),
+    );
+    if (Exit.isFailure(removeOutcome))
+      errors.push(Cause.squash(removeOutcome.cause));
   }
   return errors;
-}
+});
 
-function goalRpcCommand(
+const goalRpcCommand = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   type: string,
   fields: RecordValue = {},
-  timeoutMs = 30_000,
-): Promise<RecordValue> {
-  return fixture
-    .rpc!.command(type, fields, { timeoutMs, signal: fixture.signal })
-    .then((response) => record(response, `${type} response`));
-}
+  timeoutMs: number = 30_000,
+) {
+  return record(
+    yield* Effect.promise(() =>
+      fixture.rpc!.command(type, fields, { timeoutMs, signal: fixture.signal }),
+    ),
+    `${type} response`,
+  );
+});
 
-async function goalState(fixture: BlockedGoalFixture): Promise<RecordValue> {
-  return record((await goalRpcCommand(fixture, "get_state")).data, "RPC state");
-}
+const goalState = Effect.fnUntraced(function* (fixture: BlockedGoalFixture) {
+  return record(
+    (yield* goalRpcCommand(fixture, "get_state")).data,
+    "RPC state",
+  );
+});
 
-async function goalEntriesOf(
+const goalEntriesOf = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
-): Promise<RecordValue[]> {
+) {
   const data = record(
-    (await goalRpcCommand(fixture, "get_entries")).data,
+    (yield* goalRpcCommand(fixture, "get_entries")).data,
     "RPC entries response",
   );
   return records(data.entries, "saved session entries");
-}
+});
 
 function savedGoalEntries(entries: RecordValue[]): SavedGoalEntry[] {
   return entries.flatMap((entry) => {
@@ -1183,42 +1221,39 @@ function assertGoalIdle(state: RecordValue, label: string): void {
   );
 }
 
-async function waitForGoalSettled(
+const waitForGoalSettled = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   after: number,
   label: string,
-): Promise<void> {
-  assert.ok(
-    fixture.rpc,
-    `${label}: waitForGoalSettled requires an RPC fixture`,
+) {
+  const rpc = fixture.rpc;
+  assert.ok(rpc, `${label}: waitForGoalSettled requires an RPC fixture`);
+  yield* Effect.promise(() =>
+    rpc.waitFor((entry) => entry.type === "agent_settled", {
+      after,
+      timeoutMs: 60_000,
+      signal: fixture.signal,
+    }),
   );
-  await fixture.rpc.waitFor((entry) => entry.type === "agent_settled", {
-    after,
-    timeoutMs: 60_000,
-    signal: fixture.signal,
-  });
-  assertGoalIdle(await goalState(fixture), label);
-}
+  assertGoalIdle(yield* goalState(fixture), label);
+});
 
-async function waitForGoalSettlements(
+const waitForGoalSettlements = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   after: number,
   count: number,
   label: string,
-): Promise<void> {
-  assert.ok(
-    fixture.rpc,
-    `${label}: waitForGoalSettlements requires an RPC fixture`,
-  );
+) {
+  const rpc = fixture.rpc;
+  assert.ok(rpc, `${label}: waitForGoalSettlements requires an RPC fixture`);
   let cursor = after;
   for (let settled = 0; settled < count; settled += 1) {
-    const stored = await fixture.rpc.waitForRecord(
-      (entry) => entry.type === "agent_settled",
-      {
+    const stored = yield* Effect.promise(() =>
+      rpc.waitForRecord((entry) => entry.type === "agent_settled", {
         after: cursor,
         timeoutMs: 60_000,
         signal: fixture.signal,
-      },
+      }),
     );
     assert.ok(
       stored.sequence > cursor,
@@ -1226,24 +1261,26 @@ async function waitForGoalSettlements(
     );
     cursor = stored.sequence;
   }
-}
+});
 
-async function expectedGoalNotification(
+const expectedGoalNotification = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   after: number,
   predicate: string | ((message: string) => boolean),
   expectedType: string,
   label: string,
-): Promise<RecordValue> {
-  const notification = await fixture.rpc!.waitFor(
-    (entry) =>
-      entry.type === "extension_ui_request" &&
-      entry.method === "notify" &&
-      typeof entry.message === "string" &&
-      (typeof predicate === "string"
-        ? entry.message === predicate
-        : predicate(entry.message)),
-    { after, timeoutMs: 30_000, signal: fixture.signal },
+) {
+  const notification = yield* Effect.promise(() =>
+    fixture.rpc!.waitFor(
+      (entry) =>
+        entry.type === "extension_ui_request" &&
+        entry.method === "notify" &&
+        typeof entry.message === "string" &&
+        (typeof predicate === "string"
+          ? entry.message === predicate
+          : predicate(entry.message)),
+      { after, timeoutMs: 30_000, signal: fixture.signal },
+    ),
   );
   assert.equal(
     record(notification, `${label} notification`).notifyType,
@@ -1251,46 +1288,46 @@ async function expectedGoalNotification(
     `${label}: notification type`,
   );
   return record(notification, `${label} notification`);
-}
+});
 
-async function promptGoalCommand(
+const promptGoalCommand = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   text: string,
   label: string,
-  timeoutMs = 45_000,
-): Promise<RecordValue> {
-  const response = await goalRpcCommand(
+  timeoutMs: number = 45_000,
+) {
+  const response = yield* goalRpcCommand(
     fixture,
     "prompt",
     { message: text },
     timeoutMs,
   );
   return record(response.data ?? response, `${label} prompt response`);
-}
+});
 
-async function promptOrdinaryRun(
+const promptOrdinaryRun = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   text: string,
   label: string,
-): Promise<void> {
-  const data = await promptGoalCommand(fixture, text, label);
+) {
+  const data = yield* promptGoalCommand(fixture, text, label);
   assert.equal(
     data.disposition,
     "started",
     `${label}: the ordinary message must start a run`,
   );
-}
+});
 
-async function initializeBlockedGoalFixture(
+const initializeBlockedGoalFixture = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   label: string,
   expectSeedCount = 1,
-): Promise<void> {
-  const state = await goalState(fixture);
+) {
+  const state = yield* goalState(fixture);
   assert.equal(state.isStreaming, false, `${label}: startup must not stream`);
   const commands = records(
     record(
-      (await goalRpcCommand(fixture, "get_commands")).data,
+      (yield* goalRpcCommand(fixture, "get_commands")).data,
       "get_commands data",
     ).commands,
     "registered commands",
@@ -1304,21 +1341,21 @@ async function initializeBlockedGoalFixture(
     0,
     `${label}: startup must not make a provider request`,
   );
-  const seeded = savedGoalEntries(await goalEntriesOf(fixture));
+  const seeded = savedGoalEntries(yield* goalEntriesOf(fixture));
   assert.equal(
     seeded.length,
     expectSeedCount,
     `${label}: seeded goal entry count`,
   );
   acknowledgeGoalBatch(fixture, `${label}: startup`);
-}
+});
 
-async function blockGoalThroughRealTurns(
+const blockGoalThroughRealTurns = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   label: string,
   signal: AbortSignal,
   objective = "Audit the whole objective",
-): Promise<void> {
+) {
   const startCursor = fixture.acknowledgedSequence;
   for (const turn of [1, 2, 3]) {
     fixture.provider.queueGoalDecision({
@@ -1327,7 +1364,7 @@ async function blockGoalThroughRealTurns(
       evidence: `Missing prerequisite ${turn}`,
     });
   }
-  const startOutcome = await promptGoalCommand(
+  const startOutcome = yield* promptGoalCommand(
     fixture,
     `/goal ${objective}`,
     `${label}: start`,
@@ -1337,7 +1374,7 @@ async function blockGoalThroughRealTurns(
     "handled",
     `${label}: Pi must dispatch /goal to the extension command`,
   );
-  await expectedGoalNotification(
+  yield* expectedGoalNotification(
     fixture,
     startCursor,
     goalStartNotice,
@@ -1345,14 +1382,14 @@ async function blockGoalThroughRealTurns(
     `${label}: start notice`,
   );
   for (const request of [1, 2, 3, 4, 5, 6])
-    await fixture.provider.waitForRequest(request, signal);
-  await waitForGoalSettlements(
+    yield* fixture.provider.waitForRequest(request, signal);
+  yield* waitForGoalSettlements(
     fixture,
     startCursor,
     3,
     `${label}: three blocker turns`,
   );
-  const entries = savedGoalEntries(await goalEntriesOf(fixture));
+  const entries = savedGoalEntries(yield* goalEntriesOf(fixture));
   assert.deepEqual(
     entries.map((entry) => entry.event),
     [
@@ -1379,7 +1416,7 @@ async function blockGoalThroughRealTurns(
   );
   blockGoalStateByFixture.set(fixture.directory, blocked);
   acknowledgeGoalBatch(fixture, `${label}: blocked state created`);
-}
+});
 
 const blockGoalStateByFixture = new Map<string, RecordValue>();
 
@@ -1392,11 +1429,11 @@ function blockGoalState(fixture: BlockedGoalFixture): RecordValue {
   return state;
 }
 
-async function closeRpcFixture(
+const closeRpcFixture = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   label: string,
   expectedRequests: number,
-): Promise<LaunchObservation> {
+) {
   const rpc = fixture.rpc;
   assert.ok(rpc, `${label}: closeRpcFixture requires an RPC fixture`);
   assert.equal(
@@ -1409,8 +1446,8 @@ async function closeRpcFixture(
     exit: { code: 0, signal: null },
     forced: false,
   };
-  try {
-    closed = await rpc.close(30_000);
+  const closeBody = Effect.gen(function* () {
+    closed = yield* Effect.promise(() => rpc.close(30_000));
     if (closed.forced)
       errors.push(
         new Error(
@@ -1436,14 +1473,13 @@ async function closeRpcFixture(
       `${label}: exact provider request count after exit`,
     );
     acknowledgeGoalBatch(fixture, `${label}: shutdown`);
-  } catch (error) {
-    errors.push(error);
-  }
-  try {
-    await fixture.provider.close();
-  } catch (error) {
-    errors.push(error);
-  }
+  });
+  const closeOutcome = yield* Effect.exit(closeBody);
+  if (Exit.isFailure(closeOutcome))
+    errors.push(Cause.squash(closeOutcome.cause));
+  const providerOutcome = yield* Effect.exit(fixture.provider.close());
+  if (Exit.isFailure(providerOutcome))
+    errors.push(Cause.squash(providerOutcome.cause));
   if (errors.length > 0)
     throw new AggregateError(errors, `${label}: cleanup failed`);
   return {
@@ -1452,22 +1488,22 @@ async function closeRpcFixture(
     naturalExit: closed.forced === false,
     exitCode: closed.exit.code,
   };
-}
+});
 
-async function closeBlockedFixtureCompletely(
+const closeBlockedFixtureCompletely = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   label: string,
   observation: LaunchObservation,
-): Promise<void> {
-  try {
-    await removeDirectoryNow(fixture.directory);
-  } catch (error) {
+) {
+  const removeOutcome = yield* Effect.exit(
+    removeDirectoryNow(fixture.directory),
+  );
+  if (Exit.isFailure(removeOutcome))
     throw new AggregateError(
-      [error],
+      [Cause.squash(removeOutcome.cause)],
       `${label}: ${observation.launch} cleanup failed`,
     );
-  }
-}
+});
 
 function readProbeEvents(observerPath: string, label: string): RecordValue[] {
   if (!existsSync(observerPath)) return [];
@@ -1481,12 +1517,12 @@ function probeEventCount(events: RecordValue[], type: string): number {
   return events.filter((event) => event.type === type).length;
 }
 
-async function waitForPlanJson(
+const waitForPlanJson = Effect.fnUntraced(function* (
   acknowledgementPath: string,
   failurePath: string | undefined,
   timeoutMs: number,
   label: string,
-): Promise<RecordValue> {
+) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (failurePath !== undefined && existsSync(failurePath)) {
@@ -1499,9 +1535,9 @@ async function waitForPlanJson(
       return record(parseJson(readFileSync(acknowledgementPath, "utf8")));
     if (Date.now() >= deadline)
       throw new Error(`Timed out waiting for ${label}`);
-    await sleep(10);
+    yield* Effect.promise(() => sleep(10));
   }
-}
+});
 
 function writeReleaseFile(releasePath: string, label: string): void {
   try {
@@ -1530,12 +1566,12 @@ function writeSeedPlan(
   return seedPath;
 }
 
-async function seedFreshSession(
+const seedFreshSession = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   label: string,
   goalStateToSeed: RecordValue,
   seedEvent = "blocked",
-): Promise<string> {
+) {
   const previousFile = fixture.currentSessionFile;
   const seedPath = writeSeedPlan(fixture.directory, label, [
     {
@@ -1543,7 +1579,7 @@ async function seedFreshSession(
       data: { version: 1, event: seedEvent, state: goalStateToSeed },
     },
   ]);
-  const seedData = await promptGoalCommand(
+  const seedData = yield* promptGoalCommand(
     fixture,
     `/fixture-seed seed ${seedPath}`,
     `${label}: seed`,
@@ -1564,7 +1600,7 @@ async function seedFreshSession(
     "committed",
     `${label}: the seed must commit`,
   );
-  const state = await goalState(fixture);
+  const state = yield* goalState(fixture);
   assert.notEqual(
     state.sessionFile,
     previousFile,
@@ -1574,7 +1610,7 @@ async function seedFreshSession(
   fixture.currentSessionFile = stringField(state, "sessionFile");
   acknowledgeGoalBatch(fixture, `${label}: seed prompt response`);
   return fixture.currentSessionFile;
-}
+});
 
 const evidenceDirectory = mkdtempSync(
   path.join(os.tmpdir(), "killeros-blocked-goal-evidence-"),
@@ -1603,7 +1639,9 @@ function createArtifactDirectory(prefix: string): string {
   }
 }
 
-async function removeArtifactDirectory(directory: string): Promise<void> {
+const removeArtifactDirectory = Effect.fnUntraced(function* (
+  directory: string,
+) {
   const junction = path.join(directory, "node_modules");
   assert.equal(
     lstatSync(junction).isSymbolicLink(),
@@ -1616,8 +1654,8 @@ async function removeArtifactDirectory(directory: string): Promise<void> {
     "the dependency junction must still target the checkout dependencies",
   );
   unlinkSync(junction);
-  await removeDirectoryNow(directory);
-}
+  yield* removeDirectoryNow(directory);
+});
 
 function writeRunsJournal(
   catalog: string,
@@ -1664,248 +1702,304 @@ const invalidEvidenceValues = ["", "  ", oversizedEvidence] as const;
 test(
   `${completionCatalogId}.tui: a later ordinary request can complete the same blocked goal once`,
   { timeout: 130_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-completion-",
-      );
-      await runTuiBlockedCompletion(t.signal, artifactDirectory, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must stay writable",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(`${completionCatalogId}.tui`, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-    } catch (error) {
-      failure = error;
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${completionCatalogId}.tui: blocked goal completion failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: "",
-          });
-        } catch (reportError) {
-          failure = reportError;
-        }
-    } finally {
-      if (artifactDirectory && existsSync(artifactDirectory))
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${completionCatalogId}.tui: artifact cleanup failed`,
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-completion-",
           );
+          yield* runTuiBlockedCompletion(
+            t.signal,
+            artifactDirectory,
+            observations,
+          );
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must stay writable",
+          );
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+          writeRunsJournal(`${completionCatalogId}.tui`, observations);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
+          );
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${completionCatalogId}.tui: blocked goal completion failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: "",
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (artifactDirectory && existsSync(artifactDirectory)) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
+          );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${completionCatalogId}.tui: artifact cleanup failed`,
+            );
+        }
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${completionCatalogId}.file-proof: file proof histories validate blocked goal completion`,
   { timeout: 130_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-file-proof-",
-      );
-      await runFileProofHistory(t, artifactDirectory, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must stay writable",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(`${completionCatalogId}.file-proof`, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-    } catch (error) {
-      failure = error;
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${completionCatalogId}.file-proof: blocked goal completion failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: "",
-          });
-        } catch (reportError) {
-          failure = reportError;
-        }
-    } finally {
-      if (artifactDirectory && existsSync(artifactDirectory))
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${completionCatalogId}.file-proof: artifact cleanup failed`,
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-file-proof-",
           );
+          yield* runFileProofHistory(t, artifactDirectory, observations);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must stay writable",
+          );
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+          writeRunsJournal(`${completionCatalogId}.file-proof`, observations);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
+          );
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${completionCatalogId}.file-proof: blocked goal completion failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: "",
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (artifactDirectory && existsSync(artifactDirectory)) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
+          );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${completionCatalogId}.file-proof: artifact cleanup failed`,
+            );
+        }
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${completionCatalogId}.legacy-turns: legacy turn histories complete the same blocked goal`,
   { timeout: 130_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-legacy-turns-",
-      );
-      const legacyProof = await runLegacyTurnHistories(
-        t.signal,
-        artifactDirectory,
-      );
-      observations.push(...legacyProof);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must stay writable",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(`${completionCatalogId}.legacy-turns`, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-    } catch (error) {
-      failure = error;
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${completionCatalogId}.legacy-turns: blocked goal completion failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: "",
-          });
-        } catch (reportError) {
-          failure = reportError;
-        }
-    } finally {
-      if (artifactDirectory && existsSync(artifactDirectory))
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${completionCatalogId}.legacy-turns: artifact cleanup failed`,
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-legacy-turns-",
           );
+          const legacyProof = yield* runLegacyTurnHistories(
+            t.signal,
+            artifactDirectory,
+          );
+          observations.push(...legacyProof);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must stay writable",
+          );
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+          writeRunsJournal(`${completionCatalogId}.legacy-turns`, observations);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
+          );
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${completionCatalogId}.legacy-turns: blocked goal completion failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: "",
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (artifactDirectory && existsSync(artifactDirectory)) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
+          );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${completionCatalogId}.legacy-turns: artifact cleanup failed`,
+            );
+        }
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${completionCatalogId}: ordinary request eligibility and decision validation`,
   { timeout: 90_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-eligibility-",
-      );
-      await runEligibilityLifecycle(t.signal, artifactDirectory, observations);
-      assert.equal(observations.length, 1, "eligibility uses one Pi launch");
-      writeRunsJournal(`${completionCatalogId}.eligibility`, observations, {
-        divergences: [
-          'numeric evidence 42 reaches the model path through typebox string conversion and completes the goal with evidence "42"',
-        ],
-      });
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-    } catch (error) {
-      failure = error;
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${completionCatalogId}: eligibility failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: "",
-          });
-        } catch (reportError) {
-          failure = reportError;
-        }
-    } finally {
-      if (artifactDirectory && existsSync(artifactDirectory))
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${completionCatalogId}: eligibility artifact cleanup failed`,
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-eligibility-",
           );
+          yield* runEligibilityLifecycle(
+            t.signal,
+            artifactDirectory,
+            observations,
+          );
+          assert.equal(
+            observations.length,
+            1,
+            "eligibility uses one Pi launch",
+          );
+          writeRunsJournal(`${completionCatalogId}.eligibility`, observations, {
+            divergences: [
+              'numeric evidence 42 reaches the model path through typebox string conversion and completes the goal with evidence "42"',
+            ],
+          });
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
+          );
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${completionCatalogId}: eligibility failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: "",
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (artifactDirectory && existsSync(artifactDirectory)) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
+          );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${completionCatalogId}: eligibility artifact cleanup failed`,
+            );
+        }
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
-async function runTuiBlockedCompletion(
+const runTuiBlockedCompletion = Effect.fnUntraced(function* (
   signal: AbortSignal,
   artifactDirectory: string,
   observations: LaunchObservation[],
-): Promise<void> {
+) {
   const label = "tui-live-completion";
   const directory = path.join(artifactDirectory, label);
   const agent = path.join(directory, "agent");
@@ -1923,7 +2017,7 @@ async function runTuiBlockedCompletion(
   let terminal: PiTerminalProcess | undefined;
   let observerPath = "";
   let failure: unknown;
-  try {
+  const body = Effect.gen(function* () {
     const gitOptions = {
       cwd: project,
       env: buildFixtureEnvironment(directory, agent, temporary),
@@ -1942,9 +2036,10 @@ async function runTuiBlockedCompletion(
       realpathSync.native(project).toLowerCase(),
       "the TUI fixture must own its Git root",
     );
-    provider = new LocalProvider();
-    await provider.listen();
-    writeProviderCatalog(agent, provider);
+    const createdProvider = new LocalProvider();
+    provider = createdProvider;
+    yield* createdProvider.listen();
+    writeProviderCatalog(agent, createdProvider);
     observerPath = path.join(directory, "probe-observer.jsonl");
     const probePath = path.join(directory, "blocked-goal-probe.ts");
     writeFileSync(probePath, blockedGoalProbeSource(), "utf8");
@@ -1959,17 +2054,17 @@ async function runTuiBlockedCompletion(
     const sessionFile = session.getSessionFile();
     assert.ok(sessionFile, "the TUI fixture session must be saved");
 
-    provider.queueGoalDecision({
+    createdProvider.queueGoalDecision({
       status: "blocked",
       blockerKey: "external",
       evidence: "Missing prerequisite 1",
     });
-    provider.queueGoalDecision({
+    createdProvider.queueGoalDecision({
       status: "blocked",
       blockerKey: "external",
       evidence: "Missing prerequisite 2",
     });
-    provider.queueCalls([
+    createdProvider.queueCalls([
       {
         name: "killeros_goal_update",
         args: {
@@ -1984,7 +2079,7 @@ async function runTuiBlockedCompletion(
       },
     ]);
 
-    terminal = new PiTerminalProcess({
+    const createdTerminal = new PiTerminalProcess({
       file: nodeExecutable(),
       args: [
         repositoryCliPath,
@@ -2016,23 +2111,30 @@ async function runTuiBlockedCompletion(
       cols: 120,
       rows: 32,
     });
-    await terminal.waitForScreen(
-      (screen) => screen.includes("KillerOS") && screen.includes("❯"),
-      { signal, timeoutMs: 60_000 },
+    terminal = createdTerminal;
+    yield* Effect.promise(() =>
+      createdTerminal.waitForScreen(
+        (screen) => screen.includes("KillerOS") && screen.includes("❯"),
+        { signal, timeoutMs: 60_000 },
+      ),
     );
-    const commandCursor = terminal.sequence;
-    terminal.write(`\x1b[200~/goal ${objective}\x1b[201~`);
-    await terminal.waitForScreen(
-      (screen) => screen.includes("/goal") && screen.includes("target.md"),
-      { signal, after: commandCursor },
+    const commandCursor = createdTerminal.sequence;
+    createdTerminal.write(`\x1b[200~/goal ${objective}\x1b[201~`);
+    yield* Effect.promise(() =>
+      createdTerminal.waitForScreen(
+        (screen) => screen.includes("/goal") && screen.includes("target.md"),
+        { signal, after: commandCursor },
+      ),
     );
-    terminal.write("\x1b[13u");
-    await terminal.waitForScreen(
-      (screen) =>
-        screen.includes("Goal blocked") && screen.includes("/goal blocked"),
-      { signal, timeoutMs: 120_000 },
+    createdTerminal.write("\x1b[13u");
+    yield* Effect.promise(() =>
+      createdTerminal.waitForScreen(
+        (screen) =>
+          screen.includes("Goal blocked") && screen.includes("/goal blocked"),
+        { signal, timeoutMs: 120_000 },
+      ),
     );
-    const blockedSettlement = await waitForProbeEvent(
+    const blockedSettlement = yield* waitForProbeEvent(
       { directory, observerPath },
       (event) => event.type === "agent_settled" && event.hold === false,
       30_000,
@@ -2040,7 +2142,7 @@ async function runTuiBlockedCompletion(
       signal,
     );
     assert.equal(
-      provider.requestCount,
+      createdProvider.requestCount,
       6,
       "three blocker turns must produce six provider requests",
     );
@@ -2051,7 +2153,7 @@ async function runTuiBlockedCompletion(
       changedContent,
       "the verified deliverable exists at the original path",
     );
-    provider.queueCalls([
+    createdProvider.queueCalls([
       ...invalidStatuses.map((status) => ({
         name: "killeros_goal_update" as const,
         args: {
@@ -2073,11 +2175,13 @@ async function runTuiBlockedCompletion(
         args: { status: "complete", evidence: "Duplicate" },
       },
     ]);
-    await terminal.submitEditorText(
-      "Verify the deliverable and record goal completion if the whole objective is done.",
-      { signal },
+    yield* Effect.promise(() =>
+      createdTerminal.submitEditorText(
+        "Verify the deliverable and record goal completion if the whole objective is done.",
+        { signal },
+      ),
     );
-    const eligibleRequest = await provider.waitForRequest(7, signal);
+    const eligibleRequest = yield* createdProvider.waitForRequest(7, signal);
     assert.ok(
       records(eligibleRequest.body.tools, "eligible tool inventory").some(
         (tool) =>
@@ -2094,12 +2198,15 @@ async function runTuiBlockedCompletion(
       providerBodyIncludes(eligibleRequest.body, objective),
       "the eligible request must carry the unchanged objective",
     );
-    await terminal.waitForScreen(
-      (screen) =>
-        screen.includes("Goal completed") && !screen.includes("/goal blocked"),
-      { signal, timeoutMs: 120_000 },
+    yield* Effect.promise(() =>
+      createdTerminal.waitForScreen(
+        (screen) =>
+          screen.includes("Goal completed") &&
+          !screen.includes("/goal blocked"),
+        { signal, timeoutMs: 120_000 },
+      ),
     );
-    const completionSettlement = await waitForProbeEvent(
+    const completionSettlement = yield* waitForProbeEvent(
       { directory, observerPath },
       (event) =>
         event.type === "agent_settled" &&
@@ -2131,9 +2238,11 @@ async function runTuiBlockedCompletion(
       "file",
       "the native completion result reports file verification",
     );
-    await terminal.waitForScreen(
-      (screen) => !screen.split("\n").slice(-2).join("\n").includes("/goal"),
-      { signal },
+    yield* Effect.promise(() =>
+      createdTerminal.waitForScreen(
+        (screen) => !screen.split("\n").slice(-2).join("\n").includes("/goal"),
+        { signal },
+      ),
     );
 
     const sessionLines = readFileSync(sessionFile, "utf8")
@@ -2219,7 +2328,7 @@ async function runTuiBlockedCompletion(
       createHash("sha256").update(originalContent).digest("hex"),
     );
     assert.equal(
-      provider.requestCount,
+      createdProvider.requestCount,
       8,
       "the eligible request consumes the invalid batch and one settling response",
     );
@@ -2262,7 +2371,7 @@ async function runTuiBlockedCompletion(
       "five invalid statuses, empty evidence, and oversized evidence must fail host validation without consuming permission",
     );
 
-    const closed = await terminal.close();
+    const closed = yield* Effect.promise(() => createdTerminal.close());
     assert.equal(closed.forced, false, "the TUI child must exit naturally");
     assert.equal(closed.code, 0, "the TUI child must exit cleanly");
     assert.equal(
@@ -2271,18 +2380,21 @@ async function runTuiBlockedCompletion(
       "the TUI child must close without native cleanup errors",
     );
     assert.equal(
-      provider.requestCount,
+      createdProvider.requestCount,
       8,
       "the TUI child must not make another request before exit",
     );
     observations.push({
       launch: label,
-      providerRequests: provider.requestCount,
+      providerRequests: createdProvider.requestCount,
       naturalExit: closed.forced === false,
       exitCode: closed.code,
     });
-  } catch (error) {
-    failure = error;
+  });
+  const bodyOutcome = yield* Effect.exit(body);
+  if (Exit.isFailure(bodyOutcome)) {
+    failure = Cause.squash(bodyOutcome.cause);
+    const error = failure;
     try {
       writeRunsJournal(`${completionCatalogId}.tui`, observations, {
         outcome: "failed",
@@ -2301,64 +2413,61 @@ async function runTuiBlockedCompletion(
         `${label}: failed to capture diagnostics`,
       );
     }
-  } finally {
-    const cleanup: unknown[] = [];
-    if (terminal) {
-      try {
-        const closed = await terminal.close();
-        if (
-          closed.forced ||
-          closed.code !== 0 ||
-          closed.failure !== undefined
-        ) {
-          cleanup.push(
-            new Error(
-              `${label}: TUI cleanup was not orderly: ${JSON.stringify(closed)}`,
-            ),
-          );
-        }
-      } catch (error) {
-        cleanup.push(error);
-      }
-    }
-    if (provider)
-      try {
-        await provider.close();
-      } catch (error) {
-        cleanup.push(error);
-      }
-    try {
-      await removeDirectoryNow(directory);
-    } catch (error) {
-      cleanup.push(error);
-    }
-    if (cleanup.length > 0)
-      throw new AggregateError(
-        failure === undefined ? cleanup : [failure, ...cleanup],
-        `${label}: cleanup failed`,
-      );
   }
+  const cleanup: unknown[] = [];
+  if (terminal) {
+    const currentTerminal = terminal;
+    const terminalOutcome = yield* Effect.exit(
+      Effect.promise(() => currentTerminal.close()),
+    );
+    if (Exit.isFailure(terminalOutcome)) {
+      cleanup.push(Cause.squash(terminalOutcome.cause));
+    } else {
+      const closed = terminalOutcome.value;
+      if (closed.forced || closed.code !== 0 || closed.failure !== undefined) {
+        cleanup.push(
+          new Error(
+            `${label}: TUI cleanup was not orderly: ${JSON.stringify(closed)}`,
+          ),
+        );
+      }
+    }
+  }
+  if (provider) {
+    const currentProvider = provider;
+    const providerOutcome = yield* Effect.exit(currentProvider.close());
+    if (Exit.isFailure(providerOutcome))
+      cleanup.push(Cause.squash(providerOutcome.cause));
+  }
+  const removeOutcome = yield* Effect.exit(removeDirectoryNow(directory));
+  if (Exit.isFailure(removeOutcome))
+    cleanup.push(Cause.squash(removeOutcome.cause));
+  if (cleanup.length > 0)
+    throw new AggregateError(
+      failure === undefined ? cleanup : [failure, ...cleanup],
+      `${label}: cleanup failed`,
+    );
   if (failure !== undefined)
     throw failure instanceof Error
       ? failure
       : new Error(errorText(failure), { cause: failure });
-}
+});
 
-async function runEligibilityLifecycle(
+const runEligibilityLifecycle = Effect.fnUntraced(function* (
   signal: AbortSignal,
   artifactDirectory: string,
   observations: LaunchObservation[],
-): Promise<void> {
+) {
   const label = "rpc-eligibility-lifecycle";
-  const fixture = await createBlockedGoalRpcFixture(
+  const fixture: BlockedGoalFixture = yield* createBlockedGoalRpcFixture(
     artifactDirectory,
     label,
     signal,
   );
-  try {
-    await initializeBlockedGoalFixture(fixture, label, 0);
-    await blockGoalThroughRealTurns(fixture, label, signal);
-    const initialEntries = await goalEntriesOf(fixture);
+  const body = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(fixture, label, 0);
+    yield* blockGoalThroughRealTurns(fixture, label, signal);
+    const initialEntries = yield* goalEntriesOf(fixture);
     const blockedHistory = savedGoalEntries(initialEntries);
     const goalMessages = (entries: RecordValue[]) =>
       entries.filter(
@@ -2373,12 +2482,12 @@ async function runEligibilityLifecycle(
     );
 
     fixture.provider.queueError();
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       fixture,
       "Continue the blocked goal if you can now.",
       `${label}: eligible error`,
     );
-    const failedRequest = await fixture.provider.waitForRequest(7, signal);
+    const failedRequest = yield* fixture.provider.waitForRequest(7, signal);
     assert.ok(
       providerBodyIncludes(failedRequest.body, "Status: blocked"),
       "the eligible request must carry the blocked status system section",
@@ -2387,7 +2496,7 @@ async function runEligibilityLifecycle(
       providerBodyIncludes(failedRequest.body, "Audit the whole objective"),
       "the eligible request must carry the unchanged objective",
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       fixture,
       fixture.acknowledgedSequence,
       `${label}: provider-error settlement`,
@@ -2398,7 +2507,7 @@ async function runEligibilityLifecycle(
       "the failed provider response must not trigger another request",
     );
     assert.deepEqual(
-      savedGoalEntries(await goalEntriesOf(fixture)),
+      savedGoalEntries(yield* goalEntriesOf(fixture)),
       blockedHistory,
       "the provider error must preserve the complete live blocked history",
     );
@@ -2425,12 +2534,12 @@ async function runEligibilityLifecycle(
 
     const unrelatedCursor = fixture.acknowledgedSequence;
     fixture.provider.queuePlainStop();
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       fixture,
       "Summarize today's weather without recording any goal decision.",
       `${label}: unrelated`,
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       fixture,
       unrelatedCursor,
       `${label}: unrelated settlement`,
@@ -2440,7 +2549,7 @@ async function runEligibilityLifecycle(
       8,
       "the unrelated request must receive exactly one plain response",
     );
-    const unrelatedEntries = await goalEntriesOf(fixture);
+    const unrelatedEntries = yield* goalEntriesOf(fixture);
     assert.deepEqual(
       savedGoalEntries(unrelatedEntries),
       blockedHistory,
@@ -2472,17 +2581,17 @@ async function runEligibilityLifecycle(
         args: { status: "complete", evidence: rawControlEvidence },
       },
     ]);
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       fixture,
       "Sometimes validate and complete the blocked goal.",
       `${label}: invalids`,
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       fixture,
       invalidCursor,
       `${label}: invalid batch settlement`,
     );
-    const entries = savedGoalEntries(await goalEntriesOf(fixture));
+    const entries = savedGoalEntries(yield* goalEntriesOf(fixture));
     assert.deepEqual(
       entries.slice(0, -1),
       blockedHistory,
@@ -2543,7 +2652,7 @@ async function runEligibilityLifecycle(
       "the persisted result must match the normalized evidence",
     );
     assert.equal(decision.verification, "model-reported");
-    const completedEntries = await goalEntriesOf(fixture);
+    const completedEntries = yield* goalEntriesOf(fixture);
     const results = goalToolResults(completedEntries);
     const completionResult = results.find(
       (result) =>
@@ -2596,12 +2705,12 @@ async function runEligibilityLifecycle(
     acknowledgeGoalBatch(fixture, `${label}: completed lifecycle`);
 
     const completedStatusCursor = fixture.acknowledgedSequence;
-    await promptGoalCommand(
+    yield* promptGoalCommand(
       fixture,
       "/goal",
       `${label}: normalized completion status`,
     );
-    await expectedGoalNotification(
+    yield* expectedGoalNotification(
       fixture,
       completedStatusCursor,
       (message) =>
@@ -2615,7 +2724,7 @@ async function runEligibilityLifecycle(
     // Vector: the legacy non-string evidence value 42 reaches the real Pi path: typebox converts
     // it to "42", so the eligible window completes with that string instead of rejecting.
     const echoedSeed = blockGoalState(fixture);
-    await seedFreshSession(fixture, `${label}-target-42`, echoedSeed);
+    yield* seedFreshSession(fixture, `${label}-target-42`, echoedSeed);
     const coercedCursor = fixture.acknowledgedSequence;
     fixture.provider.queueCalls([
       {
@@ -2623,17 +2732,17 @@ async function runEligibilityLifecycle(
         args: { status: "complete", evidence: 42 },
       },
     ]);
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       fixture,
       "Record completion for the blocked goal using the numeric evidence.",
       `${label}: numeric evidence`,
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       fixture,
       coercedCursor,
       `${label}: coerced evidence settlement`,
     );
-    const coercedEntries = savedGoalEntries(await goalEntriesOf(fixture));
+    const coercedEntries = savedGoalEntries(yield* goalEntriesOf(fixture));
     assert.deepEqual(
       coercedEntries.map((entry) => entry.event),
       ["blocked", "complete"],
@@ -2658,8 +2767,8 @@ async function runEligibilityLifecycle(
     acknowledgeGoalBatch(fixture, `${label}: coerced evidence window`);
 
     const statusCursor = fixture.acknowledgedSequence;
-    await promptGoalCommand(fixture, "/goal", `${label}: status`);
-    const summary = await expectedGoalNotification(
+    yield* promptGoalCommand(fixture, "/goal", `${label}: status`);
+    const summary = yield* expectedGoalNotification(
       fixture,
       statusCursor,
       (message) => message.includes("Goal complete") && message.includes("42"),
@@ -2673,20 +2782,23 @@ async function runEligibilityLifecycle(
       "the status summary must report the saved turns and limit",
     );
     acknowledgeGoalBatch(fixture, `${label}: status summary`);
-    observations.push(await closeRpcFixture(fixture, label, 12));
-  } catch (error) {
+    observations.push(yield* closeRpcFixture(fixture, label, 12));
+  });
+  const bodyOutcome = yield* Effect.exit(body);
+  if (Exit.isFailure(bodyOutcome)) {
+    const cleanupErrors = yield* failedRpcCleanup(fixture, label);
     throw new AggregateError(
-      [error, ...(await failedRpcCleanup(fixture, label))],
+      [Cause.squash(bodyOutcome.cause), ...cleanupErrors],
       `${label}: fixture failed`,
     );
   }
-}
+});
 
-async function runFileProofHistory(
+const runFileProofHistory = Effect.fnUntraced(function* (
   t: TestContext,
   artifactDirectory: string,
   observations: LaunchObservation[],
-): Promise<void> {
+) {
   const signal = t.signal;
   const label = "rpc-file-proof";
   const directory = path.join(artifactDirectory, `${label}-files`);
@@ -2695,7 +2807,7 @@ async function runFileProofHistory(
   writeFileSync(target, originalContent);
   const seed = blockedFileState(target);
   const proofSeed = blockedState(seed, { activeMilliseconds: 1234 });
-  const fixture = await createBlockedGoalRpcFixture(
+  const fixture: BlockedGoalFixture = yield* createBlockedGoalRpcFixture(
     artifactDirectory,
     label,
     signal,
@@ -2708,8 +2820,8 @@ async function runFileProofHistory(
       ],
     },
   );
-  try {
-    await initializeBlockedGoalFixture(fixture, label);
+  const body = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(fixture, label);
     const wrongTarget = path.join(directory, "wrong.md");
     writeFileSync(wrongTarget, "Wrong destination");
     const originalHash = goalFileBaseline(target).contentHash;
@@ -2800,7 +2912,7 @@ async function runFileProofHistory(
           })
         : proofSeed;
       fileCase.prepare();
-      await seedFreshSession(
+      yield* seedFreshSession(
         fixture,
         `${label}-seed-${index + 1}`,
         seededState,
@@ -2812,14 +2924,18 @@ async function runFileProofHistory(
         },
       ]);
       const caseCursor = fixture.acknowledgedSequence;
-      await promptOrdinaryRun(
+      yield* promptOrdinaryRun(
         fixture,
         "Proof check the deliverable and record completion if the whole objective is done.",
         caseLabel,
       );
-      await waitForGoalSettled(fixture, caseCursor, `${caseLabel}: settlement`);
-      const entries = savedGoalEntries(await goalEntriesOf(fixture));
-      const results = goalToolResults(await goalEntriesOf(fixture));
+      yield* waitForGoalSettled(
+        fixture,
+        caseCursor,
+        `${caseLabel}: settlement`,
+      );
+      const entries = savedGoalEntries(yield* goalEntriesOf(fixture));
+      const results = goalToolResults(yield* goalEntriesOf(fixture));
       if (fileCase.accepts) {
         const complete = savedGoalEvent(entries, "complete", caseLabel);
         const completed = record(
@@ -2878,7 +2994,7 @@ async function runFileProofHistory(
       acknowledgeGoalBatch(fixture, caseLabel);
     }
 
-    await seedFreshSession(fixture, `${label}-same-request-retry`, proofSeed);
+    yield* seedFreshSession(fixture, `${label}-same-request-retry`, proofSeed);
     const retryCases = fileCases.filter(
       (fileCase) => fileCase.name !== "null-content",
     );
@@ -2922,17 +3038,17 @@ async function runFileProofHistory(
     }
     fixture.provider.queuePlainStop();
     const retryCursor = fixture.acknowledgedSequence;
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       fixture,
       "Retry file verification after each failed check without ending this request.",
       `${label}: same-request retry`,
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       fixture,
       retryCursor,
       `${label}: same-request retry settlement`,
     );
-    const retryResults = goalToolResults(await goalEntriesOf(fixture));
+    const retryResults = goalToolResults(yield* goalEntriesOf(fixture));
     assert.equal(
       retryResults.length,
       retryCases.length,
@@ -2953,7 +3069,7 @@ async function runFileProofHistory(
           `${fileCase.name}: original rejection`,
         );
     }
-    const retryEntries = savedGoalEntries(await goalEntriesOf(fixture));
+    const retryEntries = savedGoalEntries(yield* goalEntriesOf(fixture));
     assert.deepEqual(
       retryEntries.map((entry) => entry.event),
       ["blocked", "complete"],
@@ -2988,19 +3104,22 @@ async function runFileProofHistory(
       requests,
       "the file proof history consumes a decision and a settling request per case",
     );
-    observations.push(await closeRpcFixture(fixture, label, requests));
-  } catch (error) {
+    observations.push(yield* closeRpcFixture(fixture, label, requests));
+  });
+  const bodyOutcome = yield* Effect.exit(body);
+  if (Exit.isFailure(bodyOutcome)) {
+    const cleanupErrors = yield* failedRpcCleanup(fixture, label);
     throw new AggregateError(
-      [error, ...(await failedRpcCleanup(fixture, label))],
+      [Cause.squash(bodyOutcome.cause), ...cleanupErrors],
       `${label}: fixture failed`,
     );
   }
-}
+});
 
-async function runLegacyTurnHistories(
+const runLegacyTurnHistories = Effect.fnUntraced(function* (
   signal: AbortSignal,
   artifactDirectory: string,
-): Promise<LaunchObservation[]> {
+) {
   const observations: LaunchObservation[] = [];
   const base = blockedStateTemplate;
   const legacyBase = blockedState(
@@ -3019,21 +3138,22 @@ async function runLegacyTurnHistories(
   });
 
   const positiveLabel = "rpc-legacy-positive-turns";
-  const positiveFixture = await createBlockedGoalRpcFixture(
-    artifactDirectory,
-    positiveLabel,
-    signal,
-    {
-      seedEntries: [
-        {
-          customType: "killeros-goal",
-          data: { version: 1, event: "blocked", state: positiveTurns },
-        },
-      ],
-    },
-  );
-  try {
-    await initializeBlockedGoalFixture(positiveFixture, positiveLabel);
+  const positiveFixture: BlockedGoalFixture =
+    yield* createBlockedGoalRpcFixture(
+      artifactDirectory,
+      positiveLabel,
+      signal,
+      {
+        seedEntries: [
+          {
+            customType: "killeros-goal",
+            data: { version: 1, event: "blocked", state: positiveTurns },
+          },
+        ],
+      },
+    );
+  const positiveBody = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(positiveFixture, positiveLabel);
     let events = readProbeEvents(positiveFixture.observerPath, positiveLabel);
     const startup = events
       .filter((event) => event.type === "session_start")
@@ -3050,17 +3170,17 @@ async function runLegacyTurnHistories(
         args: { status: "complete", evidence: "Audited legacy objective" },
       },
     ]);
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       positiveFixture,
       "Inspect the legacy goal and record completion if appropriate.",
       `${positiveLabel}: complete`,
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       positiveFixture,
       completeCursor,
       `${positiveLabel}: completion settlement`,
     );
-    const entries = savedGoalEntries(await goalEntriesOf(positiveFixture));
+    const entries = savedGoalEntries(yield* goalEntriesOf(positiveFixture));
     const completedState = record(
       savedGoalEvent(entries, "complete", positiveLabel).state!,
       `${positiveLabel}: completed`,
@@ -3093,7 +3213,7 @@ async function runLegacyTurnHistories(
         .verification,
       "model-reported",
     );
-    const completionResult = (await goalEntriesOf(positiveFixture))
+    const completionResult = (yield* goalEntriesOf(positiveFixture))
       .filter((entry) => entry.type === "message")
       .map((entry) => record(entry.message, `${positiveLabel}: message`))
       .find(
@@ -3114,13 +3234,13 @@ async function runLegacyTurnHistories(
     );
     acknowledgeGoalBatch(positiveFixture, `${positiveLabel}: completed`);
 
-    await seedFreshSession(
+    yield* seedFreshSession(
       positiveFixture,
       `${positiveLabel}-reopen`,
       completedState,
       "complete",
     );
-    await promptGoalCommand(
+    yield* promptGoalCommand(
       positiveFixture,
       "/fixture-reload",
       `${positiveLabel}: reopen reload`,
@@ -3144,12 +3264,12 @@ async function runLegacyTurnHistories(
 
     const ordinaryCursor = positiveFixture.rpc!.currentSequence;
     positiveFixture.provider.queuePlainStop();
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       positiveFixture,
       "Summarize the completed work without starting another goal.",
       `${positiveLabel}: ordinary`,
     );
-    const ordinaryRequest = await positiveFixture.provider.waitForRequest(
+    const ordinaryRequest = yield* positiveFixture.provider.waitForRequest(
       3,
       signal,
     );
@@ -3158,7 +3278,7 @@ async function runLegacyTurnHistories(
       /"name":"killeros_goal_update"/u,
       "a later ordinary request must not declare completion for an already completed goal",
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       positiveFixture,
       ordinaryCursor,
       `${positiveLabel}: ordinary settlement`,
@@ -3170,7 +3290,7 @@ async function runLegacyTurnHistories(
       "the completed goal tool remains inactive through the later ordinary request",
     );
     const ordinaryEntries = savedGoalEntries(
-      await goalEntriesOf(positiveFixture),
+      yield* goalEntriesOf(positiveFixture),
     );
     assert.deepEqual(
       ordinaryEntries.map((entry) => entry.event),
@@ -3183,16 +3303,24 @@ async function runLegacyTurnHistories(
       "ordinary work preserves the completed state",
     );
     acknowledgeGoalBatch(positiveFixture, `${positiveLabel}: ordinary`);
-    observations.push(await closeRpcFixture(positiveFixture, positiveLabel, 3));
-  } catch (error) {
+    observations.push(
+      yield* closeRpcFixture(positiveFixture, positiveLabel, 3),
+    );
+  });
+  const positiveOutcome = yield* Effect.exit(positiveBody);
+  if (Exit.isFailure(positiveOutcome)) {
+    const cleanupErrors = yield* failedRpcCleanup(
+      positiveFixture,
+      positiveLabel,
+    );
     throw new AggregateError(
-      [error, ...(await failedRpcCleanup(positiveFixture, positiveLabel))],
+      [Cause.squash(positiveOutcome.cause), ...cleanupErrors],
       `${positiveLabel}: fixture failed`,
     );
   }
 
   const zeroLabel = "rpc-legacy-zero-turn";
-  const zeroFixture = await createBlockedGoalRpcFixture(
+  const zeroFixture: BlockedGoalFixture = yield* createBlockedGoalRpcFixture(
     artifactDirectory,
     zeroLabel,
     signal,
@@ -3205,8 +3333,8 @@ async function runLegacyTurnHistories(
       ],
     },
   );
-  try {
-    await initializeBlockedGoalFixture(zeroFixture, zeroLabel);
+  const zeroBody = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(zeroFixture, zeroLabel);
     const cursor = zeroFixture.rpc!.currentSequence;
     zeroFixture.provider.queueCalls([
       {
@@ -3214,23 +3342,23 @@ async function runLegacyTurnHistories(
         args: { status: "complete", evidence: "Audited legacy objective" },
       },
     ]);
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       zeroFixture,
       "Inspect the legacy zero-turn goal and record completion if appropriate.",
       `${zeroLabel}: attempt`,
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       zeroFixture,
       cursor,
       `${zeroLabel}: rejection settlement`,
     );
-    const results = goalToolResults(await goalEntriesOf(zeroFixture));
+    const results = goalToolResults(yield* goalEntriesOf(zeroFixture));
     toolResultError(
       results,
       /zero-turn blocked goal/u,
       `${zeroLabel}: rejection`,
     );
-    const entries = savedGoalEntries(await goalEntriesOf(zeroFixture));
+    const entries = savedGoalEntries(yield* goalEntriesOf(zeroFixture));
     assert.equal(
       entries.length,
       1,
@@ -3247,15 +3375,18 @@ async function runLegacyTurnHistories(
       "the zero-turn closure consumes a decision and a settling response",
     );
     acknowledgeGoalBatch(zeroFixture, `${zeroLabel}: rejected`);
-    observations.push(await closeRpcFixture(zeroFixture, zeroLabel, 2));
-  } catch (error) {
+    observations.push(yield* closeRpcFixture(zeroFixture, zeroLabel, 2));
+  });
+  const zeroOutcome = yield* Effect.exit(zeroBody);
+  if (Exit.isFailure(zeroOutcome)) {
+    const cleanupErrors = yield* failedRpcCleanup(zeroFixture, zeroLabel);
     throw new AggregateError(
-      [error, ...(await failedRpcCleanup(zeroFixture, zeroLabel))],
+      [Cause.squash(zeroOutcome.cause), ...cleanupErrors],
       `${zeroLabel}: fixture failed`,
     );
   }
   return observations;
-}
+});
 
 type RaceContext = {
   fixture: BlockedGoalFixture;
@@ -3274,13 +3405,13 @@ function raceBlockedState(target: string, revision = 1): RecordValue {
   });
 }
 
-async function parkParkedCompletion(
+const parkParkedCompletion = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   target: string,
   label: string,
-  evidence = "Old snapshot",
+  evidence: string = "Old snapshot",
   settleAfterRelease = true,
-): Promise<void> {
+) {
   writeFileSync(target, changedContent);
   const parkCall = {
     name: "killeros_goal_update",
@@ -3288,12 +3419,12 @@ async function parkParkedCompletion(
   };
   if (settleAfterRelease) fixture.provider.queueCalls([parkCall]);
   else fixture.provider.queueCallsOnly([parkCall]);
-  await promptOrdinaryRun(
+  yield* promptOrdinaryRun(
     fixture,
     "Verify the deliverable and record completion if the whole objective is done.",
     `${label}: eligible`,
   );
-  await waitForPlanJson(
+  yield* waitForPlanJson(
     path.join(fixture.directory, "verification-acknowledgement.json"),
     path.join(fixture.directory, "verification-failure.json"),
     45_000,
@@ -3304,37 +3435,40 @@ async function parkParkedCompletion(
     1,
     `${label}: the parked completion must hold exactly one provider response`,
   );
-}
+});
 
-async function sendMidRunPrompt(
+const sendMidRunPrompt = Effect.fnUntraced(function* (
   fixture: BlockedGoalFixture,
   text: string,
   label: string,
-): Promise<PromiseOutcome<RecordValue>> {
+) {
   const after = fixture.rpc!.currentSequence;
-  await fixture.rpc!.send({
-    id: `mid-${after}`,
-    type: "prompt",
-    message: text,
-  });
-  return await outcome(
-    (async () => {
-      const response = await fixture.rpc!.waitFor(
+  yield* Effect.promise(() =>
+    fixture.rpc!.send({
+      id: `mid-${after}`,
+      type: "prompt",
+      message: text,
+    }),
+  );
+  const responseBody = Effect.gen(function* () {
+    const response = yield* Effect.promise(() =>
+      fixture.rpc!.waitFor(
         (entry) => entry.type === "response" && entry.id === `mid-${after}`,
         { after, timeoutMs: 90_000, signal: fixture.signal },
-      );
-      return record(response, `${label} response`);
-    })(),
-  );
-}
+      ),
+    );
+    return record(response, `${label} response`);
+  });
+  return yield* outcome(responseBody);
+});
 
-async function waitForProbeEvent(
+const waitForProbeEvent = Effect.fnUntraced(function* (
   fixture: Pick<BlockedGoalFixture, "directory" | "observerPath">,
   predicate: (event: RecordValue) => boolean,
   timeoutMs: number,
   label: string,
   signal?: AbortSignal,
-): Promise<RecordValue> {
+) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const failurePath = path.join(
@@ -3351,9 +3485,9 @@ async function waitForProbeEvent(
     if (event) return event;
     if (Date.now() >= deadline)
       throw new Error(`Timed out waiting for the ${label} probe event`);
-    await sleep(10, undefined, { signal });
+    yield* Effect.promise(() => sleep(10, undefined, { signal }));
   }
-}
+});
 
 function verifyBarrierPaths(fixture: BlockedGoalFixture): {
   acknowledgement: string;
@@ -3433,1277 +3567,1425 @@ function assertCompletedGoal(
 test(
   `${racesCatalogId}.races-replace: blocked completion stays single-owner across a confirmed replacement`,
   { timeout: 175_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    const divergences: string[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-races-",
-      );
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        const divergences: string[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-races-",
+          );
 
-      await runMutationRaceVector(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "replace",
-        async (ctx) => {
-          const replaceOutcome = sendMidRunPrompt(
-            ctx.fixture,
-            "/goal Replacement objective",
-            `${ctx.label}: replace prompt`,
-          );
-          const confirmation = await ctx.fixture.rpc!.waitFor(
-            (entry) =>
-              entry.type === "extension_ui_request" &&
-              entry.method === "confirm",
-            {
-              after: ctx.fixture.acknowledgedSequence,
-              timeoutMs: 60_000,
-              signal: ctx.signal,
-            },
+          yield* runMutationRaceVector(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "replace",
+            (ctx) =>
+              Effect.gen(function* () {
+                const replaceOutcome = Effect.runPromise(
+                  sendMidRunPrompt(
+                    ctx.fixture,
+                    "/goal Replacement objective",
+                    `${ctx.label}: replace prompt`,
+                  ),
+                );
+                const confirmation = yield* Effect.promise(() =>
+                  ctx.fixture.rpc!.waitFor(
+                    (entry) =>
+                      entry.type === "extension_ui_request" &&
+                      entry.method === "confirm",
+                    {
+                      after: ctx.fixture.acknowledgedSequence,
+                      timeoutMs: 60_000,
+                      signal: ctx.signal,
+                    },
+                  ),
+                );
+                assert.equal(
+                  record(confirmation, `${ctx.label}: confirm`).title,
+                  "Replace active goal",
+                  "the replacement of an unfinished goal must require confirmation",
+                );
+                yield* Effect.promise(() =>
+                  ctx.fixture.rpc!.send({
+                    type: "extension_ui_response",
+                    id: stringField(confirmation, "id"),
+                    confirmed: true,
+                  }),
+                );
+                ctx.fixture.provider.queuePlainStop();
+                writeReleaseFile(
+                  verifyBarrierPaths(ctx.fixture).release,
+                  `${ctx.label}: release`,
+                );
+                yield* waitForGoalSettlements(
+                  ctx.fixture,
+                  ctx.fixture.acknowledgedSequence,
+                  2,
+                  `${ctx.label}: completion, then the replacement's first turn`,
+                );
+                const replaceResponse = yield* Effect.promise(
+                  () => replaceOutcome,
+                );
+                if (replaceResponse.kind === "rejected")
+                  throw replaceResponse.error;
+                assert.equal(
+                  record(
+                    replaceResponse.value.data ?? replaceResponse.value,
+                    `${ctx.label}: replace prompt response`,
+                  ).disposition,
+                  "handled",
+                );
+                const goalEntries = yield* goalEntriesOf(ctx.fixture);
+                divergences.push(
+                  `${ctx.label}: completion lands before idle; the confirmed replacement then starts as a new goal`,
+                );
+                const completedState = assertCompletedGoal(
+                  goalEntries,
+                  ctx.label,
+                );
+                assert.equal(
+                  completedState.objective,
+                  ctx.seed.objective,
+                  "the original objective completes before the replacement starts",
+                );
+                const saved = savedGoalEntries(goalEntries);
+                assert.equal(
+                  saved.some((entry) => entry.event === "replace"),
+                  false,
+                  `${ctx.label}: the old goal was already complete, so the new objective is saved as a start, not a replacement`,
+                );
+                const started = record(
+                  savedGoalEvent(saved, "set", ctx.label).state ?? {},
+                  `${ctx.label}: started state`,
+                );
+                assert.equal(
+                  started.objective,
+                  "Replacement objective",
+                  "the confirmed replacement is not dropped",
+                );
+                const replacement = record(
+                  lastSavedGoal(saved, `${ctx.label}: replacement`).state ?? {},
+                  `${ctx.label}: replacement state`,
+                );
+                assert.deepEqual(
+                  [
+                    replacement.objective,
+                    replacement.status,
+                    replacement.turns,
+                    replacement.result,
+                  ],
+                  ["Replacement objective", "paused", 1, "no turn decision"],
+                );
+                assertGoalIdle(
+                  yield* goalState(ctx.fixture),
+                  `${ctx.label}: replacement turn settled`,
+                );
+                return {
+                  divergence:
+                    "completion lands before the confirmed replacement starts",
+                };
+              }),
           );
           assert.equal(
-            record(confirmation, `${ctx.label}: confirm`).title,
-            "Replace active goal",
-            "the replacement of an unfinished goal must require confirmation",
-          );
-          await ctx.fixture.rpc!.send({
-            type: "extension_ui_response",
-            id: stringField(confirmation, "id"),
-            confirmed: true,
-          });
-          ctx.fixture.provider.queuePlainStop();
-          writeReleaseFile(
-            verifyBarrierPaths(ctx.fixture).release,
-            `${ctx.label}: release`,
-          );
-          await waitForGoalSettlements(
-            ctx.fixture,
-            ctx.fixture.acknowledgedSequence,
-            2,
-            `${ctx.label}: completion, then the replacement's first turn`,
-          );
-          const replaceResponse = await replaceOutcome;
-          if (replaceResponse.kind === "rejected") throw replaceResponse.error;
-          assert.equal(
-            record(
-              replaceResponse.value.data ?? replaceResponse.value,
-              `${ctx.label}: replace prompt response`,
-            ).disposition,
-            "handled",
-          );
-          const goalEntries = await goalEntriesOf(ctx.fixture);
-          divergences.push(
-            `${ctx.label}: completion lands before idle; the confirmed replacement then starts as a new goal`,
-          );
-          const completedState = assertCompletedGoal(goalEntries, ctx.label);
-          assert.equal(
-            completedState.objective,
-            ctx.seed.objective,
-            "the original objective completes before the replacement starts",
-          );
-          const saved = savedGoalEntries(goalEntries);
-          assert.equal(
-            saved.some((entry) => entry.event === "replace"),
-            false,
-            `${ctx.label}: the old goal was already complete, so the new objective is saved as a start, not a replacement`,
-          );
-          const started = record(
-            savedGoalEvent(saved, "set", ctx.label).state ?? {},
-            `${ctx.label}: started state`,
+            observations.length,
+            1,
+            "the replacement history uses one Pi launch",
           );
           assert.equal(
-            started.objective,
-            "Replacement objective",
-            "the confirmed replacement is not dropped",
-          );
-          const replacement = record(
-            lastSavedGoal(saved, `${ctx.label}: replacement`).state ?? {},
-            `${ctx.label}: replacement state`,
+            divergences.length,
+            1,
+            "the documented limit is replacement timing",
           );
           assert.deepEqual(
-            [
-              replacement.objective,
-              replacement.status,
-              replacement.turns,
-              replacement.result,
-            ],
-            ["Replacement objective", "paused", 1, "no turn decision"],
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must stay writable",
           );
-          assertGoalIdle(
-            await goalState(ctx.fixture),
-            `${ctx.label}: replacement turn settled`,
-          );
-          return {
-            divergence:
-              "completion lands before the confirmed replacement starts",
-          };
-        },
-      );
-      assert.equal(
-        observations.length,
-        1,
-        "the replacement history uses one Pi launch",
-      );
-      assert.equal(
-        divergences.length,
-        1,
-        "the documented limit is replacement timing",
-      );
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must stay writable",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(`${racesCatalogId}.races-replace`, observations, {
-        divergences,
-      });
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-    } catch (error) {
-      failure = error;
-      writeRunsJournal(`${racesCatalogId}.races-replace`, observations, {
-        status: "failed",
-        divergences,
-      });
-      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${racesCatalogId}.races-replace: blocked goal races failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: (error instanceof AggregateError
-              ? error.message
-              : errorText(error)
-            ).slice(0, 30_000),
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+          writeRunsJournal(`${racesCatalogId}.races-replace`, observations, {
+            divergences,
           });
-        } catch (reportError) {
-          failure = reportError;
-        }
-    } finally {
-      if (
-        artifactDirectory &&
-        existsSync(artifactDirectory) &&
-        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
-      )
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}.races-replace: artifact cleanup failed`,
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
           );
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          writeRunsJournal(`${racesCatalogId}.races-replace`, observations, {
+            status: "failed",
+            divergences,
+          });
+          t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${racesCatalogId}.races-replace: blocked goal races failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: (failure instanceof AggregateError
+                  ? failure.message
+                  : errorText(failure)
+                ).slice(0, 30_000),
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (
+          artifactDirectory &&
+          existsSync(artifactDirectory) &&
+          process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+        ) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
+          );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${racesCatalogId}.races-replace: artifact cleanup failed`,
+            );
+        }
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${racesCatalogId}.races-session_tree: blocked completion survives a refused mid-run tree navigation`,
   { timeout: 175_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    const divergences: string[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-races-",
-      );
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        const divergences: string[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-races-",
+          );
 
-      await runMutationRaceVector(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "session_tree",
-        async (ctx) => {
-          const entries = savedGoalEntries(await goalEntriesOf(ctx.fixture));
-          const blockedEntryId = lastSavedGoal(
-            entries,
-            `${ctx.label}: blocked entry`,
-          ).id;
-          const navigationOutcome = await sendMidRunPrompt(
-            ctx.fixture,
-            `/fixture-goal-tree navigate ${blockedEntryId}`,
-            `${ctx.label}: navigation`,
-          );
-          const navigationEvent = await waitForProbeEvent(
-            ctx.fixture,
-            (event) => event.type === "navigation_result",
-            45_000,
-            `${ctx.label}: the refused mid-run navigation attempt`,
+          yield* runMutationRaceVector(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "session_tree",
+            (ctx) =>
+              Effect.gen(function* () {
+                const entries = savedGoalEntries(
+                  yield* goalEntriesOf(ctx.fixture),
+                );
+                const blockedEntryId = lastSavedGoal(
+                  entries,
+                  `${ctx.label}: blocked entry`,
+                ).id;
+                const navigationOutcome = yield* sendMidRunPrompt(
+                  ctx.fixture,
+                  `/fixture-goal-tree navigate ${blockedEntryId}`,
+                  `${ctx.label}: navigation`,
+                );
+                const navigationEvent = yield* waitForProbeEvent(
+                  ctx.fixture,
+                  (event) => event.type === "navigation_result",
+                  45_000,
+                  `${ctx.label}: the refused mid-run navigation attempt`,
+                );
+                assert.equal(
+                  stringField(navigationEvent, "outcome"),
+                  "rejected",
+                  "Pi must refuse committed tree navigation while the response streams",
+                );
+                assert.equal(
+                  stringField(navigationEvent, "message"),
+                  "Wait for the current response to finish before navigating the session tree.",
+                  "the refusal must quote Pi's busy-navigation error verbatim",
+                );
+                const observedEvents = readProbeEvents(
+                  ctx.fixture.observerPath,
+                  ctx.label,
+                );
+                assert.equal(
+                  probeEventCount(observedEvents, "session_before_tree"),
+                  0,
+                  "a refused navigation must not reach the cancellable tree hook",
+                );
+                assert.equal(
+                  probeEventCount(observedEvents, "session_tree"),
+                  0,
+                  "a refused navigation must not commit a tree move",
+                );
+                writeReleaseFile(
+                  verifyBarrierPaths(ctx.fixture).release,
+                  `${ctx.label}: release`,
+                );
+                yield* waitForGoalSettled(
+                  ctx.fixture,
+                  ctx.fixture.acknowledgedSequence,
+                  `${ctx.label}: settlement`,
+                );
+                const navigationResponse = navigationOutcome;
+                if (navigationResponse.kind === "rejected")
+                  throw navigationResponse.error;
+                divergences.push(
+                  `${ctx.label}: this mid-run navigation was refused before session_tree; the pending completion survives`,
+                );
+                assertCompletedGoal(
+                  yield* goalEntriesOf(ctx.fixture),
+                  `${ctx.label}: preserved completion`,
+                );
+                return {
+                  divergence: "session_tree commit refused while streaming",
+                };
+              }),
           );
           assert.equal(
-            stringField(navigationEvent, "outcome"),
-            "rejected",
-            "Pi must refuse committed tree navigation while the response streams",
+            observations.length,
+            1,
+            "the navigation history uses one Pi launch",
           );
           assert.equal(
-            stringField(navigationEvent, "message"),
-            "Wait for the current response to finish before navigating the session tree.",
-            "the refusal must quote Pi's busy-navigation error verbatim",
+            divergences.length,
+            1,
+            "the documented limit is the mid-run tree refusal",
           );
-          const observedEvents = readProbeEvents(
-            ctx.fixture.observerPath,
-            ctx.label,
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must stay writable",
           );
-          assert.equal(
-            probeEventCount(observedEvents, "session_before_tree"),
-            0,
-            "a refused navigation must not reach the cancellable tree hook",
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+          writeRunsJournal(
+            `${racesCatalogId}.races-session_tree`,
+            observations,
+            {
+              divergences,
+            },
           );
-          assert.equal(
-            probeEventCount(observedEvents, "session_tree"),
-            0,
-            "a refused navigation must not commit a tree move",
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
           );
-          writeReleaseFile(
-            verifyBarrierPaths(ctx.fixture).release,
-            `${ctx.label}: release`,
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          writeRunsJournal(
+            `${racesCatalogId}.races-session_tree`,
+            observations,
+            {
+              status: "failed",
+              divergences,
+            },
           );
-          await waitForGoalSettled(
-            ctx.fixture,
-            ctx.fixture.acknowledgedSequence,
-            `${ctx.label}: settlement`,
-          );
-          const navigationResponse = navigationOutcome;
-          if (navigationResponse.kind === "rejected")
-            throw navigationResponse.error;
-          divergences.push(
-            `${ctx.label}: this mid-run navigation was refused before session_tree; the pending completion survives`,
-          );
-          assertCompletedGoal(
-            await goalEntriesOf(ctx.fixture),
-            `${ctx.label}: preserved completion`,
-          );
-          return { divergence: "session_tree commit refused while streaming" };
-        },
-      );
-      assert.equal(
-        observations.length,
-        1,
-        "the navigation history uses one Pi launch",
-      );
-      assert.equal(
-        divergences.length,
-        1,
-        "the documented limit is the mid-run tree refusal",
-      );
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must stay writable",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(`${racesCatalogId}.races-session_tree`, observations, {
-        divergences,
-      });
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-    } catch (error) {
-      failure = error;
-      writeRunsJournal(`${racesCatalogId}.races-session_tree`, observations, {
-        status: "failed",
-        divergences,
-      });
-      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${racesCatalogId}.races-session_tree: blocked goal races failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: (error instanceof AggregateError
-              ? error.message
-              : errorText(error)
-            ).slice(0, 30_000),
-          });
-        } catch (reportError) {
-          failure = reportError;
+          t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${racesCatalogId}.races-session_tree: blocked goal races failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: (failure instanceof AggregateError
+                  ? failure.message
+                  : errorText(failure)
+                ).slice(0, 30_000),
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    } finally {
-      if (
-        artifactDirectory &&
-        existsSync(artifactDirectory) &&
-        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
-      )
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}.races-session_tree: artifact cleanup failed`,
+        if (
+          artifactDirectory &&
+          existsSync(artifactDirectory) &&
+          process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+        ) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
           );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${racesCatalogId}.races-session_tree: artifact cleanup failed`,
+            );
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${racesCatalogId}.races-cancelled-navigation: cancelled navigation leaves the blocked goal durably blocked`,
   { timeout: 175_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    const divergences: string[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-races-",
-      );
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        const divergences: string[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-races-",
+          );
 
-      await runMutationRaceVector(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "cancelled-navigation",
-        async (ctx) => {
-          const entries = savedGoalEntries(await goalEntriesOf(ctx.fixture));
-          const blockedEntryId = lastSavedGoal(
-            entries,
-            `${ctx.label}: blocked entry`,
-          ).id;
-          const _navigationOutcome = await sendMidRunPrompt(
-            ctx.fixture,
-            `/fixture-goal-tree navigate ${blockedEntryId}`,
-            `${ctx.label}: navigation`,
-          );
-          const navigationEvent = await waitForProbeEvent(
-            ctx.fixture,
-            (event) => event.type === "navigation_result",
-            45_000,
-            `${ctx.label}: the refused navigation attempt`,
+          yield* runMutationRaceVector(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "cancelled-navigation",
+            (ctx) =>
+              Effect.gen(function* () {
+                const entries = savedGoalEntries(
+                  yield* goalEntriesOf(ctx.fixture),
+                );
+                const blockedEntryId = lastSavedGoal(
+                  entries,
+                  `${ctx.label}: blocked entry`,
+                ).id;
+                const _navigationOutcome = yield* sendMidRunPrompt(
+                  ctx.fixture,
+                  `/fixture-goal-tree navigate ${blockedEntryId}`,
+                  `${ctx.label}: navigation`,
+                );
+                const navigationEvent = yield* waitForProbeEvent(
+                  ctx.fixture,
+                  (event) => event.type === "navigation_result",
+                  45_000,
+                  `${ctx.label}: the refused navigation attempt`,
+                );
+                assert.equal(
+                  stringField(navigationEvent, "outcome"),
+                  "rejected",
+                  "the navigation attempt must be refused while the verification is parked",
+                );
+                const observedEvents = readProbeEvents(
+                  ctx.fixture.observerPath,
+                  ctx.label,
+                );
+                assert.equal(
+                  probeEventCount(observedEvents, "session_tree"),
+                  0,
+                  "no session_tree notification may commit before the cancellation",
+                );
+                const abortOutcome = Effect.runPromise(
+                  outcome(goalRpcCommand(ctx.fixture, "abort", {}, 60_000)),
+                );
+                yield* waitForProbeEvent(
+                  ctx.fixture,
+                  (event) => event.type === "goal_signal_aborted",
+                  60_000,
+                  `${ctx.label}: the probe acknowledgement that the run signal fired`,
+                );
+                writeReleaseFile(
+                  verifyBarrierPaths(ctx.fixture).release,
+                  `${ctx.label}: release`,
+                );
+                const settled = yield* Effect.promise(() => abortOutcome);
+                if (settled.kind === "rejected") throw settled.error;
+                assert.equal(
+                  settled.value.success,
+                  true,
+                  `${ctx.label}: the abort command must succeed`,
+                );
+                yield* waitForGoalSettled(
+                  ctx.fixture,
+                  ctx.fixture.acknowledgedSequence,
+                  `${ctx.label}: settlement`,
+                );
+                toolResultError(
+                  goalToolResults(yield* goalEntriesOf(ctx.fixture)),
+                  /This operation was aborted/u,
+                  `${ctx.label}: the cancelled verification must surface Pi's abort error`,
+                );
+                const durableEvents = yield* goalEntriesOf(ctx.fixture);
+                assert.equal(
+                  savedGoalEntries(durableEvents).filter(
+                    (entry) => entry.event === "complete",
+                  ).length,
+                  0,
+                  `${ctx.label}: the cancelled completion must append no complete event`,
+                );
+                assert.equal(
+                  lastSavedGoal(
+                    savedGoalEntries(durableEvents),
+                    `${ctx.label}: durable`,
+                  ).event,
+                  "blocked",
+                  `${ctx.label}: the blocked state must stay last after the cancellation`,
+                );
+                return { outcome: "aborted" };
+              }),
           );
           assert.equal(
-            stringField(navigationEvent, "outcome"),
-            "rejected",
-            "the navigation attempt must be refused while the verification is parked",
-          );
-          const observedEvents = readProbeEvents(
-            ctx.fixture.observerPath,
-            ctx.label,
+            observations.length,
+            1,
+            "the cancelled-navigation history uses one Pi launch",
           );
           assert.equal(
-            probeEventCount(observedEvents, "session_tree"),
+            divergences.length,
             0,
-            "no session_tree notification may commit before the cancellation",
+            "the cancelled navigation records no divergence",
           );
-          const abortOutcome = outcome(
-            goalRpcCommand(ctx.fixture, "abort", {}, 60_000),
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must stay writable",
           );
-          await waitForProbeEvent(
-            ctx.fixture,
-            (event) => event.type === "goal_signal_aborted",
-            60_000,
-            `${ctx.label}: the probe acknowledgement that the run signal fired`,
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+          writeRunsJournal(
+            `${racesCatalogId}.races-cancelled-navigation`,
+            observations,
+            { divergences },
           );
-          writeReleaseFile(
-            verifyBarrierPaths(ctx.fixture).release,
-            `${ctx.label}: release`,
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
           );
-          const settled = await abortOutcome;
-          if (settled.kind === "rejected") throw settled.error;
-          assert.equal(
-            settled.value.success,
-            true,
-            `${ctx.label}: the abort command must succeed`,
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          writeRunsJournal(
+            `${racesCatalogId}.races-cancelled-navigation`,
+            observations,
+            {
+              status: "failed",
+              divergences,
+            },
           );
-          await waitForGoalSettled(
-            ctx.fixture,
-            ctx.fixture.acknowledgedSequence,
-            `${ctx.label}: settlement`,
-          );
-          toolResultError(
-            goalToolResults(await goalEntriesOf(ctx.fixture)),
-            /This operation was aborted/u,
-            `${ctx.label}: the cancelled verification must surface Pi's abort error`,
-          );
-          const durableEvents = await goalEntriesOf(ctx.fixture);
-          assert.equal(
-            savedGoalEntries(durableEvents).filter(
-              (entry) => entry.event === "complete",
-            ).length,
-            0,
-            `${ctx.label}: the cancelled completion must append no complete event`,
-          );
-          assert.equal(
-            lastSavedGoal(
-              savedGoalEntries(durableEvents),
-              `${ctx.label}: durable`,
-            ).event,
-            "blocked",
-            `${ctx.label}: the blocked state must stay last after the cancellation`,
-          );
-          return { outcome: "aborted" };
-        },
-      );
-      assert.equal(
-        observations.length,
-        1,
-        "the cancelled-navigation history uses one Pi launch",
-      );
-      assert.equal(
-        divergences.length,
-        0,
-        "the cancelled navigation records no divergence",
-      );
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must stay writable",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(
-        `${racesCatalogId}.races-cancelled-navigation`,
-        observations,
-        { divergences },
-      );
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-    } catch (error) {
-      failure = error;
-      writeRunsJournal(
-        `${racesCatalogId}.races-cancelled-navigation`,
-        observations,
-        {
-          status: "failed",
-          divergences,
-        },
-      );
-      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${racesCatalogId}.races-cancelled-navigation: blocked goal races failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: (error instanceof AggregateError
-              ? error.message
-              : errorText(error)
-            ).slice(0, 30_000),
-          });
-        } catch (reportError) {
-          failure = reportError;
+          t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${racesCatalogId}.races-cancelled-navigation: blocked goal races failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: (failure instanceof AggregateError
+                  ? failure.message
+                  : errorText(failure)
+                ).slice(0, 30_000),
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    } finally {
-      if (
-        artifactDirectory &&
-        existsSync(artifactDirectory) &&
-        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
-      )
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}.races-cancelled-navigation: artifact cleanup failed`,
+        if (
+          artifactDirectory &&
+          existsSync(artifactDirectory) &&
+          process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+        ) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
           );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${racesCatalogId}.races-cancelled-navigation: artifact cleanup failed`,
+            );
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${racesCatalogId}.races-shutdown-recovery: parked verification abandoned on quit completes after reopen`,
   { timeout: 175_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    const divergences: string[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-races-",
-      );
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        const divergences: string[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-races-",
+          );
 
-      const shutdownTargets = await runParkedShutdownFixture(
-        t.signal,
-        artifactDirectory,
-        observations,
-        divergences,
-      );
+          const shutdownTargets = yield* runParkedShutdownFixture(
+            t.signal,
+            artifactDirectory,
+            observations,
+            divergences,
+          );
 
-      await runRecoveryFixture(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "shutdown-reopen",
-        shutdownTargets,
-        async (fixture, label, target, _seed) => {
-          const durable = savedGoalEntriesFromSessionFile(
-            fixture.currentSessionFile,
-            `${label}: durable`,
+          yield* runRecoveryFixture(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "shutdown-reopen",
+            shutdownTargets,
+            (fixture, label, target, _seed) =>
+              Effect.gen(function* () {
+                const durable = savedGoalEntriesFromSessionFile(
+                  fixture.currentSessionFile,
+                  `${label}: durable`,
+                );
+                assert.equal(
+                  durable.filter((entry) => entry.event === "complete").length,
+                  0,
+                  "shutdown must not have appended a complete event",
+                );
+                assert.equal(
+                  durable.at(-1)?.event,
+                  "blocked",
+                  "shutdown must leave the blocked state last",
+                );
+                writeFileSync(target, changedContent);
+                const cursor = fixture.rpc!.currentSequence;
+                fixture.provider.queueCalls([
+                  {
+                    name: "killeros_goal_update",
+                    args: {
+                      status: "complete",
+                      evidence: "Reopened and verified",
+                    },
+                  },
+                ]);
+                yield* promptOrdinaryRun(
+                  fixture,
+                  "Verify the deliverable and record completion if the whole objective is done.",
+                  `${label}: reopen`,
+                );
+                yield* waitForGoalSettled(
+                  fixture,
+                  cursor,
+                  `${label}: settlement`,
+                );
+                assertCompletedGoal(
+                  yield* goalEntriesOf(fixture),
+                  label,
+                  "Reopened and verified",
+                );
+                return { reopened: true };
+              }),
+          );
+
+          assert.equal(
+            observations.length,
+            2,
+            "the shutdown and reopen histories use two Pi launches",
           );
           assert.equal(
-            durable.filter((entry) => entry.event === "complete").length,
-            0,
-            "shutdown must not have appended a complete event",
+            divergences.length,
+            1,
+            "the documented limit is quit teardown",
           );
-          assert.equal(
-            durable.at(-1)?.event,
-            "blocked",
-            "shutdown must leave the blocked state last",
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must stay writable",
           );
-          writeFileSync(target, changedContent);
-          const cursor = fixture.rpc!.currentSequence;
-          fixture.provider.queueCalls([
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+          writeRunsJournal(
+            `${racesCatalogId}.races-shutdown-recovery`,
+            observations,
             {
-              name: "killeros_goal_update",
-              args: { status: "complete", evidence: "Reopened and verified" },
+              divergences,
             },
-          ]);
-          await promptOrdinaryRun(
-            fixture,
-            "Verify the deliverable and record completion if the whole objective is done.",
-            `${label}: reopen`,
           );
-          await waitForGoalSettled(fixture, cursor, `${label}: settlement`);
-          assertCompletedGoal(
-            await goalEntriesOf(fixture),
-            label,
-            "Reopened and verified",
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
           );
-          return { reopened: true };
-        },
-      );
-
-      assert.equal(
-        observations.length,
-        2,
-        "the shutdown and reopen histories use two Pi launches",
-      );
-      assert.equal(
-        divergences.length,
-        1,
-        "the documented limit is quit teardown",
-      );
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must stay writable",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-      writeRunsJournal(
-        `${racesCatalogId}.races-shutdown-recovery`,
-        observations,
-        {
-          divergences,
-        },
-      );
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-    } catch (error) {
-      failure = error;
-      writeRunsJournal(
-        `${racesCatalogId}.races-shutdown-recovery`,
-        observations,
-        {
-          status: "failed",
-          divergences,
-        },
-      );
-      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${racesCatalogId}.races-shutdown-recovery: blocked goal races failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: (error instanceof AggregateError
-              ? error.message
-              : errorText(error)
-            ).slice(0, 30_000),
-          });
-        } catch (reportError) {
-          failure = reportError;
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          writeRunsJournal(
+            `${racesCatalogId}.races-shutdown-recovery`,
+            observations,
+            {
+              status: "failed",
+              divergences,
+            },
+          );
+          t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${racesCatalogId}.races-shutdown-recovery: blocked goal races failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: (failure instanceof AggregateError
+                  ? failure.message
+                  : errorText(failure)
+                ).slice(0, 30_000),
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    } finally {
-      if (
-        artifactDirectory &&
-        existsSync(artifactDirectory) &&
-        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
-      )
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}.races-shutdown-recovery: artifact cleanup failed`,
+        if (
+          artifactDirectory &&
+          existsSync(artifactDirectory) &&
+          process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+        ) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
           );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${racesCatalogId}.races-shutdown-recovery: artifact cleanup failed`,
+            );
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${racesCatalogId}: clear resume and reload invalidate pending completion`,
   { timeout: 100_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-mutations-",
-      );
-      await runMutationRaceVector(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "clear",
-        async (ctx) => {
-          const outcomeData = await promptGoalCommand(
-            ctx.fixture,
-            "/goal clear",
-            `${ctx.label}: clear`,
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-mutations-",
           );
-          assert.equal(
-            outcomeData.disposition,
-            "handled",
-            `${ctx.label}: the clear prompt must be handled while parked`,
-          );
-          await expectedGoalNotification(
-            ctx.fixture,
-            ctx.fixture.acknowledgedSequence,
-            "Goal cleared",
-            "info",
-            `${ctx.label}: clear notify`,
-          );
-          writeReleaseFile(
-            verifyBarrierPaths(ctx.fixture).release,
-            `${ctx.label}: release`,
-          );
-          await waitForGoalSettled(
-            ctx.fixture,
-            ctx.fixture.acknowledgedSequence,
-            `${ctx.label}: settlement after clear`,
-          );
-          assertRejectedCompletion(
-            await goalEntriesOf(ctx.fixture),
-            ctx.label,
-            /Goal changed while completion was being verified/u,
+          yield* runMutationRaceVector(
+            t.signal,
+            artifactDirectory,
+            observations,
             "clear",
-            null,
+            (ctx) =>
+              Effect.gen(function* () {
+                const outcomeData = yield* promptGoalCommand(
+                  ctx.fixture,
+                  "/goal clear",
+                  `${ctx.label}: clear`,
+                );
+                assert.equal(
+                  outcomeData.disposition,
+                  "handled",
+                  `${ctx.label}: the clear prompt must be handled while parked`,
+                );
+                yield* expectedGoalNotification(
+                  ctx.fixture,
+                  ctx.fixture.acknowledgedSequence,
+                  "Goal cleared",
+                  "info",
+                  `${ctx.label}: clear notify`,
+                );
+                writeReleaseFile(
+                  verifyBarrierPaths(ctx.fixture).release,
+                  `${ctx.label}: release`,
+                );
+                yield* waitForGoalSettled(
+                  ctx.fixture,
+                  ctx.fixture.acknowledgedSequence,
+                  `${ctx.label}: settlement after clear`,
+                );
+                assertRejectedCompletion(
+                  yield* goalEntriesOf(ctx.fixture),
+                  ctx.label,
+                  /Goal changed while completion was being verified/u,
+                  "clear",
+                  null,
+                );
+                return { divergence: "none" };
+              }),
           );
-          return { divergence: "none" };
-        },
-      );
-      await runMutationRaceVector(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "resume",
-        async (ctx) => {
-          const outcomeData = await promptGoalCommand(
-            ctx.fixture,
-            "/goal resume",
-            `${ctx.label}: resume`,
+          yield* runMutationRaceVector(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "resume",
+            (ctx) =>
+              Effect.gen(function* () {
+                const outcomeData = yield* promptGoalCommand(
+                  ctx.fixture,
+                  "/goal resume",
+                  `${ctx.label}: resume`,
+                );
+                assert.equal(
+                  outcomeData.disposition,
+                  "handled",
+                  `${ctx.label}: the resume prompt must be handled while parked`,
+                );
+                ctx.fixture.provider.queuePlainStop();
+                writeReleaseFile(
+                  verifyBarrierPaths(ctx.fixture).release,
+                  `${ctx.label}: release`,
+                );
+                yield* Effect.promise(() =>
+                  ctx.fixture.rpc!.waitFor(
+                    (event) => event.type === "agent_settled",
+                    {
+                      after: ctx.fixture.acknowledgedSequence,
+                      signal: ctx.signal,
+                      timeoutMs: 15_000,
+                    },
+                  ),
+                );
+                assert.equal(
+                  savedGoalEntries(yield* goalEntriesOf(ctx.fixture)).filter(
+                    (entry) => entry.event === "complete",
+                  ).length,
+                  0,
+                  "A stale blocked completion cannot complete the resumed goal before its authorized turn settles",
+                );
+                yield* waitForGoalSettlements(
+                  ctx.fixture,
+                  ctx.fixture.acknowledgedSequence,
+                  2,
+                  `${ctx.label}: settlement after resume`,
+                );
+                assertGoalIdle(
+                  yield* goalState(ctx.fixture),
+                  `${ctx.label}: resumed turn settled`,
+                );
+                assertRejectedCompletion(
+                  yield* goalEntriesOf(ctx.fixture),
+                  ctx.label,
+                  /Goal changed while completion was being verified/u,
+                  "error",
+                );
+                const resumedState = record(
+                  lastSavedGoal(
+                    savedGoalEntries(yield* goalEntriesOf(ctx.fixture)),
+                    `${ctx.label}: resumed`,
+                  ).state ?? {},
+                  "resumed state",
+                );
+                assert.equal(
+                  resumedState.status,
+                  "paused",
+                  "the resumed decisionless turn must pause after settlement",
+                );
+                assert.equal(
+                  resumedState.maxTurns,
+                  20,
+                  "resume below the saved limit must preserve maxTurns",
+                );
+                assert.equal(
+                  resumedState.turns,
+                  4,
+                  "explicit resume must grant exactly one new turn",
+                );
+                assert.equal(
+                  resumedState.result,
+                  "no turn decision",
+                  "the decisionless resumed turn must stop for the expected reason",
+                );
+                return { divergence: "none" };
+              }),
+          );
+          yield* runMutationRaceVector(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "session_start",
+            (ctx) =>
+              Effect.gen(function* () {
+                const reloadOutcome = yield* sendMidRunPrompt(
+                  ctx.fixture,
+                  "/fixture-reload",
+                  `${ctx.label}: reload prompt`,
+                );
+                if (reloadOutcome.kind === "rejected")
+                  throw reloadOutcome.error;
+                const refused = yield* waitForProbeEvent(
+                  ctx.fixture,
+                  (event) =>
+                    event.type === "reload_result" &&
+                    event.outcome === "rejected",
+                  45_000,
+                  `${ctx.label}: active reload refused`,
+                );
+                assert.equal(
+                  refused.message,
+                  "Wait for the current response to finish before reloading.",
+                );
+                const abortOutcome = Effect.runPromise(
+                  outcome(goalRpcCommand(ctx.fixture, "abort", {}, 60_000)),
+                );
+                yield* waitForProbeEvent(
+                  ctx.fixture,
+                  (event) => event.type === "goal_signal_aborted",
+                  60_000,
+                  `${ctx.label}: cancellation reaches verification`,
+                );
+                writeReleaseFile(
+                  verifyBarrierPaths(ctx.fixture).release,
+                  `${ctx.label}: release`,
+                );
+                const aborted = yield* Effect.promise(() => abortOutcome);
+                if (aborted.kind === "rejected") throw aborted.error;
+                assert.equal(aborted.value.success, true);
+                yield* waitForGoalSettled(
+                  ctx.fixture,
+                  ctx.fixture.acknowledgedSequence,
+                  `${ctx.label}: cancelled settlement`,
+                );
+                toolResultError(
+                  goalToolResults(yield* goalEntriesOf(ctx.fixture)),
+                  /This operation was aborted/u,
+                  `${ctx.label}: cancellation rejects the pending completion`,
+                );
+                yield* promptGoalCommand(
+                  ctx.fixture,
+                  "/fixture-reload",
+                  `${ctx.label}: idle reload`,
+                );
+                assert.equal(
+                  savedGoalEntries(yield* goalEntriesOf(ctx.fixture)).filter(
+                    (entry) => entry.event === "complete",
+                  ).length,
+                  0,
+                  `${ctx.label}: reload after cancellation appends no complete event`,
+                );
+                const settledProbe = readProbeEvents(
+                  ctx.fixture.observerPath,
+                  ctx.label,
+                );
+                const shutdown = settledProbe
+                  .filter((event) => event.type === "session_shutdown")
+                  .at(-1);
+                assert.ok(
+                  shutdown,
+                  `${ctx.label}: the reload must deliver a real session_shutdown`,
+                );
+                assert.equal(stringField(shutdown, "reason"), "reload");
+                const startEvent = settledProbe
+                  .filter((event) => event.type === "session_start")
+                  .at(-1);
+                assert.ok(
+                  startEvent,
+                  `${ctx.label}: the reload must deliver a real session_start`,
+                );
+                assert.equal(
+                  stringField(startEvent, "reason"),
+                  "reload",
+                  "the reload must deliver a real session_start",
+                );
+                const restored = record(
+                  lastSavedGoal(
+                    savedGoalEntries(yield* goalEntriesOf(ctx.fixture)),
+                    `${ctx.label}: restored`,
+                  ).state ?? {},
+                  "restored state",
+                );
+                assert.equal(
+                  restored.status,
+                  "blocked",
+                  "the reload must restore the seeded blocked goal",
+                );
+                return { divergence: "none" };
+              }),
           );
           assert.equal(
-            outcomeData.disposition,
-            "handled",
-            `${ctx.label}: the resume prompt must be handled while parked`,
+            observations.length,
+            3,
+            "clear, resume, and reload use three Pi launches",
           );
-          ctx.fixture.provider.queuePlainStop();
-          writeReleaseFile(
-            verifyBarrierPaths(ctx.fixture).release,
-            `${ctx.label}: release`,
+          writeRunsJournal(`${racesCatalogId}.mutations`, observations);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
           );
-          await ctx.fixture.rpc!.waitFor(
-            (event) => event.type === "agent_settled",
-            {
-              after: ctx.fixture.acknowledgedSequence,
-              signal: ctx.signal,
-              timeoutMs: 15_000,
-            },
-          );
-          assert.equal(
-            savedGoalEntries(await goalEntriesOf(ctx.fixture)).filter(
-              (entry) => entry.event === "complete",
-            ).length,
-            0,
-            "A stale blocked completion cannot complete the resumed goal before its authorized turn settles",
-          );
-          await waitForGoalSettlements(
-            ctx.fixture,
-            ctx.fixture.acknowledgedSequence,
-            2,
-            `${ctx.label}: settlement after resume`,
-          );
-          assertGoalIdle(
-            await goalState(ctx.fixture),
-            `${ctx.label}: resumed turn settled`,
-          );
-          assertRejectedCompletion(
-            await goalEntriesOf(ctx.fixture),
-            ctx.label,
-            /Goal changed while completion was being verified/u,
-            "error",
-          );
-          const resumedState = record(
-            lastSavedGoal(
-              savedGoalEntries(await goalEntriesOf(ctx.fixture)),
-              `${ctx.label}: resumed`,
-            ).state ?? {},
-            "resumed state",
-          );
-          assert.equal(
-            resumedState.status,
-            "paused",
-            "the resumed decisionless turn must pause after settlement",
-          );
-          assert.equal(
-            resumedState.maxTurns,
-            20,
-            "resume below the saved limit must preserve maxTurns",
-          );
-          assert.equal(
-            resumedState.turns,
-            4,
-            "explicit resume must grant exactly one new turn",
-          );
-          assert.equal(
-            resumedState.result,
-            "no turn decision",
-            "the decisionless resumed turn must stop for the expected reason",
-          );
-          return { divergence: "none" };
-        },
-      );
-      await runMutationRaceVector(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "session_start",
-        async (ctx) => {
-          const reloadOutcome = await sendMidRunPrompt(
-            ctx.fixture,
-            "/fixture-reload",
-            `${ctx.label}: reload prompt`,
-          );
-          if (reloadOutcome.kind === "rejected") throw reloadOutcome.error;
-          const refused = await waitForProbeEvent(
-            ctx.fixture,
-            (event) =>
-              event.type === "reload_result" && event.outcome === "rejected",
-            45_000,
-            `${ctx.label}: active reload refused`,
-          );
-          assert.equal(
-            refused.message,
-            "Wait for the current response to finish before reloading.",
-          );
-          const abortOutcome = outcome(
-            goalRpcCommand(ctx.fixture, "abort", {}, 60_000),
-          );
-          await waitForProbeEvent(
-            ctx.fixture,
-            (event) => event.type === "goal_signal_aborted",
-            60_000,
-            `${ctx.label}: cancellation reaches verification`,
-          );
-          writeReleaseFile(
-            verifyBarrierPaths(ctx.fixture).release,
-            `${ctx.label}: release`,
-          );
-          const aborted = await abortOutcome;
-          if (aborted.kind === "rejected") throw aborted.error;
-          assert.equal(aborted.value.success, true);
-          await waitForGoalSettled(
-            ctx.fixture,
-            ctx.fixture.acknowledgedSequence,
-            `${ctx.label}: cancelled settlement`,
-          );
-          toolResultError(
-            goalToolResults(await goalEntriesOf(ctx.fixture)),
-            /This operation was aborted/u,
-            `${ctx.label}: cancellation rejects the pending completion`,
-          );
-          await promptGoalCommand(
-            ctx.fixture,
-            "/fixture-reload",
-            `${ctx.label}: idle reload`,
-          );
-          assert.equal(
-            savedGoalEntries(await goalEntriesOf(ctx.fixture)).filter(
-              (entry) => entry.event === "complete",
-            ).length,
-            0,
-            `${ctx.label}: reload after cancellation appends no complete event`,
-          );
-          const settledProbe = readProbeEvents(
-            ctx.fixture.observerPath,
-            ctx.label,
-          );
-          const shutdown = settledProbe
-            .filter((event) => event.type === "session_shutdown")
-            .at(-1);
-          assert.ok(
-            shutdown,
-            `${ctx.label}: the reload must deliver a real session_shutdown`,
-          );
-          assert.equal(stringField(shutdown, "reason"), "reload");
-          const startEvent = settledProbe
-            .filter((event) => event.type === "session_start")
-            .at(-1);
-          assert.ok(
-            startEvent,
-            `${ctx.label}: the reload must deliver a real session_start`,
-          );
-          assert.equal(
-            stringField(startEvent, "reason"),
-            "reload",
-            "the reload must deliver a real session_start",
-          );
-          const restored = record(
-            lastSavedGoal(
-              savedGoalEntries(await goalEntriesOf(ctx.fixture)),
-              `${ctx.label}: restored`,
-            ).state ?? {},
-            "restored state",
-          );
-          assert.equal(
-            restored.status,
-            "blocked",
-            "the reload must restore the seeded blocked goal",
-          );
-          return { divergence: "none" };
-        },
-      );
-      assert.equal(
-        observations.length,
-        3,
-        "clear, resume, and reload use three Pi launches",
-      );
-      writeRunsJournal(`${racesCatalogId}.mutations`, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-    } catch (error) {
-      failure = error;
-      writeRunsJournal(`${racesCatalogId}.mutations`, observations, {
-        status: "failed",
-      });
-      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${racesCatalogId}: mutation histories failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: "",
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          writeRunsJournal(`${racesCatalogId}.mutations`, observations, {
+            status: "failed",
           });
-        } catch (reportError) {
-          failure = reportError;
+          t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${racesCatalogId}: mutation histories failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: "",
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    } finally {
-      if (
-        artifactDirectory &&
-        existsSync(artifactDirectory) &&
-        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
-      )
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}: mutation cleanup failed`,
+        if (
+          artifactDirectory &&
+          existsSync(artifactDirectory) &&
+          process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+        ) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
           );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${racesCatalogId}: mutation cleanup failed`,
+            );
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${racesCatalogId}: competing model completions record one terminal event`,
   { timeout: 60_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-competing-",
-      );
-      await runAllAtOnceFixture(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "competing-attempts",
-        async (fixture, label, target, seed) => {
-          writeFileSync(target, changedContent);
-          fixture.provider.queueCalls([
-            {
-              name: "killeros_goal_update",
-              args: { status: "complete", evidence: "Whole objective checked" },
-            },
-            {
-              name: "killeros_goal_update",
-              args: { status: "complete", evidence: "Whole objective checked" },
-            },
-          ]);
-          const cursor = fixture.rpc!.currentSequence;
-          await promptOrdinaryRun(
-            fixture,
-            "Verify the deliverable and record completion if the whole objective is done.",
-            `${label}: eligible`,
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-competing-",
           );
-          await waitForGoalSettled(fixture, cursor, `${label}: settlement`);
-          const entries = await goalEntriesOf(fixture);
-          const results = goalToolResults(entries);
+          yield* runAllAtOnceFixture(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "competing-attempts",
+            (fixture, label, target, seed) =>
+              Effect.gen(function* () {
+                writeFileSync(target, changedContent);
+                fixture.provider.queueCalls([
+                  {
+                    name: "killeros_goal_update",
+                    args: {
+                      status: "complete",
+                      evidence: "Whole objective checked",
+                    },
+                  },
+                  {
+                    name: "killeros_goal_update",
+                    args: {
+                      status: "complete",
+                      evidence: "Whole objective checked",
+                    },
+                  },
+                ]);
+                const cursor = fixture.rpc!.currentSequence;
+                yield* promptOrdinaryRun(
+                  fixture,
+                  "Verify the deliverable and record completion if the whole objective is done.",
+                  `${label}: eligible`,
+                );
+                yield* waitForGoalSettled(
+                  fixture,
+                  cursor,
+                  `${label}: settlement`,
+                );
+                const entries = yield* goalEntriesOf(fixture);
+                const results = goalToolResults(entries);
+                assert.equal(
+                  results.filter((result) => !result.isError).length,
+                  1,
+                  `${label}: one fulfilled result`,
+                );
+                assert.equal(
+                  results.filter((result) => result.isError).length,
+                  1,
+                  `${label}: one rejection`,
+                );
+                assert.equal(
+                  results[1]?.isError,
+                  true,
+                  `${label}: the later decision must reject`,
+                );
+                assert.match(
+                  results[1]?.text ?? "",
+                  /no active/iu,
+                  `${label}: the completed goal must reject a second decision`,
+                );
+                const completed = assertCompletedGoal(
+                  entries,
+                  label,
+                  "Whole objective checked",
+                );
+                assert.equal(
+                  completed.objective,
+                  seed.objective,
+                  `${label}: completion must retain the blocked objective`,
+                );
+                assert.equal(
+                  completed.turns,
+                  seed.turns,
+                  `${label}: completion must not grant a goal turn`,
+                );
+                return { fulfilled: results[0]?.text ?? "" };
+              }),
+          );
           assert.equal(
-            results.filter((result) => !result.isError).length,
+            observations.length,
             1,
-            `${label}: one fulfilled result`,
+            "competing model decisions use one Pi launch",
           );
-          assert.equal(
-            results.filter((result) => result.isError).length,
-            1,
-            `${label}: one rejection`,
+          writeRunsJournal(`${racesCatalogId}.competing`, observations);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
           );
-          assert.equal(
-            results[1]?.isError,
-            true,
-            `${label}: the later decision must reject`,
-          );
-          assert.match(
-            results[1]?.text ?? "",
-            /no active/iu,
-            `${label}: the completed goal must reject a second decision`,
-          );
-          const completed = assertCompletedGoal(
-            entries,
-            label,
-            "Whole objective checked",
-          );
-          assert.equal(
-            completed.objective,
-            seed.objective,
-            `${label}: completion must retain the blocked objective`,
-          );
-          assert.equal(
-            completed.turns,
-            seed.turns,
-            `${label}: completion must not grant a goal turn`,
-          );
-          return { fulfilled: results[0]?.text ?? "" };
-        },
-      );
-      assert.equal(
-        observations.length,
-        1,
-        "competing model decisions use one Pi launch",
-      );
-      writeRunsJournal(`${racesCatalogId}.competing`, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-    } catch (error) {
-      failure = error;
-      writeRunsJournal(`${racesCatalogId}.competing`, observations, {
-        status: "failed",
-      });
-      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${racesCatalogId}: competing completions failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: "",
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          writeRunsJournal(`${racesCatalogId}.competing`, observations, {
+            status: "failed",
           });
-        } catch (reportError) {
-          failure = reportError;
+          t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${racesCatalogId}: competing completions failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: "",
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    } finally {
-      if (
-        artifactDirectory &&
-        existsSync(artifactDirectory) &&
-        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
-      )
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}: competing completion cleanup failed`,
+        if (
+          artifactDirectory &&
+          existsSync(artifactDirectory) &&
+          process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+        ) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
           );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${racesCatalogId}: competing completion cleanup failed`,
+            );
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${racesCatalogId}: failed completion append permits same-process retry`,
   { timeout: 90_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-append-retry-",
-      );
-      await runAppendFaultFixture(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "failed-append",
-        "live",
-      );
-      assert.equal(
-        observations.length,
-        1,
-        "the live append and retry history uses one Pi launch",
-      );
-      writeRunsJournal(`${racesCatalogId}.append-retry`, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-    } catch (error) {
-      failure = error;
-      writeRunsJournal(`${racesCatalogId}.append-retry`, observations, {
-        status: "failed",
-      });
-      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${racesCatalogId}: append retry failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: "",
-          });
-        } catch (reportError) {
-          failure = reportError;
-        }
-    } finally {
-      if (
-        artifactDirectory &&
-        existsSync(artifactDirectory) &&
-        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
-      )
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}: append retry artifact cleanup failed`,
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-append-retry-",
           );
+          yield* runAppendFaultFixture(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "failed-append",
+            "live",
+          );
+          assert.equal(
+            observations.length,
+            1,
+            "the live append and retry history uses one Pi launch",
+          );
+          writeRunsJournal(`${racesCatalogId}.append-retry`, observations);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
+          );
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          writeRunsJournal(`${racesCatalogId}.append-retry`, observations, {
+            status: "failed",
+          });
+          t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${racesCatalogId}: append retry failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: "",
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (
+          artifactDirectory &&
+          existsSync(artifactDirectory) &&
+          process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+        ) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
+          );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${racesCatalogId}: append retry artifact cleanup failed`,
+            );
+        }
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 test(
   `${racesCatalogId}: failed completion snapshot permits completion after reopen`,
   { timeout: 100_000 },
-  async (t) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    const observations: LaunchObservation[] = [];
-    let artifactDirectory = "";
-    let failure: unknown;
-    try {
-      artifactDirectory = createArtifactDirectory(
-        "killeros-blocked-goal-append-",
-      );
-      const appendFaultTargets = await runAppendFaultFixture(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "failed-append",
-        "seeded",
-      );
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        const observations: LaunchObservation[] = [];
+        let artifactDirectory = "";
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          artifactDirectory = createArtifactDirectory(
+            "killeros-blocked-goal-append-",
+          );
+          const appendFaultTargets = yield* runAppendFaultFixture(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "failed-append",
+            "seeded",
+          );
 
-      await runRecoveryFixture(
-        t.signal,
-        artifactDirectory,
-        observations,
-        "retry-after-recovery",
-        appendFaultTargets,
-        async (fixture, label, target, seed) => {
-          writeFileSync(target, changedContent);
-          const restoredEntries = savedGoalEntries(
-            await goalEntriesOf(fixture),
+          yield* runRecoveryFixture(
+            t.signal,
+            artifactDirectory,
+            observations,
+            "retry-after-recovery",
+            appendFaultTargets,
+            (fixture, label, target, seed) =>
+              Effect.gen(function* () {
+                writeFileSync(target, changedContent);
+                const restoredEntries = savedGoalEntries(
+                  yield* goalEntriesOf(fixture),
+                );
+                assert.equal(
+                  restoredEntries.at(-1)?.event,
+                  "blocked",
+                  "the recovered session must still last-block",
+                );
+                assert.equal(
+                  restoredEntries.filter((entry) => entry.event === "complete")
+                    .length,
+                  0,
+                  "no complete event can exist after the failed append",
+                );
+                fixture.provider.queueCalls([
+                  {
+                    name: "killeros_goal_update",
+                    args: { status: "complete", evidence: acceptanceEvidence },
+                  },
+                ]);
+                const cursor = fixture.rpc!.currentSequence;
+                yield* promptOrdinaryRun(
+                  fixture,
+                  "The storage recovered; verify the deliverable and record completion.",
+                  `${label}: retry`,
+                );
+                yield* waitForGoalSettled(
+                  fixture,
+                  cursor,
+                  `${label}: settlement`,
+                );
+                const durable = savedGoalEntriesFromSessionFile(
+                  fixture.currentSessionFile,
+                  `${label}: durable after retry`,
+                );
+                assert.equal(
+                  durable.filter((entry) => entry.event === "complete").length,
+                  1,
+                  `${label}: the reopened blocked goal accepts exactly one completion`,
+                );
+                const completed = durable.at(-1)?.state;
+                assert.equal(completed?.status, "complete");
+                assert.equal(completed?.objective, seed.objective);
+                assert.equal(
+                  completed?.turns,
+                  seed.turns,
+                  `${label}: completion after reopen must not grant a goal turn`,
+                );
+                return { recovered: true };
+              }),
           );
-          assert.equal(
-            restoredEntries.at(-1)?.event,
-            "blocked",
-            "the recovered session must still last-block",
-          );
-          assert.equal(
-            restoredEntries.filter((entry) => entry.event === "complete")
-              .length,
-            0,
-            "no complete event can exist after the failed append",
-          );
-          fixture.provider.queueCalls([
-            {
-              name: "killeros_goal_update",
-              args: { status: "complete", evidence: acceptanceEvidence },
-            },
-          ]);
-          const cursor = fixture.rpc!.currentSequence;
-          await promptOrdinaryRun(
-            fixture,
-            "The storage recovered; verify the deliverable and record completion.",
-            `${label}: retry`,
-          );
-          await waitForGoalSettled(fixture, cursor, `${label}: settlement`);
-          const durable = savedGoalEntriesFromSessionFile(
-            fixture.currentSessionFile,
-            `${label}: durable after retry`,
-          );
-          assert.equal(
-            durable.filter((entry) => entry.event === "complete").length,
-            1,
-            `${label}: the reopened blocked goal accepts exactly one completion`,
-          );
-          const completed = durable.at(-1)?.state;
-          assert.equal(completed?.status, "complete");
-          assert.equal(completed?.objective, seed.objective);
-          assert.equal(
-            completed?.turns,
-            seed.turns,
-            `${label}: completion after reopen must not grant a goal turn`,
-          );
-          return { recovered: true };
-        },
-      );
 
-      assert.equal(
-        observations.length,
-        2,
-        "the append and reopen histories use two Pi launches",
-      );
-      writeRunsJournal(`${racesCatalogId}.append-reopen`, observations);
-      assert.deepEqual(
-        evidenceWriteProblems,
-        [],
-        "the evidence journal must be saved",
-      );
-      t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
-    } catch (error) {
-      failure = error;
-      writeRunsJournal(`${racesCatalogId}.append-reopen`, observations, {
-        status: "failed",
-      });
-      t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
-      if (artifactDirectory)
-        try {
-          throwScenarioFailure({
-            directory: artifactDirectory,
-            message: `${racesCatalogId}: append reopen failed`,
-            errors: [
-              error,
-              ...evidenceWriteProblems.map((message) => new Error(message)),
-            ],
-            diagnostics: "",
+          assert.equal(
+            observations.length,
+            2,
+            "the append and reopen histories use two Pi launches",
+          );
+          writeRunsJournal(`${racesCatalogId}.append-reopen`, observations);
+          assert.deepEqual(
+            evidenceWriteProblems,
+            [],
+            "the evidence journal must be saved",
+          );
+          t.diagnostic(`Launch evidence: ${evidenceDirectory}`);
+        });
+        const bodyOutcome = yield* Effect.exit(body);
+        if (Exit.isFailure(bodyOutcome)) {
+          failure = Cause.squash(bodyOutcome.cause);
+          writeRunsJournal(`${racesCatalogId}.append-reopen`, observations, {
+            status: "failed",
           });
-        } catch (reportError) {
-          failure = reportError;
+          t.diagnostic(`Partial launch evidence: ${evidenceDirectory}`);
+          if (artifactDirectory)
+            try {
+              throwScenarioFailure({
+                directory: artifactDirectory,
+                message: `${racesCatalogId}: append reopen failed`,
+                errors: [
+                  failure,
+                  ...evidenceWriteProblems.map((message) => new Error(message)),
+                ],
+                diagnostics: "",
+              });
+            } catch (reportError) {
+              failure = reportError;
+            }
         }
-    } finally {
-      if (
-        artifactDirectory &&
-        existsSync(artifactDirectory) &&
-        process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
-      )
-        try {
-          await removeArtifactDirectory(artifactDirectory);
-        } catch (error) {
-          throw new AggregateError(
-            failure === undefined ? [error] : [failure, error],
-            `${racesCatalogId}: append artifact cleanup failed`,
+        if (
+          artifactDirectory &&
+          existsSync(artifactDirectory) &&
+          process.env.KILLEROS_KEEP_ARTIFACTS !== "1"
+        ) {
+          const cleanupOutcome = yield* Effect.exit(
+            removeArtifactDirectory(artifactDirectory),
           );
+          if (Exit.isFailure(cleanupOutcome))
+            throw new AggregateError(
+              failure === undefined
+                ? [Cause.squash(cleanupOutcome.cause)]
+                : [failure, Cause.squash(cleanupOutcome.cause)],
+              `${racesCatalogId}: append artifact cleanup failed`,
+            );
         }
-    }
-    if (failure !== undefined)
-      throw failure instanceof Error
-        ? failure
-        : new Error(errorText(failure), { cause: failure });
-  },
+        if (failure !== undefined)
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorText(failure), { cause: failure });
+      }),
+    ),
 );
 
 const raceMutationProfiles: Record<
@@ -4718,20 +5000,20 @@ const raceMutationProfiles: Record<
   session_tree: { expectedRequests: 2, settleAfterRelease: true },
 };
 
-async function runMutationRaceVector(
+const runMutationRaceVector = Effect.fnUntraced(function* (
   signal: AbortSignal,
   artifactDirectory: string,
   observations: LaunchObservation[],
   launch: string,
-  runVector: (context: RaceContext) => Promise<RecordValue>,
-): Promise<void> {
+  runVector: (context: RaceContext) => Effect.Effect<RecordValue>,
+) {
   const label = `race-${launch}`;
   const profile = raceMutationProfiles[launch];
   assert.ok(profile, `${label}: every mutation race needs a planned profile`);
   const target = path.join(artifactDirectory, `${label}-target.md`);
   writeFileSync(target, originalContent);
   const seed = raceBlockedState(target);
-  const featureFixture = await createBlockedGoalRpcFixture(
+  const featureFixture: BlockedGoalFixture = yield* createBlockedGoalRpcFixture(
     artifactDirectory,
     label,
     signal,
@@ -4769,16 +5051,16 @@ async function runMutationRaceVector(
     },
   );
   const paths = verifyBarrierPaths(featureFixture);
-  try {
-    await initializeBlockedGoalFixture(featureFixture, label);
-    await parkParkedCompletion(
+  const body = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(featureFixture, label);
+    yield* parkParkedCompletion(
       featureFixture,
       target,
       label,
       "Old snapshot",
       profile.settleAfterRelease,
     );
-    const vectorResult = await runVector({
+    const vectorResult = yield* runVector({
       fixture: featureFixture,
       label,
       target,
@@ -4786,27 +5068,29 @@ async function runMutationRaceVector(
       signal,
     });
     assert.ok(vectorResult, `${label}: vector must return an observation`);
-    const observation = await closeRpcFixture(
+    const observation = yield* closeRpcFixture(
       featureFixture,
       label,
       profile.expectedRequests,
     );
     observations.push(observation);
-    await closeBlockedFixtureCompletely(featureFixture, label, observation);
-  } catch (error) {
+    yield* closeBlockedFixtureCompletely(featureFixture, label, observation);
+  });
+  const bodyOutcome = yield* Effect.exit(body);
+  if (Exit.isFailure(bodyOutcome)) {
     const diagnostics = featureFixture.rpc?.diagnostics() ?? "RPC not started";
-    const cleanup = await failedRpcCleanup(featureFixture, label, {
+    const cleanup = yield* failedRpcCleanup(featureFixture, label, {
       release: paths.release,
       remove: true,
     });
     throw new AggregateError(
-      [error, ...cleanup],
-      `${label}: mutation race failed: ${errorText(error)}\n${diagnostics}`,
+      [Cause.squash(bodyOutcome.cause), ...cleanup],
+      `${label}: mutation race failed: ${errorText(Cause.squash(bodyOutcome.cause))}\n${diagnostics}`,
     );
   }
-}
+});
 
-async function runAllAtOnceFixture(
+const runAllAtOnceFixture = Effect.fnUntraced(function* (
   signal: AbortSignal,
   artifactDirectory: string,
   observations: LaunchObservation[],
@@ -4816,13 +5100,13 @@ async function runAllAtOnceFixture(
     label: string,
     target: string,
     seed: RecordValue,
-  ) => Promise<RecordValue>,
-): Promise<void> {
+  ) => Effect.Effect<RecordValue>,
+) {
   const label = `race-${launch}`;
   const target = path.join(artifactDirectory, `${label}-target.md`);
   writeFileSync(target, originalContent);
   const seed = raceBlockedState(target);
-  const fixture = await createBlockedGoalRpcFixture(
+  const fixture: BlockedGoalFixture = yield* createBlockedGoalRpcFixture(
     artifactDirectory,
     label,
     signal,
@@ -4835,32 +5119,34 @@ async function runAllAtOnceFixture(
       ],
     },
   );
-  try {
-    await initializeBlockedGoalFixture(fixture, label);
-    await runVector(fixture, label, target, seed);
-    const observation = await closeRpcFixture(fixture, label, 2);
+  const body = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(fixture, label);
+    yield* runVector(fixture, label, target, seed);
+    const observation = yield* closeRpcFixture(fixture, label, 2);
     observations.push(observation);
-    await closeBlockedFixtureCompletely(fixture, label, observation);
-  } catch (error) {
-    const cleanup = await failedRpcCleanup(fixture, label, { remove: true });
+    yield* closeBlockedFixtureCompletely(fixture, label, observation);
+  });
+  const bodyOutcome = yield* Effect.exit(body);
+  if (Exit.isFailure(bodyOutcome)) {
+    const cleanup = yield* failedRpcCleanup(fixture, label, { remove: true });
     throw new AggregateError(
-      [error, ...cleanup],
+      [Cause.squash(bodyOutcome.cause), ...cleanup],
       `${label}: competing attempts failed\n${fixture.rpc?.diagnostics() ?? "RPC not started"}`,
     );
   }
-}
+});
 
-async function runParkedShutdownFixture(
+const runParkedShutdownFixture = Effect.fnUntraced(function* (
   signal: AbortSignal,
   artifactDirectory: string,
   observations: LaunchObservation[],
   divergences: string[],
-): Promise<RecoveryTargets> {
+) {
   const label = "race-parked-shutdown";
   const target = path.join(artifactDirectory, `${label}-target.md`);
   writeFileSync(target, originalContent);
   const seed = raceBlockedState(target);
-  const featureFixture = await createBlockedGoalRpcFixture(
+  const featureFixture: BlockedGoalFixture = yield* createBlockedGoalRpcFixture(
     artifactDirectory,
     label,
     signal,
@@ -4898,24 +5184,26 @@ async function runParkedShutdownFixture(
     },
   );
   const paths = verifyBarrierPaths(featureFixture);
-  try {
-    await initializeBlockedGoalFixture(featureFixture, label);
-    await parkParkedCompletion(
+  const body = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(featureFixture, label);
+    yield* parkParkedCompletion(
       featureFixture,
       target,
       label,
       "Old snapshot",
       false,
     );
-    const closeOutcome = outcome(featureFixture.rpc!.close(90_000));
-    await waitForProbeEvent(
+    const closeOutcome = Effect.runPromise(
+      outcome(Effect.promise(() => featureFixture.rpc!.close(90_000))),
+    );
+    yield* waitForProbeEvent(
       featureFixture,
       (event) => event.type === "goal_signal_aborted",
       60_000,
       `${label}: quit cancels the parked verification`,
     );
     writeReleaseFile(paths.release, `${label}: release`);
-    await waitForProbeEvent(
+    yield* waitForProbeEvent(
       featureFixture,
       (event) => event.type === "session_shutdown",
       60_000,
@@ -4929,7 +5217,7 @@ async function runParkedShutdownFixture(
       `${label}: the probe must record the quit teardown`,
     );
     assert.equal(stringField(lastShutdown, "reason"), "quit");
-    const closeResult = await closeOutcome;
+    const closeResult = yield* Effect.promise(() => closeOutcome);
     if (closeResult.kind === "rejected") throw closeResult.error;
     assert.equal(
       closeResult.value.forced,
@@ -4985,37 +5273,40 @@ async function runParkedShutdownFixture(
       exitCode: closeResult.value.exit.code,
     };
     observations.push(observation);
-    await featureFixture.provider.close();
-    await closeBlockedFixtureCompletely(featureFixture, label, observation);
+    yield* featureFixture.provider.close();
+    yield* closeBlockedFixtureCompletely(featureFixture, label, observation);
     return { sessionFile: reopenSessionFile, label };
-  } catch (error) {
-    const cleanup = await failedRpcCleanup(featureFixture, label, {
+  });
+  const bodyOutcome = yield* Effect.exit(body);
+  if (Exit.isFailure(bodyOutcome)) {
+    const cleanup = yield* failedRpcCleanup(featureFixture, label, {
       release: paths.release,
       remove: true,
     });
     throw new AggregateError(
-      [error, ...cleanup],
+      [Cause.squash(bodyOutcome.cause), ...cleanup],
       `${label}: parked shutdown failed\n${featureFixture.rpc?.diagnostics() ?? "RPC not started"}`,
     );
   }
-}
+  return bodyOutcome.value;
+});
 
 type RecoveryTargets = { sessionFile: string; label: string };
 
-async function runAppendFaultFixture(
+const runAppendFaultFixture = Effect.fnUntraced(function* (
   signal: AbortSignal,
   artifactDirectory: string,
   observations: LaunchObservation[],
   launch: string,
   history: "live" | "seeded",
-): Promise<RecoveryTargets> {
+) {
   const label = `race-${launch}`;
   const target = path.join(artifactDirectory, `${label}-target.md`);
   writeFileSync(target, originalContent);
   const seededState =
     history === "seeded" ? raceBlockedState(target) : undefined;
   const faultAck = path.join(artifactDirectory, label, "append-fault-ack.json");
-  const fixture = await createBlockedGoalRpcFixture(
+  const fixture: BlockedGoalFixture = yield* createBlockedGoalRpcFixture(
     artifactDirectory,
     label,
     signal,
@@ -5044,21 +5335,21 @@ async function runAppendFaultFixture(
       },
     },
   );
-  try {
-    await initializeBlockedGoalFixture(
+  const body = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(
       fixture,
       label,
       history === "live" ? 0 : 1,
     );
     if (history === "live")
-      await blockGoalThroughRealTurns(
+      yield* blockGoalThroughRealTurns(
         fixture,
         label,
         signal,
         `Fix \`${target}\``,
       );
     const seed = seededState ?? blockGoalState(fixture);
-    const originalEntries = await goalEntriesOf(fixture);
+    const originalEntries = yield* goalEntriesOf(fixture);
     const continuationMessages = (entries: RecordValue[]) =>
       entries.filter(
         (entry) =>
@@ -5080,13 +5371,13 @@ async function runAppendFaultFixture(
     ]);
     writeFileSync(target, changedContent);
     const faultCursor = fixture.rpc!.currentSequence;
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       fixture,
       "Verify the deliverable and record completion if the whole objective is done.",
       `${label}: eligible`,
     );
-    await waitForGoalSettled(fixture, faultCursor, `${label}: settlement`);
-    const failedEntries = await goalEntriesOf(fixture);
+    yield* waitForGoalSettled(fixture, faultCursor, `${label}: settlement`);
+    const failedEntries = yield* goalEntriesOf(fixture);
     toolResultError(
       goalToolResults(failedEntries),
       /Session storage unavailable/u,
@@ -5145,12 +5436,12 @@ async function runAppendFaultFixture(
         args: { status: "complete", evidence: retryEvidence },
       },
     ]);
-    await promptOrdinaryRun(
+    yield* promptOrdinaryRun(
       fixture,
       "Storage recovered; recheck the same blocked objective and record completion.",
       `${label}: same-process retry`,
     );
-    await waitForGoalSettled(
+    yield* waitForGoalSettled(
       fixture,
       retryCursor,
       `${label}: same-process retry settlement`,
@@ -5177,7 +5468,7 @@ async function runAppendFaultFixture(
       record(completed?.lastDecision, `${label}: retry decision`).evidence,
       retryEvidence,
     );
-    const retryEntries = await goalEntriesOf(fixture);
+    const retryEntries = yield* goalEntriesOf(fixture);
     const results = goalToolResults(retryEntries).slice(resultsBeforeFault);
     assert.equal(
       results.length,
@@ -5193,24 +5484,27 @@ async function runAppendFaultFixture(
       expectedContinuations,
       `${label}: failure and retry must not grant another goal turn`,
     );
-    const observation = await closeRpcFixture(
+    const observation = yield* closeRpcFixture(
       fixture,
       label,
       history === "live" ? 10 : 4,
     );
     observations.push(observation);
-    await closeBlockedFixtureCompletely(fixture, label, observation);
+    yield* closeBlockedFixtureCompletely(fixture, label, observation);
     return { sessionFile: reopenSessionFile, label };
-  } catch (error) {
-    const cleanup = await failedRpcCleanup(fixture, label, { remove: true });
+  });
+  const bodyOutcome = yield* Effect.exit(body);
+  if (Exit.isFailure(bodyOutcome)) {
+    const cleanup = yield* failedRpcCleanup(fixture, label, { remove: true });
     throw new AggregateError(
-      [error, ...cleanup],
+      [Cause.squash(bodyOutcome.cause), ...cleanup],
       `${label}: append fault failed\n${fixture.rpc?.diagnostics() ?? "RPC not started"}`,
     );
   }
-}
+  return bodyOutcome.value;
+});
 
-async function runRecoveryFixture(
+const runRecoveryFixture = Effect.fnUntraced(function* (
   signal: AbortSignal,
   artifactDirectory: string,
   observations: LaunchObservation[],
@@ -5221,8 +5515,8 @@ async function runRecoveryFixture(
     label: string,
     target: string,
     seed: RecordValue,
-  ) => Promise<RecordValue>,
-): Promise<void> {
+  ) => Effect.Effect<RecordValue>,
+) {
   const label = `race-${launch}`;
   const target = path.join(artifactDirectory, `${source.label}-target.md`);
   assert.equal(
@@ -5235,38 +5529,40 @@ async function runRecoveryFixture(
     `${label}: reopen durable`,
   );
   const seed = durable.at(-1)?.state ?? {};
-  const fixture = await createReopenedFixture(
+  const fixture: BlockedGoalFixture = yield* createReopenedFixture(
     artifactDirectory,
     label,
     source.sessionFile,
     signal,
   );
-  try {
-    await initializeBlockedGoalFixture(fixture, label, durable.length);
-    await runVector(fixture, label, target, seed);
-    const observation = await closeRpcFixture(fixture, label, 2);
+  const body = Effect.gen(function* () {
+    yield* initializeBlockedGoalFixture(fixture, label, durable.length);
+    yield* runVector(fixture, label, target, seed);
+    const observation = yield* closeRpcFixture(fixture, label, 2);
     observations.push(observation);
-    await closeBlockedFixtureCompletely(fixture, label, observation);
-  } catch (error) {
-    const cleanup = await failedRpcCleanup(fixture, label, { remove: true });
+    yield* closeBlockedFixtureCompletely(fixture, label, observation);
+  });
+  const bodyOutcome = yield* Effect.exit(body);
+  if (Exit.isFailure(bodyOutcome)) {
+    const cleanup = yield* failedRpcCleanup(fixture, label, { remove: true });
     throw new AggregateError(
-      [error, ...cleanup],
-      `${label}: recovery failed: ${errorText(error)}\n${fixture.rpc?.diagnostics() ?? "RPC not started"}`,
+      [Cause.squash(bodyOutcome.cause), ...cleanup],
+      `${label}: recovery failed: ${errorText(Cause.squash(bodyOutcome.cause))}\n${fixture.rpc?.diagnostics() ?? "RPC not started"}`,
     );
   }
-}
+});
 
-async function createReopenedFixture(
+const createReopenedFixture = Effect.fnUntraced(function* (
   parentDirectory: string,
   label: string,
   sessionFile: string,
   signal: AbortSignal,
-): Promise<BlockedGoalFixture> {
+) {
   const directory = path.join(parentDirectory, label);
   let ownsDirectory = false;
   let provider: LocalProvider | undefined;
   let rpc: PiRpcProcess | undefined;
-  try {
+  const setup = Effect.gen(function* () {
     mkdirSync(directory);
     ownsDirectory = true;
     const agent = path.join(directory, "agent");
@@ -5275,9 +5571,10 @@ async function createReopenedFixture(
     mkdirSync(agent);
     mkdirSync(project);
     mkdirSync(temporary);
-    provider = new LocalProvider();
-    await provider.listen();
-    writeProviderCatalog(agent, provider);
+    const createdProvider = new LocalProvider();
+    provider = createdProvider;
+    yield* createdProvider.listen();
+    writeProviderCatalog(agent, createdProvider);
     const observerPath = path.join(directory, "probe-observer.jsonl");
     const environment = buildFixtureEnvironment(directory, agent, temporary);
     environment.KILLEROS_BLOCKED_GOAL_OBSERVER = observerPath;
@@ -5307,29 +5604,39 @@ async function createReopenedFixture(
       "--extension",
       probePath,
     ];
-    rpc = new PiRpcProcess({
+    const createdRpc = new PiRpcProcess({
       cliPath: repositoryCliPath,
       cwd: project,
       env: environment,
       args,
     });
+    rpc = createdRpc;
     return {
       directory,
       project,
       sessionFile,
       currentSessionFile: sessionFile,
-      provider,
-      rpc,
+      provider: createdProvider,
+      rpc: createdRpc,
       batches: [],
       acknowledgedSequence: 0,
       observerPath,
       signal,
     };
-  } catch (error) {
+  });
+  const setupOutcome = yield* Effect.exit(setup);
+  if (Exit.isFailure(setupOutcome)) {
+    const error = Cause.squash(setupOutcome.cause);
     const cleanup: unknown[] = [];
     if (rpc) {
-      try {
-        const closed = await rpc.close();
+      const currentRpc = rpc;
+      const closedOutcome = yield* Effect.exit(
+        Effect.promise(() => currentRpc.close()),
+      );
+      if (Exit.isFailure(closedOutcome)) {
+        cleanup.push(Cause.squash(closedOutcome.cause));
+      } else {
+        const closed = closedOutcome.value;
         if (
           closed.forced ||
           closed.treeCleanupError !== undefined ||
@@ -5342,25 +5649,23 @@ async function createReopenedFixture(
             ),
           );
         }
-      } catch (closeError) {
-        cleanup.push(closeError);
       }
     }
-    if (provider)
-      try {
-        await provider.close();
-      } catch (closeError) {
-        cleanup.push(closeError);
-      }
-    if (ownsDirectory)
-      try {
-        await removeDirectoryNow(directory);
-      } catch (cleanupError) {
-        cleanup.push(cleanupError);
-      }
+    if (provider) {
+      const currentProvider = provider;
+      const providerOutcome = yield* Effect.exit(currentProvider.close());
+      if (Exit.isFailure(providerOutcome))
+        cleanup.push(Cause.squash(providerOutcome.cause));
+    }
+    if (ownsDirectory) {
+      const removeOutcome = yield* Effect.exit(removeDirectoryNow(directory));
+      if (Exit.isFailure(removeOutcome))
+        cleanup.push(Cause.squash(removeOutcome.cause));
+    }
     throw new AggregateError(
       [error, ...cleanup],
       `${label}: reopened fixture setup failed`,
     );
   }
-}
+  return setupOutcome.value;
+});
