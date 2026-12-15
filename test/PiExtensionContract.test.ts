@@ -302,27 +302,25 @@ test(
             cwd: project,
             env,
           });
+          const probe = capability;
           yield* Effect.promise(() =>
-            capability.waitForScreen(
-              (screen) => screen.includes("READY:100x30"),
-              { signal: t.signal },
-            ),
+            probe.waitForScreen((screen) => screen.includes("READY:100x30"), {
+              signal: t.signal,
+            }),
           );
-          capability.resize(80, 24);
+          probe.resize(80, 24);
           yield* Effect.promise(() =>
-            capability.waitForScreen(
-              (screen) => screen.includes("RESIZE:80x24"),
-              { signal: t.signal },
-            ),
+            probe.waitForScreen((screen) => screen.includes("RESIZE:80x24"), {
+              signal: t.signal,
+            }),
           );
-          capability.write("PING");
+          probe.write("PING");
           screens.capability = yield* Effect.promise(() =>
-            capability.waitForScreen(
-              (screen) => screen.includes("INPUT:80x24"),
-              { signal: t.signal },
-            ),
+            probe.waitForScreen((screen) => screen.includes("INPUT:80x24"), {
+              signal: t.signal,
+            }),
           );
-          assert.deepEqual(yield* Effect.promise(() => capability.close()), {
+          assert.deepEqual(yield* Effect.promise(() => probe.close()), {
             code: 0,
             forced: false,
           });
@@ -432,8 +430,9 @@ test(
               PI_TELEMETRY: "0",
             },
           });
+          const activeTerminal = terminal;
           screens.startup = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("KillerOS") &&
                 screen.includes("local killeros terminal"),
@@ -441,31 +440,31 @@ test(
             ),
           );
           yield* Effect.promise(() =>
-            terminal.submitEditorText("terminal single question", {
+            activeTerminal.submitEditorText("terminal single question", {
               signal: t.signal,
             }),
           );
           screens.singleBeforeResize = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("Resize question") &&
                 screen.includes("Second choice"),
               { signal: t.signal },
             ),
           );
-          const beforeResize = terminal.sequence;
-          terminal.resize(80, 24);
+          const beforeResize = activeTerminal.sequence;
+          activeTerminal.resize(80, 24);
           screens.singleAfterResize = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("Resize question") &&
                 screen.includes("Second choice"),
               { signal: t.signal, after: beforeResize },
             ),
           );
-          terminal.write("\x1b[B\x1b[13u");
+          activeTerminal.write("\x1b[B\x1b[13u");
           yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) => screen.includes("Single interaction done"),
               { signal: t.signal },
             ),
@@ -473,30 +472,30 @@ test(
           assert.deepEqual(faults, []);
           assert.equal(requests.length, 2);
           yield* Effect.promise(() =>
-            terminal.submitEditorText("terminal cancel question", {
+            activeTerminal.submitEditorText("terminal cancel question", {
               signal: t.signal,
             }),
           );
           yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("Cancel partial question") &&
                 screen.includes("Selected 0"),
               { signal: t.signal },
             ),
           );
-          terminal.write("\x1b[13u");
+          activeTerminal.write("\x1b[13u");
           screens.partialSelection = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("Selected 1") &&
                 screen.includes("[x] First choice"),
               { signal: t.signal },
             ),
           );
-          terminal.write("\x1b");
+          activeTerminal.write("\x1b");
           screens.cancelled = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("Cancellation interaction done") &&
                 !screen.includes("Selected 1"),
@@ -505,25 +504,25 @@ test(
           );
           assert.deepEqual(faults, []);
           assert.equal(requests.length, 4);
-          terminal.write("\x1b[200~alpha\nbeta\x1b[201~");
+          activeTerminal.write("\x1b[200~alpha\nbeta\x1b[201~");
           yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) => screen.includes("alpha") && screen.includes("beta"),
               { signal: t.signal },
             ),
           );
-          terminal.write("\x1b[A\x01edited ");
+          activeTerminal.write("\x1b[A\x01edited ");
           screens.editor = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("edited alpha") && screen.includes("beta"),
               { signal: t.signal },
             ),
           );
-          const beforeScroll = terminal.sequence;
-          terminal.write("\x1b[5~");
+          const beforeScroll = activeTerminal.sequence;
+          activeTerminal.write("\x1b[5~");
           screens.pageUp = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("Jump to latest message") &&
                 screen.includes("edited alpha") &&
@@ -531,9 +530,9 @@ test(
               { signal: t.signal, after: beforeScroll },
             ),
           );
-          terminal.write("\x1bt");
+          activeTerminal.write("\x1bt");
           screens.customTop = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("terminal single question") &&
                 screen.includes("KillerOS") &&
@@ -542,9 +541,9 @@ test(
               { signal: t.signal },
             ),
           );
-          terminal.write("\x1b[1;5F");
+          activeTerminal.write("\x1b[1;5F");
           screens.bottom = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) =>
                 screen.includes("Cancellation interaction done") &&
                 screen.includes("edited alpha") &&
@@ -552,17 +551,20 @@ test(
               { signal: t.signal },
             ),
           );
-          terminal.write("\x1b[13u");
+          activeTerminal.write("\x1b[13u");
           screens.submitted = yield* Effect.promise(() =>
-            terminal.waitForScreen(
+            activeTerminal.waitForScreen(
               (screen) => screen.includes("Editor interaction done"),
               { signal: t.signal },
             ),
           );
-          assert.deepEqual(yield* Effect.promise(() => terminal.close()), {
-            code: 0,
-            forced: false,
-          });
+          assert.deepEqual(
+            yield* Effect.promise(() => activeTerminal.close()),
+            {
+              code: 0,
+              forced: false,
+            },
+          );
           cleanup.push("installed Pi terminal exited normally");
           const savedEntries: unknown[] = readFileSync(sessionFile, "utf8")
             .trim()
@@ -1236,8 +1238,9 @@ test(
             cwd: projectDirectory,
             env: piEnv,
           });
+          const startupProcess = startupFailureProcess;
           const startupFailure = yield* Effect.promise(() =>
-            startupFailureProcess.close(),
+            startupProcess.close(),
           );
           cleanupResults.push(
             `missing CLI control: code=${startupFailure.exit.code}, forced=${startupFailure.forced}`,
@@ -1253,7 +1256,7 @@ test(
             "A missing CLI must fail instead of looking like a successful startup",
           );
           assert.equal(startupFailure.exit.signal, null);
-          const startupDiagnostics = startupFailureProcess.diagnostics();
+          const startupDiagnostics = startupProcess.diagnostics();
           assert.ok(
             startupDiagnostics.length <= 32 * 1024,
             "Startup failure diagnostics must remain bounded",
@@ -1266,9 +1269,10 @@ test(
             cwd: projectDirectory,
             env: piEnv,
           });
+          const initialProcess = firstProcess;
           const firstState = rpcData(
             yield* Effect.promise(() =>
-              firstProcess.command("get_state", {}, { signal: t.signal }),
+              initialProcess.command("get_state", {}, { signal: t.signal }),
             ),
           );
           assert.equal(firstState.isStreaming, false);
@@ -1280,7 +1284,7 @@ test(
             path.resolve(sessionFile),
           );
           const commandResponse = yield* Effect.promise(() =>
-            firstProcess.command("get_commands", {}, { signal: t.signal }),
+            initialProcess.command("get_commands", {}, { signal: t.signal }),
           );
           const registeredCommands = rpcData(commandResponse).commands;
           assert.ok(isUnknownArray(registeredCommands));
@@ -1294,9 +1298,9 @@ test(
             "The installed package must register its public /goal command",
           );
 
-          const goalRunSequence = firstProcess.currentSequence;
+          const goalRunSequence = initialProcess.currentSequence;
           const goalCommand = yield* Effect.promise(() =>
-            firstProcess.command(
+            initialProcess.command(
               "prompt",
               { message: `/goal ${objective}` },
               { signal: t.signal, timeoutMs: 30_000 },
@@ -1308,11 +1312,14 @@ test(
             "Pi must route /goal through its public command handler",
           );
           yield* Effect.promise(() =>
-            firstProcess.waitFor((record) => record.type === "agent_settled", {
-              after: goalRunSequence,
-              timeoutMs: 45_000,
-              signal: t.signal,
-            }),
+            initialProcess.waitFor(
+              (record) => record.type === "agent_settled",
+              {
+                after: goalRunSequence,
+                timeoutMs: 45_000,
+                signal: t.signal,
+              },
+            ),
           );
           assert.equal(
             providerRequests.length,
@@ -1329,7 +1336,7 @@ test(
           );
 
           const messagesResponse = yield* Effect.promise(() =>
-            firstProcess.command("get_messages", {}, { signal: t.signal }),
+            initialProcess.command("get_messages", {}, { signal: t.signal }),
           );
           const messages = rpcData(messagesResponse).messages;
           assert.ok(isUnknownArray(messages));
@@ -1377,7 +1384,9 @@ test(
           assert.equal(firstSavedGoal.state.lastDecision?.kind, "complete");
 
           yield* waitForProviderIdle();
-          const firstClose = yield* Effect.promise(() => firstProcess.close());
+          const firstClose = yield* Effect.promise(() =>
+            initialProcess.close(),
+          );
           cleanupResults.push(
             `initial CLI: code=${firstClose.exit.code}, signal=${firstClose.exit.signal}, forced=${firstClose.forced}`,
           );
@@ -1395,9 +1404,10 @@ test(
             cwd: projectDirectory,
             env: piEnv,
           });
+          const reopenedCli = reopenedProcess;
           const restoredState = rpcData(
             yield* Effect.promise(() =>
-              reopenedProcess.command("get_state", {}, { signal: t.signal }),
+              reopenedCli.command("get_state", {}, { signal: t.signal }),
             ),
           );
           assert.equal(
@@ -1419,9 +1429,9 @@ test(
             "Reopening and inspecting the saved state must not call the model",
           );
 
-          const statusSequence = reopenedProcess.currentSequence;
+          const statusSequence = reopenedCli.currentSequence;
           const statusCommand = yield* Effect.promise(() =>
-            reopenedProcess.command(
+            reopenedCli.command(
               "prompt",
               { message: "/goal" },
               { signal: t.signal },
@@ -1429,7 +1439,7 @@ test(
           );
           assert.equal(rpcData(statusCommand).disposition, "handled");
           const statusNotification = yield* Effect.promise(() =>
-            reopenedProcess.waitFor(
+            reopenedCli.waitFor(
               (record) =>
                 record.type === "extension_ui_request" &&
                 record.method === "notify" &&
@@ -1458,9 +1468,9 @@ test(
           );
 
           holdNextRequest = true;
-          const cancellationSequence = reopenedProcess.currentSequence;
+          const cancellationSequence = reopenedCli.currentSequence;
           const heldPrompt = yield* Effect.promise(() =>
-            reopenedProcess.command(
+            reopenedCli.command(
               "prompt",
               {
                 message:
@@ -1481,7 +1491,7 @@ test(
           );
           assert.deepEqual(unexpectedRequests, []);
           const abortResponse = yield* Effect.promise(() =>
-            reopenedProcess.command(
+            reopenedCli.command(
               "abort",
               {},
               { signal: t.signal, timeoutMs: 15_000 },
@@ -1493,7 +1503,7 @@ test(
             "Pi must accept the abort while provider work is held",
           );
           const abortedRun = yield* Effect.promise(() =>
-            reopenedProcess.waitFor(
+            reopenedCli.waitFor(
               (record) =>
                 record.type === "agent_end" &&
                 isUnknownArray(record.messages) &&
@@ -1511,19 +1521,16 @@ test(
           );
           assert.equal(abortedRun.type, "agent_end");
           yield* Effect.promise(() =>
-            reopenedProcess.waitFor(
-              (record) => record.type === "agent_settled",
-              {
-                after: cancellationSequence,
-                timeoutMs: 10_000,
-                signal: t.signal,
-              },
-            ),
+            reopenedCli.waitFor((record) => record.type === "agent_settled", {
+              after: cancellationSequence,
+              timeoutMs: 10_000,
+              signal: t.signal,
+            }),
           );
           assert.equal(
             rpcData(
               yield* Effect.promise(() =>
-                reopenedProcess.command("get_state", {}, { signal: t.signal }),
+                reopenedCli.command("get_state", {}, { signal: t.signal }),
               ),
             ).isStreaming,
             false,
@@ -1536,9 +1543,9 @@ test(
           );
 
           expectUnexpectedRequest = true;
-          const unexpectedSequence = reopenedProcess.currentSequence;
+          const unexpectedSequence = reopenedCli.currentSequence;
           const unexpectedPrompt = yield* Effect.promise(() =>
-            reopenedProcess.command(
+            reopenedCli.command(
               "prompt",
               { message: "Exercise the unexpected-provider-request control" },
               {
@@ -1549,7 +1556,7 @@ test(
           );
           assert.equal(rpcData(unexpectedPrompt).disposition, "started");
           const failedRun = yield* Effect.promise(() =>
-            reopenedProcess.waitFor(
+            reopenedCli.waitFor(
               (record) =>
                 record.type === "agent_end" &&
                 isUnknownArray(record.messages) &&
@@ -1578,14 +1585,11 @@ test(
             "The deliberately unexpected model request must produce a visible provider error",
           );
           yield* Effect.promise(() =>
-            reopenedProcess.waitFor(
-              (record) => record.type === "agent_settled",
-              {
-                after: unexpectedSequence,
-                timeoutMs: 10_000,
-                signal: t.signal,
-              },
-            ),
+            reopenedCli.waitFor((record) => record.type === "agent_settled", {
+              after: unexpectedSequence,
+              timeoutMs: 10_000,
+              signal: t.signal,
+            }),
           );
           assert.equal(providerRequests.length, 4);
           assert.equal(expectedFaultRequests.length, 1);
@@ -1594,7 +1598,7 @@ test(
             /Unexpected extra model request #4/u,
           );
           assert.deepEqual(unexpectedRequests, []);
-          const boundedDiagnostics = reopenedProcess.diagnostics();
+          const boundedDiagnostics = reopenedCli.diagnostics();
           assert.ok(
             boundedDiagnostics.length <= 32 * 1024,
             "CLI diagnostics must remain within their character limit",
@@ -1619,9 +1623,7 @@ test(
           }
           const earlyCloseOutcome = yield* Effect.exit(
             Effect.gen(function* () {
-              reopenedClose = yield* Effect.promise(() =>
-                reopenedProcess.close(),
-              );
+              reopenedClose = yield* Effect.promise(() => reopenedCli.close());
               cleanupResults.push(
                 `reopened CLI: code=${reopenedClose.exit.code}, signal=${reopenedClose.exit.signal}, forced=${reopenedClose.forced}`,
               );
