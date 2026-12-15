@@ -39,6 +39,14 @@ const lists: Record<string, { text: string; status: string }[]> = {
     { text: "Inspect the parser", status: "running" },
     { text: "Build the fix", status: "running" },
   ],
+  TLLONG: Array.from({ length: 12 }, (_, index) => ({
+    text: `Step ${index + 1}`,
+    status: index < 11 ? "completed" : "running",
+  })),
+  TLNEWLINE: [
+    { text: "First line\n\n\nLast line", status: "running" },
+    { text: "Following step", status: "pending" },
+  ],
 };
 const handoffDocument = [
   "Objective",
@@ -79,7 +87,9 @@ function reply(body: JsonObject, contextTokens: number | undefined): string {
   let delta: JsonObject = { content: "Work recorded." };
   let finish = "stop";
   let usage: JsonObject | undefined;
-  const token = /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD)\b/u.exec(lastText)?.[1];
+  const token = /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE)\b/u.exec(
+    lastText,
+  )?.[1];
   if (!Array.isArray(body.tools) || body.tools.length === 0)
     delta = {
       content: /continuation documents/u.test(all)
@@ -336,6 +346,52 @@ const showsV2 = (screen: string) =>
   screen.includes("✓ Inspect the parser") &&
   screen.includes("● Build the fix") &&
   screen.includes("○ Verify the release");
+
+test(
+  "a long Task list keeps the running step visible without truncation",
+  { timeout: 120_000 },
+  async (t) => {
+    await withTerminal(t, {}, async (_terminal, send) => {
+      const screen = await send(
+        "TLLONG",
+        (value) =>
+          value.includes("Task list 11/12") &&
+          value.includes("● Step 12") &&
+          value.includes("… 4 earlier steps"),
+      );
+      assert.ok(screen.includes("Task list 11/12"), screen);
+      assert.ok(screen.includes("● Step 12"), screen);
+      assert.ok(screen.includes("… 4 earlier steps"), screen);
+      assert.ok(!screen.includes("widget truncated"), screen);
+    });
+  },
+);
+
+test(
+  "a Task list step with newlines stays on one row",
+  { timeout: 120_000 },
+  async (t) => {
+    await withTerminal(t, {}, async (_terminal, send) => {
+      const screen = await send(
+        "TLNEWLINE",
+        (value) =>
+          value
+            .split("\n")
+            .some((line) => line.includes("● First line Last line")) &&
+          value.split("\n").some((line) => line.includes("○ Following step")),
+      );
+      const lines = screen.split("\n");
+      assert.ok(
+        lines.some((line) => line.includes("● First line Last line")),
+        screen,
+      );
+      assert.ok(
+        lines.some((line) => line.includes("○ Following step")),
+        screen,
+      );
+    });
+  },
+);
 
 test(
   "TUI shows the latest Task list above the editor and restores it after reload",

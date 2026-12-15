@@ -4,6 +4,11 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the running, next pending, or last step of a long Task list visible, replacing hidden steps with earlier and later counts instead of letting Pi truncate the widget.
+- Show whitespace and newlines inside a Task list step as a single space so every step stays on one row.
+
 ## [4.2.1] - 2026-12-13
 
 ### Changed

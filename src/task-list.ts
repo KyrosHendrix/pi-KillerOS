@@ -9,6 +9,7 @@ import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export const TASK_LIST_TOOL = "killeros_task_list";
 const WIDGET_KEY = "killeros-task-list";
+const MAX_TASK_LIST_ROWS = 9;
 
 const TaskListDetails = Schema.Struct({
   steps: Schema.Array(
@@ -61,6 +62,45 @@ const latestTaskList = (ctx: ExtensionContext) =>
     return latest;
   });
 
+type TaskListStep = TaskListDetails["steps"][number];
+type TaskListRow =
+  | { readonly kind: "step"; readonly step: TaskListStep }
+  | { readonly kind: "summary"; readonly text: string };
+
+function selectTaskListRows(
+  steps: readonly TaskListStep[],
+): readonly TaskListRow[] {
+  if (steps.length <= MAX_TASK_LIST_ROWS)
+    return steps.map((step) => ({ kind: "step", step }));
+  const running = steps.findIndex((step) => step.status === "running");
+  const pending = steps.findIndex((step) => step.status === "pending");
+  const focus =
+    running !== -1 ? running : pending !== -1 ? pending : steps.length - 1;
+  const centeredRows = MAX_TASK_LIST_ROWS - 2;
+  let start = Math.max(
+    0,
+    Math.min(focus - Math.floor(centeredRows / 2), steps.length - centeredRows),
+  );
+  let end = start + centeredRows;
+  if (start === 0) end = Math.min(steps.length, MAX_TASK_LIST_ROWS - 1);
+  else if (end === steps.length)
+    start = Math.max(0, end - (MAX_TASK_LIST_ROWS - 1));
+  const rows: TaskListRow[] = [];
+  if (start > 0)
+    rows.push({
+      kind: "summary",
+      text: `… ${start} earlier ${start === 1 ? "step" : "steps"}`,
+    });
+  for (const step of steps.slice(start, end)) rows.push({ kind: "step", step });
+  const later = steps.length - end;
+  if (later > 0)
+    rows.push({
+      kind: "summary",
+      text: `… ${later} later ${later === 1 ? "step" : "steps"}`,
+    });
+  return rows;
+}
+
 const showTaskList = (
   ctx: ExtensionContext,
   list: Option.Option<TaskListDetails>,
@@ -78,11 +118,14 @@ const showTaskList = (
       WIDGET_KEY,
       [
         theme.fg("muted", `Task list ${done}/${steps.length}`),
-        ...steps.map((step) => {
-          const text = safeTerminalText(step.text);
-          if (step.status === "completed")
+        ...selectTaskListRows(steps).map((row) => {
+          if (row.kind === "summary") return theme.fg("muted", row.text);
+          const text = safeTerminalText(row.step.text)
+            .replace(/\s+/gu, " ")
+            .trim();
+          if (row.step.status === "completed")
             return `${theme.fg("success", "✓")} ${theme.fg("dim", text)}`;
-          if (step.status === "running")
+          if (row.step.status === "running")
             return `${theme.fg("accent", "●")} ${theme.fg("text", text)}`;
           return `${theme.fg("dim", "○")} ${theme.fg("muted", text)}`;
         }),
