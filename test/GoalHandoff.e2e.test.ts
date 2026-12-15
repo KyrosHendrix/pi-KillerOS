@@ -1,859 +1,504 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import os from "node:os";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { parseGoalState } from "../src/goal-state.ts";
+import type { GoalState } from "../src/goal-model.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
-import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
-import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
-import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
-import { Cause, Effect, Exit } from "effect";
+import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const cli = path.join(
-  root,
-  "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-);
-const lists: Record<string, { text: string; status: string }[]> = {
-  TL1: [
-    { text: "Inspect the parser", status: "running" },
-    { text: "Build the fix", status: "pending" },
-    { text: "Verify the release", status: "pending" },
-  ],
-  TL2: [
-    { text: "Inspect the parser", status: "completed" },
-    { text: "Build the fix", status: "running" },
-    { text: "Verify the release", status: "pending" },
-  ],
-  TLPAIR: [
-    { text: "Run the unit check", status: "running" },
-    { text: "Run the lint check", status: "pending" },
-  ],
-  TLBOTH: [
-    { text: "Run the unit check", status: "completed" },
-    { text: "Run the lint check", status: "completed" },
-  ],
-  TLBAD: [
-    { text: "Inspect the parser", status: "running" },
-    { text: "Build the fix", status: "running" },
-  ],
-  TLLONG: Array.from({ length: 12 }, (_, index) => ({
-    text: `Step ${index + 1}`,
-    status: index < 11 ? "completed" : "running",
-  })),
-  TLNEWLINE: [
-    { text: "First line\n\n\nLast line", status: "running" },
-    { text: "Following step", status: "pending" },
-  ],
-  TLEXPLAIN: [
-    { text: "Inspect the parser", status: "completed" },
-    { text: "Build the fix", status: "running" },
-    { text: "Verify the release", status: "pending" },
-  ],
+const options = { timeout: 40_000 };
+const usage = {
+  input: 1,
+  output: 1,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 2,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
-const explanations: Record<string, string> = {
-  TLEXPLAIN: "Fix the parser before verification.",
-};
-const handoffDocument = [
-  "Objective",
-  "Current state",
-  "Decisions",
-  "Constraints",
-  "Completed work",
-  "Relevant artifacts",
-  "Verification",
-  "Blockers or open questions",
-  "Exact next action",
-  "Suggested skills",
-]
-  .map((heading) => `## ${heading}\nContinue the fix`)
-  .join("\n\n");
 
-type JsonObject = Record<string, unknown>;
-function isRecord(value: unknown): value is JsonObject {
+type RecordValue = Record<string, unknown>;
+function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function messageText(message: unknown): string {
-  if (!isRecord(message)) return "";
-  const content = message.content;
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part) =>
-      isRecord(part) && typeof part.text === "string" ? part.text : "",
-    )
-    .join("");
+function record(value: unknown): RecordValue {
+  assert.ok(isRecord(value));
+  return value;
 }
-
-function reply(body: JsonObject, contextTokens: number | undefined): string {
-  const messages = Array.isArray(body.messages) ? body.messages : [];
-  const last: unknown = messages.at(-1);
-  const all = messages.map(messageText).join("\n");
-  const lastText = messageText(last);
-  let delta: JsonObject = { content: "Work recorded." };
-  let finish = "stop";
-  let usage: JsonObject | undefined;
-  const token =
-    /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE|TLEXPLAIN)\b/u.exec(
-      lastText,
-    )?.[1];
-  if (!Array.isArray(body.tools) || body.tools.length === 0)
-    delta = {
-      content: /continuation documents/u.test(all)
-        ? handoffDocument
-        : "Summary.",
-    };
-  else if (isRecord(last) && last.role === "tool") {
-    if (contextTokens !== undefined && /\bTL2\b/u.test(all))
-      usage = {
-        prompt_tokens: contextTokens - 1,
-        completion_tokens: 1,
-        total_tokens: contextTokens,
-      };
-  } else if (token !== undefined) {
-    delta = {
+function records(value: unknown): RecordValue[] {
+  assert.ok(Array.isArray(value));
+  return value.map(record);
+}
+function goalState(status: "active" | "paused" = "paused", turns = 0) {
+  const now = Date.now();
+  const common = {
+    version: 1,
+    revision: 1,
+    objective: "Old objective before the user edit",
+    createdAt: now,
+    updatedAt: now,
+    activeMilliseconds: 0,
+    turns,
+    blockedAuditStartTurn: 0,
+    baselineTokens: 0,
+    maxTurns: 20,
+    turnPhase: "ready",
+  } satisfies Partial<GoalState>;
+  return status === "active"
+    ? { ...common, status, activeStartedAt: now }
+    : { ...common, status };
+}
+async function until(
+  predicate: () => boolean | Promise<boolean>,
+): Promise<void> {
+  for (let i = 0; i < 400; i++) {
+    if (await predicate()) return;
+    await sleep(25);
+  }
+  throw new Error("Timed out waiting for the CLI fixture result");
+}
+function decision(args: RecordValue, id = "decision"): Reply {
+  return {
+    delta: {
       tool_calls: [
         {
           index: 0,
-          id: `task-list-${token}-${Date.now()}`,
+          id,
           type: "function",
           function: {
-            name: "killeros_task_list",
-            arguments: JSON.stringify({
-              steps: lists[token],
-              ...(explanations[token] === undefined
-                ? {}
-                : { explanation: explanations[token] }),
-            }),
+            name: "killeros_goal_update",
+            arguments: JSON.stringify(args),
           },
         },
       ],
-    };
-    finish = "tool_calls";
-  }
-  return `data: ${JSON.stringify({ id: "task-list", model: "local", choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) })}\n\ndata: [DONE]\n\n`;
+    },
+    finish: "tool_calls",
+  };
 }
+type Reply = { text?: string; delta?: RecordValue; finish?: string };
 
-interface Fixture {
-  directory: string;
-  agent: string;
-  project: string;
-  session: string;
-  probe: string;
-  env: NodeJS.ProcessEnv;
-}
-
-function withFixture(
+async function fixture(
   t: TestContext,
-  options: {
-    contextTokens?: number;
-    autoCompaction?: boolean;
-    requests?: JsonObject[];
-  },
-  body: (fixture: Fixture) => Effect.Effect<void, never, never>,
-): Effect.Effect<void, never, never> {
-  return Effect.gen(function* () {
-    const directory = mkdtempSync(
-      path.join(realpathSync(os.tmpdir()), ".killeros-task-list-"),
-    );
-    const faults: string[] = [];
-    const server: Server = createServer((request, response) => {
+  respond: (body: RecordValue, count: number) => Reply | Promise<Reply>,
+  seedGoal?: GoalState,
+) {
+  const directory = mkdtempSync(
+    path.join(root, "node_modules/.killeros-goal-handoff-"),
+  );
+  const agent = path.join(directory, "agent");
+  const project = path.join(directory, "project");
+  const sessions = path.join(directory, "sessions");
+  const bodies: RecordValue[] = [];
+  const faults: string[] = [];
+  let cli: PiRpcProcess | undefined;
+  const server = createServer((request, response) => {
+    void (async () => {
+      assert.equal(request.method, "POST");
+      assert.equal(request.url, "/v1/chat/completions");
       const chunks: Buffer[] = [];
-      request.on("data", (chunk: Buffer) => chunks.push(chunk));
-      request.on("end", () => {
-        try {
-          const parsed: unknown = JSON.parse(
-            Buffer.concat(chunks).toString("utf8"),
-          );
-          assert.ok(isRecord(parsed));
-          options.requests?.push(parsed);
-          response.writeHead(200, {
-            "content-type": "text/event-stream",
-            connection: "close",
-          });
-          response.end(reply(parsed, options.contextTokens));
-        } catch (error) {
-          faults.push(String(error));
-          response.writeHead(500, { connection: "close" });
-          response.end();
-        }
-      });
-    });
-    const scenario = Effect.gen(function* () {
-      yield* Effect.promise(
-        () =>
-          new Promise<void>((resolve, reject) => {
-            server.once("error", reject);
-            server.listen(0, "127.0.0.1", resolve);
-          }),
-      );
-      const address = server.address();
-      assert.ok(address && typeof address !== "string");
-      const agent = path.join(directory, "agent");
-      const project = path.join(directory, "project");
-      for (const folder of [agent, project]) mkdirSync(folder);
-      writeFileSync(
-        path.join(agent, "settings.json"),
-        JSON.stringify({
-          cacheWarming: "off",
-          compaction: options.autoCompaction
-            ? { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 }
-            : { enabled: false },
-          retry: { enabled: false },
-        }),
-      );
-      writeFileSync(
-        path.join(agent, "killeros.json"),
-        JSON.stringify({
-          autoCompaction: {
-            enabled: options.autoCompaction === true,
-            percentRemaining: 50,
-          },
-        }),
-      );
-      writeFileSync(
-        path.join(agent, "models.json"),
-        JSON.stringify({
-          providers: {
-            "task-list": {
-              api: "openai-completions",
-              baseUrl: `http://127.0.0.1:${address.port}/v1`,
-              apiKey: "task-list-key",
-              models: [
-                {
-                  id: "local",
-                  name: "Task list fixture",
-                  reasoning: false,
-                  input: ["text"],
-                  contextWindow: 100_000,
-                  maxTokens: 1_000,
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                },
-              ],
-            },
-          },
-        }),
-      );
-      const probe = path.join(directory, "probe.mjs");
-      writeFileSync(
-        probe,
-        `export default function(pi) {
-  let cancelTree = false;
-  const firstList = ctx => ctx.sessionManager.getBranch().find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolName === "killeros_task_list");
-  pi.on("session_before_tree", () => cancelTree ? { cancel: true } : undefined);
-  pi.registerCommand("probe-reload", { description: "Reload", handler: async (_args, ctx) => { await ctx.reload(); } });
-  pi.registerCommand("probe-nav", { description: "Navigate to the first Task list", handler: async (args, ctx) => {
-    cancelTree = args === "cancel";
-    const result = await ctx.navigateTree(firstList(ctx).id);
-    cancelTree = false;
-    ctx.ui.notify("probe navigation cancelled=" + result.cancelled, "info");
-  }});
-}`,
-      );
-      const env: NodeJS.ProcessEnv = {
-        HOME: directory,
-        USERPROFILE: directory,
-        APPDATA: directory,
-        LOCALAPPDATA: directory,
-        TEMP: directory,
-        TMP: directory,
-        PATH: nodeDirectory(),
-        PI_CODING_AGENT_DIR: agent,
-        PI_OFFLINE: "1",
-        PI_SKIP_VERSION_CHECK: "1",
-        PI_TELEMETRY: "0",
-      };
-      for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
-        const value = Object.entries(process.env).find(
-          ([name]) => name.toLowerCase() === key.toLowerCase(),
-        )?.[1];
-        if (value !== undefined) env[key] = value;
+      let bytes = 0;
+      for await (const chunk of request) {
+        assert.ok(chunk instanceof Uint8Array);
+        bytes += chunk.length;
+        assert.ok(bytes <= 1_048_576);
+        chunks.push(Buffer.from(chunk));
       }
-      yield* body({
-        directory,
-        agent,
-        project,
-        session: path.join(directory, "session.jsonl"),
-        probe,
-        env,
+      const body = record(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      bodies.push(body);
+      const result = await respond(body, bodies.length);
+      if (response.destroyed) return;
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        connection: "close",
       });
-      assert.deepEqual(faults, []);
+      response.end(
+        `data: ${JSON.stringify({
+          id: `handoff-${bodies.length}`,
+          model: "local",
+          choices: [
+            {
+              index: 0,
+              delta: result.delta ?? { content: result.text ?? "" },
+              finish_reason: result.finish ?? "stop",
+            },
+          ],
+        })}\n\ndata: [DONE]\n\n`,
+      );
+    })().catch((error: unknown) => {
+      faults.push(String(error));
+      if (!response.destroyed) {
+        response.writeHead(500);
+        response.end("Fixture failure");
+      }
     });
-    const outcome = yield* Effect.exit(scenario);
-    server.close();
-    yield* Effect.promise(() => removeDirectoryEventually(directory));
-    if (Exit.isFailure(outcome)) {
-      const failure = Cause.squash(outcome.cause);
-      throw failure instanceof Error ? failure : new Error(String(failure));
+  });
+  t.after(async () => {
+    try {
+      if (cli) {
+        const cleanup = await cli.close();
+        assert.equal(cleanup.forced, false, cli.diagnostics());
+        assert.equal(cleanup.exit.code, 0, cli.diagnostics());
+        assert.equal(cleanup.treeCleanupError, undefined);
+      }
+      assert.deepEqual(faults, []);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await removeDirectoryEventually(directory);
     }
   });
-}
-
-function piArgs(fixture: Fixture, mode: string[]): string[] {
-  return [
-    cli,
-    ...mode,
-    "--model",
-    "task-list/local",
-    "--thinking",
-    "off",
-    "--session",
-    fixture.session,
-    "--offline",
-    "--approve",
-    "--no-context-files",
-    "--no-skills",
-    "--no-prompt-templates",
-    "--no-themes",
-    "--no-mcp",
-    "--no-extensions",
-    "--extension",
-    root,
-    "--extension",
-    fixture.probe,
-  ];
-}
-
-function withTerminal(
-  t: TestContext,
-  options: { contextTokens?: number; autoCompaction?: boolean },
-  body: (
-    terminal: PiTerminalProcess,
-    send: (
-      text: string,
-      until: (screen: string) => boolean,
-    ) => Effect.Effect<string, never, never>,
-    fixture: Fixture,
-  ) => Effect.Effect<void, never, never>,
-): Effect.Effect<void, never, never> {
-  return Effect.gen(function* () {
-    yield* withFixture(t, options, (fixture) =>
-      Effect.gen(function* () {
-        const terminal = new PiTerminalProcess({
-          file: nodeExecutable(),
-          args: piArgs(fixture, []),
-          cwd: fixture.project,
-          env: fixture.env,
-          cols: 100,
-          rows: 40,
-        });
-        const send = (
-          text: string,
-          until: (screen: string) => boolean,
-        ): Effect.Effect<string, never, never> =>
-          Effect.gen(function* () {
-            const after = terminal.sequence;
-            yield* Effect.promise(() =>
-              terminal.submitEditorText(text, { signal: t.signal }),
-            );
-            return yield* Effect.promise(() =>
-              terminal.waitForScreen(until, {
-                signal: t.signal,
-                after,
-                timeoutMs: 30_000,
-              }),
-            );
-          });
-        yield* Effect.gen(function* () {
-          yield* Effect.promise(() =>
-            terminal.waitForScreen((screen) => screen.includes("❯"), {
-              signal: t.signal,
-              timeoutMs: 30_000,
-            }),
-          );
-          yield* body(terminal, send, fixture);
-        }).pipe(
-          Effect.ensuring(
-            Effect.promise(() => terminal.close({ force: true })),
-          ),
-        );
-      }),
-    );
+  mkdirSync(agent);
+  mkdirSync(project);
+  const source = SessionManager.create(project, sessions);
+  source.appendMessage({
+    role: "user",
+    content: "Keep the source session context.",
+    timestamp: Date.now(),
   });
-}
-
-const showsV1 = (screen: string) =>
-  screen.includes("Task list 0/3") && screen.includes("● Inspect the parser");
-const showsV2 = (screen: string) =>
-  screen.includes("Task list 1/3") &&
-  screen.includes("✓ Inspect the parser") &&
-  screen.includes("● Build the fix") &&
-  screen.includes("○ Verify the release");
-
-test(
-  "a long Task list keeps the running step visible without truncation",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send) =>
-          Effect.gen(function* () {
-            const screen = yield* send(
-              "TLLONG",
-              (value) =>
-                value.includes("Task list 11/12") &&
-                value.includes("● Step 12") &&
-                value.includes("… 4 earlier steps"),
-            );
-            assert.ok(screen.includes("Task list 11/12"), screen);
-            assert.ok(screen.includes("● Step 12"), screen);
-            assert.ok(screen.includes("… 4 earlier steps"), screen);
-            assert.ok(!screen.includes("widget truncated"), screen);
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "a Task list step with newlines stays on one row",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send) =>
-          Effect.gen(function* () {
-            const screen = yield* send(
-              "TLNEWLINE",
-              (value) =>
-                value
-                  .split("\n")
-                  .some((line) => line.includes("● First line Last line")) &&
-                value
-                  .split("\n")
-                  .some((line) => line.includes("○ Following step")),
-            );
-            const lines = screen.split("\n");
-            assert.ok(
-              lines.some((line) => line.includes("● First line Last line")),
-              screen,
-            );
-            assert.ok(
-              lines.some((line) => line.includes("○ Following step")),
-              screen,
-            );
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "the transcript shows a collapsed Task list with its running step and explanation",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send) =>
-          Effect.gen(function* () {
-            const screen = yield* send(
-              "TLEXPLAIN",
-              (value) =>
-                value.includes("Task list 1/3 · ● Build the fix") &&
-                value.includes("Fix the parser before verification."),
-            );
-            assert.ok(
-              screen.includes("Task list 1/3 · ● Build the fix"),
-              screen,
-            );
-            assert.ok(
-              screen.includes("Fix the parser before verification."),
-              screen,
-            );
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "a completed Task list stays in the transcript but leaves the widget after settlement and reload",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send) =>
-          Effect.gen(function* () {
-            const settled = yield* send(
-              "TLBOTH",
-              (screen) =>
-                screen.includes("Task list 2/2 · all steps completed") &&
-                !screen.includes("✓ Run the unit check") &&
-                !screen.includes("✓ Run the lint check"),
-            );
-            assert.ok(
-              settled.includes("Task list 2/2 · all steps completed"),
-              settled,
-            );
-            assert.ok(!settled.includes("✓ Run the unit check"), settled);
-            assert.ok(!settled.includes("✓ Run the lint check"), settled);
-            assert.ok(
-              !settled
-                .split("\n")
-                .some((line) => line.trim() === "Task list 2/2"),
-              settled,
-            );
-            const reloaded = yield* send("/probe-reload", (screen) =>
-              screen.includes("Reloaded keybindings"),
-            );
-            assert.ok(!reloaded.includes("✓ Run the unit check"), reloaded);
-            assert.ok(!reloaded.includes("✓ Run the lint check"), reloaded);
-            assert.ok(
-              !reloaded
-                .split("\n")
-                .some((line) => line.trim() === "Task list 2/2"),
-              reloaded,
-            );
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "TUI shows the latest Task list above the editor and restores it after reload",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send) =>
-          Effect.gen(function* () {
-            yield* send("TL1", showsV1);
-            yield* send("TL2", showsV2);
-            const reloaded = yield* send(
-              "/probe-reload",
-              (screen) =>
-                screen.includes("Reloaded keybindings") && showsV2(screen),
-            );
-            assert.ok(showsV2(reloaded), reloaded);
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "Committed navigation shows the Task list of the new branch",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send) =>
-          Effect.gen(function* () {
-            yield* send("TL1", showsV1);
-            yield* send("TL2", showsV2);
-            const screen = yield* send(
-              "/probe-nav",
-              (value) =>
-                value.includes("probe navigation cancelled=false") &&
-                showsV1(value),
-            );
-            assert.ok(!showsV2(screen), screen);
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "Cancelled navigation keeps the current Task list",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send) =>
-          Effect.gen(function* () {
-            yield* send("TL1", showsV1);
-            yield* send("TL2", showsV2);
-            const screen = yield* send("/probe-nav cancel", (value) =>
-              value.includes("probe navigation cancelled=true"),
-            );
-            assert.ok(showsV2(screen), screen);
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "the Task list survives Automatic compaction and a later reload",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(
-          t,
-          { contextTokens: 90_000, autoCompaction: true },
-          (_terminal, send, fixture) =>
-            Effect.gen(function* () {
-              yield* send("TL1", showsV1);
-              yield* send(
-                "TL2",
-                (screen) =>
-                  showsV2(screen) &&
-                  screen.includes("Compacted from") &&
-                  !screen.includes("Compacting context"),
-              );
-              const entries = SessionManager.open(fixture.session).getEntries();
-              assert.ok(
-                entries.some((entry) => entry.type === "compaction"),
-                "Automatic compaction must have run",
-              );
-              const screen = yield* send(
-                "/probe-reload",
-                (value) =>
-                  value.includes("Reloaded keybindings") && showsV2(value),
-              );
-              assert.ok(showsV2(screen), screen);
-            }),
-        );
-      }),
-    ),
-);
-
-test(
-  "a Handoff starts the Linked session without the source Task list",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send) =>
-          Effect.gen(function* () {
-            yield* send("TL2", showsV2);
-            const screen = yield* send("/handoff Continue the fix", (value) =>
-              value.includes("Handoff ready in a new session"),
-            );
-            assert.ok(!screen.includes("Task list"), screen);
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "an invalid Task list is rejected to the model and keeps the saved list",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withTerminal(t, {}, (_terminal, send, fixture) =>
-          Effect.gen(function* () {
-            yield* send("TL1", showsV1);
-            yield* send("TLBAD", (screen) =>
-              screen.includes("at most one step may be running"),
-            );
-            const results = SessionManager.open(fixture.session)
-              .getBranch()
-              .flatMap((entry) =>
-                entry.type === "message" &&
-                entry.message.role === "toolResult" &&
-                entry.message.toolName === "killeros_task_list"
-                  ? [entry.message]
-                  : [],
-              );
-            assert.equal(results.length, 2);
-            assert.equal(results[1]?.isError, true);
-            assert.match(
-              messageText(results[1]),
-              /at most one step may be running/u,
-            );
-            const screen = yield* send(
-              "/probe-reload",
-              (value) =>
-                value.includes("Reloaded keybindings") && showsV1(value),
-            );
-            assert.ok(showsV1(screen), screen);
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "RPC hosts receive the Task list in tool events without a widget",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withFixture(t, {}, (fixture) =>
-          Effect.gen(function* () {
-            const rpc = new PiRpcProcess({
-              cliPath: cli,
-              cwd: fixture.project,
-              env: fixture.env,
-              args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
-            });
-            yield* Effect.gen(function* () {
-              const after = rpc.currentSequence;
-              yield* Effect.promise(() =>
-                rpc.command("prompt", { message: "TL2" }, { signal: t.signal }),
-              );
-              let widgets = 0;
-              let end: PiRpcRecord | undefined;
-              yield* Effect.promise(() =>
-                rpc.waitFor(
-                  (event) => {
-                    if (
-                      event.type === "extension_ui_request" &&
-                      event.method === "setWidget"
-                    )
-                      widgets++;
-                    if (
-                      event.type === "tool_execution_end" &&
-                      event.toolName === "killeros_task_list"
-                    )
-                      end = event;
-                    return event.type === "agent_settled";
-                  },
-                  { after, signal: t.signal, timeoutMs: 30_000 },
-                ),
-              );
-              assert.ok(end);
-              assert.equal(end.isError, false);
-              assert.ok(isRecord(end.result));
-              assert.deepEqual(end.result.details, {
-                steps: lists.TL2?.map((step, index) => ({
-                  id: `step-${index + 1}`,
-                  ...step,
-                })),
-              });
-              assert.equal(
-                widgets,
-                0,
-                "RPC mode must not send a Task list widget",
-              );
-            }).pipe(Effect.ensuring(Effect.promise(() => rpc.close())));
-          }),
-        );
-      }),
-    ),
-);
-
-const taskListEnd = (
-  rpc: PiRpcProcess,
-  message: string,
-  signal: AbortSignal,
-): Effect.Effect<PiRpcRecord, never, never> =>
-  Effect.gen(function* () {
-    const after = rpc.currentSequence;
-    yield* Effect.promise(() => rpc.command("prompt", { message }, { signal }));
-    let end: PiRpcRecord | undefined;
-    yield* Effect.promise(() =>
-      rpc.waitFor(
-        (event) => {
-          if (
-            event.type === "tool_execution_end" &&
-            event.toolName === "killeros_task_list"
-          )
-            end = event;
-          return event.type === "agent_settled";
+  source.appendMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "The previous work is saved." }],
+    api: "openai-completions",
+    provider: "handoff-local",
+    model: "local",
+    usage,
+    stopReason: "stop",
+    timestamp: Date.now(),
+  });
+  source.appendCustomEntry("fixture-marker", { position: "earlier" });
+  source.appendMessage({
+    role: "user",
+    content: "Continue from the latest source position.",
+    timestamp: Date.now(),
+  });
+  if (seedGoal) {
+    assert.ok(parseGoalState(seedGoal), "The saved goal fixture must be valid");
+    source.appendCustomEntry("killeros-goal", {
+      version: 1,
+      event: "pause",
+      state: seedGoal,
+    });
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  writeFileSync(
+    path.join(agent, "settings.json"),
+    JSON.stringify({
+      cacheWarming: "off",
+      compaction: { enabled: false },
+      retry: { enabled: false },
+      defaultThinkingLevel: "off",
+    }),
+  );
+  writeFileSync(
+    path.join(agent, "models.json"),
+    JSON.stringify({
+      providers: {
+        "handoff-local": {
+          api: "openai-completions",
+          apiKey: "fixture-only",
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          models: [
+            {
+              id: "local",
+              name: "Local handoff fixture",
+              reasoning: false,
+              input: ["text"],
+              contextWindow: 128000,
+              maxTokens: 16384,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          ],
         },
-        { after, signal, timeoutMs: 30_000 },
-      ),
-    );
-    assert.ok(end);
-    assert.equal(end.isError, false);
-    return end;
+      },
+    }),
+  );
+  const env: NodeJS.ProcessEnv = {
+    HOME: directory,
+    USERPROFILE: directory,
+    APPDATA: directory,
+    LOCALAPPDATA: directory,
+    TEMP: directory,
+    TMP: directory,
+    PI_CODING_AGENT_DIR: agent,
+    PI_OFFLINE: "1",
+    PI_SKIP_VERSION_CHECK: "1",
+    PI_TELEMETRY: "0",
+  };
+  const inherited = new Map(
+    Object.entries(process.env).map(([key, value]) => [
+      key.toLowerCase(),
+      value,
+    ]),
+  );
+  for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "PATH"])
+    env[key] = inherited.get(key.toLowerCase());
+  const sourceFile = source.getSessionFile();
+  assert.ok(sourceFile);
+  const rpc = new PiRpcProcess({
+    cliPath: path.join(
+      root,
+      "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+    ),
+    cwd: project,
+    env,
+    args: [
+      "--mode",
+      "rpc",
+      "--model",
+      "handoff-local/local",
+      "--thinking",
+      "off",
+      "--tools",
+      "killeros_goal_update",
+      "--session",
+      sourceFile,
+      "--offline",
+      "--approve",
+      "--no-context-files",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--no-mcp",
+      "--no-extensions",
+      "--extension",
+      root,
+    ],
   });
+  cli = rpc;
+  await rpc.command("get_state", {}, { signal: t.signal });
+  const prompt = (message: string) =>
+    rpc.command("prompt", { message }, { timeoutMs: 20_000, signal: t.signal });
+  const state = async () =>
+    record((await rpc.command("get_state", {}, { signal: t.signal })).data);
+  const entries = () => SessionManager.open(sourceFile).getBranch();
+  const lastGoal = (): GoalState => {
+    const entry = entries()
+      .filter(
+        (entry) =>
+          entry.type === "custom" && entry.customType === "killeros-goal",
+      )
+      .at(-1);
+    assert.ok(entry && entry.type === "custom");
+    const goal = parseGoalState(record(entry.data).state);
+    assert.ok(goal);
+    return goal;
+  };
+  const run = async (message: string) => {
+    const after = rpc.currentSequence;
+    await prompt(message);
+    await rpc.waitFor((event) => event.type === "agent_settled", {
+      after,
+      signal: t.signal,
+    });
+    assert.equal((await state()).isStreaming, false);
+  };
+  return { bodies, project, lastGoal, prompt, state, run };
+}
 
 test(
-  "RPC tool result text names the running Task list step",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* withFixture(t, {}, (fixture) =>
-          Effect.gen(function* () {
-            const rpc = new PiRpcProcess({
-              cliPath: cli,
-              cwd: fixture.project,
-              env: fixture.env,
-              args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
-            });
-            yield* Effect.gen(function* () {
-              const end = yield* taskListEnd(rpc, "TL2", t.signal);
-              assert.ok(isRecord(end.result));
-              assert.match(
-                messageText(end.result),
-                /Task list updated: 1\/3 completed\. Running: "Build the fix"\./u,
-              );
-            }).pipe(Effect.ensuring(Effect.promise(() => rpc.close())));
+  "quoted Create rejects a missing file, then accepts file proof on resume",
+  options,
+  async (t) => {
+    const f = await fixture(t, (body) =>
+      records(body.messages).at(-1)?.role === "tool"
+        ? { text: "Settled." }
+        : decision({
+            status: "complete",
+            evidence: "Verified the requested artifact.",
           }),
-        );
-      }),
-    ),
+    );
+    await f.run(
+      "/goal Create `./summary.md` describing this repository's entry points, verified against the source files",
+    );
+    assert.equal(f.lastGoal().status, "paused");
+    assert.equal(f.lastGoal().verification?.kind, "file");
+    assert.deepEqual(f.lastGoal().verification?.baseline, { exists: false });
+    assert.equal(f.lastGoal().stopReason, "no turn decision");
+    writeFileSync(
+      path.join(f.project, "summary.md"),
+      "Verified repository entry points.",
+    );
+    await f.run("/goal resume");
+    assert.equal(f.lastGoal().status, "complete");
+    assert.equal(f.lastGoal().lastDecision?.kind, "complete");
+    assert.deepEqual(f.lastGoal().lastDecision, {
+      kind: "complete",
+      turn: 2,
+      evidence: "Verified the requested artifact.",
+      verification: "file",
+    });
+  },
 );
 
 test(
-  "the model receives value-based Task list guidance and may group completions",
-  { timeout: 120_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const requests: JsonObject[] = [];
-        yield* withFixture(t, { requests }, (fixture) =>
-          Effect.gen(function* () {
-            const rpc = new PiRpcProcess({
-              cliPath: cli,
-              cwd: fixture.project,
-              env: fixture.env,
-              args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
-            });
-            yield* Effect.gen(function* () {
-              yield* taskListEnd(
-                rpc,
-                "TLPAIR Fix the typo in README.md and give me a Task list.",
-                t.signal,
-              );
-              const end = yield* taskListEnd(
-                rpc,
-                "TLBOTH Both checks passed together.",
-                t.signal,
-              );
-              assert.ok(isRecord(end.result));
-              const details = end.result.details;
-              assert.ok(isRecord(details) && Array.isArray(details.steps));
-              assert.deepEqual(
-                details.steps.map((step) =>
-                  isRecord(step) ? step.status : "",
-                ),
-                ["completed", "completed"],
-              );
-            }).pipe(Effect.ensuring(Effect.promise(() => rpc.close())));
+  "editing a paused goal applies the shared Create inference without resetting counters",
+  options,
+  async (t) => {
+    const f = await fixture(
+      t,
+      () => ({ text: "No work requested." }),
+      goalState("paused", 4),
+    );
+    const cases: Array<[string, boolean]> = [
+      ["Create `./summary.md` and review `./summary.md`", true],
+      ["Create `./summary.md` and `./other.md`", false],
+      ['Create "a concise summary"', false],
+      ["Create `./reports/`", false],
+      ["Create `https://example.com/summary.md`", false],
+    ];
+    for (const [objective, file] of cases) {
+      await f.prompt(`/goal edit ${objective}`);
+      assert.equal(f.lastGoal().verification?.kind === "file", file, objective);
+      assert.equal(f.lastGoal().turns, 4);
+      assert.equal(f.lastGoal().maxTurns, 20);
+      assert.equal(f.lastGoal().status, "paused");
+    }
+    assert.equal(f.bodies.length, 0);
+  },
+);
+
+test(
+  "saved turn-17 work stops at 20 and explicit resume finishes at 22",
+  options,
+  async (t) => {
+    let logical = 17;
+    const f = await fixture(
+      t,
+      (body) => {
+        if (records(body.messages).at(-1)?.role === "tool")
+          return { text: `Settled logical turn ${logical}.` };
+        logical++;
+        return decision(
+          logical === 22
+            ? { status: "complete", evidence: "Verified the turn boundary." }
+            : {
+                status: "continue",
+                evidence: `Progress on turn ${logical}`,
+                nextAction: `Perform work on turn ${logical + 1}`,
+              },
+          `turn-${logical}`,
+        );
+      },
+      goalState("active", 17),
+    );
+    await until(
+      () => f.lastGoal().status === "paused" && f.lastGoal().turns === 20,
+    );
+    await until(async () => (await f.state()).isStreaming === false);
+    assert.equal(logical, 20);
+    assert.equal(f.lastGoal().maxTurns, 20);
+    await f.prompt("/goal resume");
+    await until(() => f.lastGoal().status === "complete");
+    await until(async () => (await f.state()).isStreaming === false);
+    assert.equal(f.lastGoal().turns, 22);
+    assert.equal(f.lastGoal().maxTurns, 40);
+    assert.equal(logical - 17, 5);
+  },
+);
+
+test(
+  "three blocker audits stop work and later completion grants no new turns",
+  options,
+  async (t) => {
+    let decisions = 0;
+    let audits = 0;
+    let complete = false;
+    const f = await fixture(t, (body) => {
+      if (records(body.messages).at(-1)?.role === "tool") {
+        if (!complete) {
+          const saved = f.lastGoal();
+          audits++;
+          assert.equal(audits, decisions);
+          assert.equal(saved.status, audits < 3 ? "active" : "blocked");
+          assert.equal(saved.turns, audits);
+          const evidence = `Service still unavailable on audit ${audits}`;
+          assert.deepEqual(saved.blockerAudit, {
+            key: "external-service",
+            streak: audits,
+            lastTurn: audits,
+            evidence,
+          });
+          assert.deepEqual(saved.turnDecision ?? saved.lastDecision, {
+            kind: audits < 3 ? "blocker-audit" : "blocked",
+            turn: audits,
+            blockerKey: "external-service",
+            streak: audits,
+            evidence,
+          });
+          assert.equal(
+            records(body.messages).at(-1)?.content,
+            audits < 3
+              ? `Blocker audit ${audits}/3 recorded; the goal remains active: ${evidence}`
+              : `Goal marked blocked: ${evidence}`,
+          );
+        }
+        return { text: "Decision recorded." };
+      }
+      decisions++;
+      return decision(
+        complete
+          ? {
+              status: "complete",
+              evidence: "Verified the whole unchanged objective.",
+            }
+          : {
+              status: "blocked",
+              blockerKey: "external-service",
+              evidence: `Service still unavailable on audit ${decisions}`,
+            },
+        `audit-${decisions}`,
+      );
+    });
+    await f.prompt(
+      "/goal Finish the unchanged objective after verifying the service",
+    );
+    await until(() => f.lastGoal().status === "blocked");
+    await until(async () => (await f.state()).isStreaming === false);
+    assert.equal(f.lastGoal().turns, 3);
+    assert.equal(decisions, 3);
+    assert.equal(audits, 3);
+    assert.equal(f.bodies.length, 6);
+    complete = true;
+    await f.run("Verify completion of the saved blocked objective");
+    assert.equal(f.lastGoal().status, "complete");
+    assert.equal(f.lastGoal().turns, 3);
+    assert.equal(decisions, 4);
+    assert.equal(f.bodies.length, 8);
+    assert.deepEqual(f.lastGoal().lastDecision, {
+      kind: "complete",
+      turn: 3,
+      evidence: "Verified the whole unchanged objective.",
+      verification: "model-reported",
+    });
+  },
+);
+
+test(
+  "direct quoted Update rejects unchanged content and pauses without a decision",
+  options,
+  async (t) => {
+    const f = await fixture(t, (body) =>
+      records(body.messages).at(-1)?.role === "tool"
+        ? { text: "The file is unchanged." }
+        : decision({
+            status: "complete",
+            evidence: "Claimed completion without changing content.",
           }),
-        );
-        const request = requests.find((body) => Array.isArray(body.tools));
-        assert.ok(request && Array.isArray(request.messages));
-        const instructions = request.messages
-          .filter((m) => isRecord(m) && m.role !== "user")
-          .map(messageText)
-          .join("\n");
-        const tool = (request.tools as unknown[]).find(
-          (entry) =>
-            isRecord(entry) &&
-            isRecord(entry.function) &&
-            entry.function.name === "killeros_task_list",
-        );
-        assert.ok(isRecord(tool) && isRecord(tool.function));
-        const guidance = `${instructions}\n${String(tool.function.description)}`;
-        for (const policy of [
-          /killeros_task_list when visible progress helps the user follow longer work or work with dependent phases/u,
-          /Skip it for routine work, however many steps/u,
-          /When the user asks for a Task list, use killeros_task_list even for short or simple work/u,
-          /One update may mark several finished steps completed/u,
-          /revise the remaining steps in killeros_task_list/u,
-          /Mark a step completed only when it is finished; a failed check is not completed/u,
-        ])
-          assert.match(guidance, policy);
-        for (const rejected of [
-          /task.list[^\n]*\b(?:\d+|three|two|four) or more\b/iu,
-          /as soon as it is done/iu,
-          /instead of batching/iu,
-        ])
-          assert.doesNotMatch(guidance, rejected);
-      }),
-    ),
+    );
+    writeFileSync(path.join(f.project, "existing.md"), "Original content.");
+    await f.run("/goal Update `./existing.md` with the verified result");
+    assert.equal(f.lastGoal().verification?.kind, "file");
+    assert.equal(f.lastGoal().status, "paused");
+    assert.equal(f.lastGoal().stopReason, "no turn decision");
+  },
 );
