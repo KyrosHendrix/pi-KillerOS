@@ -16,7 +16,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import path from "node:path";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { azureProvider } from "@earendil-works/pi-ai/providers/azure";
 import { mistralProvider } from "@earendil-works/pi-ai/providers/mistral";
@@ -26,6 +26,7 @@ import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit, Fiber } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -61,7 +62,7 @@ type TransportCapture = {
   status: number;
 };
 type RequestHold = {
-  waitStarted(signal: AbortSignal): Promise<TransportCapture>;
+  waitStarted(signal: AbortSignal): Effect.Effect<TransportCapture>;
   release(): void;
 };
 type LoopbackTransport = {
@@ -71,7 +72,7 @@ type LoopbackTransport = {
   captures(): TransportCapture[];
   holdNextRequest(): RequestHold;
   releaseAll(): void;
-  close(): Promise<void>;
+  close(): Effect.Effect<void>;
 };
 type Family = {
   directory: string;
@@ -84,7 +85,7 @@ type FamilyScope = Family & {
   transport: LoopbackTransport | undefined;
   releaseFiles: Set<string>;
   launchTerminal(args: string[], env: NodeJS.ProcessEnv): PiTerminalProcess;
-  closeTransport(): Promise<TransportCapture[]>;
+  closeTransport(): Effect.Effect<TransportCapture[]>;
 };
 
 const probeExtensionSource = String.raw`import fs from "node:fs";
@@ -360,43 +361,49 @@ function startHold(): {
   let isReleased = false;
   return {
     hold: {
-      waitStarted: async (signal) => {
-        if (signal.aborted)
-          throw new Error("Loopback provider wait cancelled", {
-            cause: signal.reason,
-          });
-        return await new Promise<TransportCapture>((resolve, reject) => {
-          let complete = false;
-          const finish = (
-            error: Error | undefined,
-            capture: TransportCapture | undefined,
-          ): void => {
-            if (complete) return;
-            complete = true;
-            clearTimeout(timer);
-            signal.removeEventListener("abort", abort);
-            if (error) reject(error);
-            else if (capture) resolve(capture);
-          };
-          const abort = (): void =>
-            finish(
-              new Error("Loopback provider wait cancelled", {
-                cause: signal.reason,
-              }),
-              undefined,
-            );
-          const timer = setTimeout(
+      waitStarted: (signal) =>
+        Effect.gen(function* () {
+          if (signal.aborted)
+            throw new Error("Loopback provider wait cancelled", {
+              cause: signal.reason,
+            });
+          return yield* Effect.promise(
             () =>
-              finish(
-                new Error("Timed out waiting for a loopback provider request"),
-                undefined,
-              ),
-            120_000,
+              new Promise<TransportCapture>((resolve, reject) => {
+                let complete = false;
+                const finish = (
+                  error: Error | undefined,
+                  capture: TransportCapture | undefined,
+                ): void => {
+                  if (complete) return;
+                  complete = true;
+                  clearTimeout(timer);
+                  signal.removeEventListener("abort", abort);
+                  if (error) reject(error);
+                  else if (capture) resolve(capture);
+                };
+                const abort = (): void =>
+                  finish(
+                    new Error("Loopback provider wait cancelled", {
+                      cause: signal.reason,
+                    }),
+                    undefined,
+                  );
+                const timer = setTimeout(
+                  () =>
+                    finish(
+                      new Error(
+                        "Timed out waiting for a loopback provider request",
+                      ),
+                      undefined,
+                    ),
+                  120_000,
+                );
+                signal.addEventListener("abort", abort, { once: true });
+                void started.then((capture) => finish(undefined, capture));
+              }),
           );
-          signal.addEventListener("abort", abort, { once: true });
-          void started.then((capture) => finish(undefined, capture));
-        });
-      },
+        }),
       release: () => {
         if (isReleased) return;
         isReleased = true;
@@ -408,25 +415,28 @@ function startHold(): {
   };
 }
 
-async function readRequestBody(request: IncomingMessage): Promise<unknown> {
+const readRequestBody = Effect.fnUntraced(function* (request: IncomingMessage) {
   const chunks: Buffer[] = [];
   let byteLength = 0;
-  for await (const chunk of request) {
-    const value: unknown = chunk;
-    if (!Buffer.isBuffer(value))
-      throw new Error(
-        "Loopback provider request yielded a non-Buffer body chunk",
-      );
-    byteLength += value.length;
-    if (byteLength > 1_048_576)
-      throw new Error(
-        "Loopback provider request exceeded the 1 MiB fixture limit",
-      );
-    chunks.push(value);
-  }
+  yield* Effect.promise(async () => {
+    for await (const chunk of request) {
+      const value: unknown = chunk;
+      if (!Buffer.isBuffer(value))
+        throw new Error(
+          "Loopback provider request yielded a non-Buffer body chunk",
+        );
+      byteLength += value.length;
+      if (byteLength > 1_048_576)
+        throw new Error(
+          "Loopback provider request exceeded the 1 MiB fixture limit",
+        );
+      chunks.push(value);
+    }
+  });
   const text = Buffer.concat(chunks).toString("utf8");
-  return text.length === 0 ? undefined : JSON.parse(text);
-}
+  const value: unknown = text.length === 0 ? undefined : JSON.parse(text);
+  return value;
+});
 
 function sendPlanResponse(
   response: ServerResponse,
@@ -508,10 +518,10 @@ function sendPlanResponse(
   }
 }
 
-async function createLoopbackTransport(
+const createLoopbackTransport = Effect.fnUntraced(function* (
   directory: string,
   plans: NativeResponsePlan[],
-): Promise<LoopbackTransport> {
+) {
   const captureFile = path.join(directory, "native-transport.jsonl");
   writeFileSync(captureFile, "", "utf8");
   const captures: TransportCapture[] = [];
@@ -520,83 +530,87 @@ async function createLoopbackTransport(
   const allHolds = new Set<ReturnType<typeof startHold>>();
   let activeHandlers = 0;
 
-  const handleRequest = async (
-    request: IncomingMessage,
-    response: ServerResponse,
-  ): Promise<void> => {
-    const index = captures.length;
-    const plan = plans[index];
-    try {
-      if (request.url !== "/transport")
-        throw new Error(
-          `Unexpected loopback path ${request.url ?? "<missing>"}`,
-        );
-      const body = await readRequestBody(request);
-      const capture: TransportCapture = {
-        index,
-        method: request.method ?? "",
-        url: headerValue(request, "x-killeros-native-url") ?? "",
-        authorization: headerValue(request, "authorization"),
-        apiKey: headerValue(request, "api-key"),
-        body,
-        status: plan === undefined ? 500 : responseStatus(plan),
-      };
-      captures.push(capture);
-      appendFileSync(captureFile, `${JSON.stringify(capture)}\n`, "utf8");
-      if (!plan) {
-        failures.push(
-          `Unexpected provider request ${index} after the scripted plan`,
-        );
-        response.writeHead(500, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            error: { message: "Loopback provider plan exhausted" },
-          }),
-        );
-        return;
-      }
-      if (plan.kind !== "azure-error" && capture.url !== plan.expectedUrl) {
-        failures.push(
-          `Request ${index} targeted ${capture.url}, expected ${plan.expectedUrl}`,
-        );
-      }
-      const hold = pendingHolds.shift();
-      if (hold) {
-        hold.signalStarted(capture);
-        await hold.released;
-      }
-      sendPlanResponse(response, plan, body);
-    } catch (error) {
-      failures.push(errorText(error));
-      if (!response.headersSent)
-        response.writeHead(500, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          error: { message: "Loopback provider fixture failed" },
+  const handleRequest = (request: IncomingMessage, response: ServerResponse) =>
+    Effect.gen(function* () {
+      const index = captures.length;
+      const plan = plans[index];
+      const outcome = yield* Effect.exit(
+        Effect.gen(function* () {
+          if (request.url !== "/transport")
+            throw new Error(
+              `Unexpected loopback path ${request.url ?? "<missing>"}`,
+            );
+          const body = yield* readRequestBody(request);
+          const capture: TransportCapture = {
+            index,
+            method: request.method ?? "",
+            url: headerValue(request, "x-killeros-native-url") ?? "",
+            authorization: headerValue(request, "authorization"),
+            apiKey: headerValue(request, "api-key"),
+            body,
+            status: plan === undefined ? 500 : responseStatus(plan),
+          };
+          captures.push(capture);
+          appendFileSync(captureFile, `${JSON.stringify(capture)}\n`, "utf8");
+          if (!plan) {
+            failures.push(
+              `Unexpected provider request ${index} after the scripted plan`,
+            );
+            response.writeHead(500, { "content-type": "application/json" });
+            response.end(
+              JSON.stringify({
+                error: { message: "Loopback provider plan exhausted" },
+              }),
+            );
+            return;
+          }
+          if (plan.kind !== "azure-error" && capture.url !== plan.expectedUrl) {
+            failures.push(
+              `Request ${index} targeted ${capture.url}, expected ${plan.expectedUrl}`,
+            );
+          }
+          const hold = pendingHolds.shift();
+          if (hold) {
+            hold.signalStarted(capture);
+            yield* Effect.promise(() => hold.released);
+          }
+          sendPlanResponse(response, plan, body);
         }),
       );
-    }
-  };
+      if (Exit.isFailure(outcome)) {
+        failures.push(errorText(Cause.squash(outcome.cause)));
+        if (!response.headersSent)
+          response.writeHead(500, { "content-type": "application/json" });
+        response.end(
+          JSON.stringify({
+            error: { message: "Loopback provider fixture failed" },
+          }),
+        );
+      }
+    });
 
   const server: Server = createServer((request, response) => {
     activeHandlers += 1;
-    void handleRequest(request, response).finally(() => {
+    void Effect.runPromise(handleRequest(request, response)).finally(() => {
       activeHandlers -= 1;
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error): void => {
-      server.off("listening", onListening);
-      reject(error);
-    };
-    const onListening = (): void => {
-      server.off("error", onError);
-      resolve();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(0, "127.0.0.1");
-  });
+  yield* Effect.promise(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const onError = (error: Error): void => {
+          server.off("listening", onListening);
+          reject(error);
+        };
+        const onListening = (): void => {
+          server.off("error", onError);
+          resolve();
+        };
+        server.once("error", onError);
+        server.once("listening", onListening);
+        server.listen(0, "127.0.0.1");
+      }),
+  );
   const address = server.address();
   assert.ok(
     address && typeof address !== "string",
@@ -618,22 +632,26 @@ async function createLoopbackTransport(
       for (const item of allHolds) item.hold.release();
       pendingHolds.length = 0;
     },
-    close: async () => {
-      for (const item of allHolds) item.hold.release();
-      pendingHolds.length = 0;
-      if (server.listening) {
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        });
-      }
-      if (activeHandlers !== 0)
-        throw new Error(
-          `Loopback server closed with ${activeHandlers} active request handler(s)`,
-        );
-    },
+    close: () =>
+      Effect.gen(function* () {
+        for (const item of allHolds) item.hold.release();
+        pendingHolds.length = 0;
+        if (server.listening) {
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                server.close((error) => (error ? reject(error) : resolve()));
+              }),
+          );
+        }
+        if (activeHandlers !== 0)
+          throw new Error(
+            `Loopback server closed with ${activeHandlers} active request handler(s)`,
+          );
+      }),
   };
   return transport;
-}
+});
 
 function createFamily(label: string): Family {
   assert.equal(process.platform, "win32", "KillerOS supports Windows only");
@@ -798,74 +816,76 @@ function currentProbeCursor(probeFile: string): number {
   return probeEvents(probeFile).at(-1)?.sequence ?? 0;
 }
 
-function waitForFileValue<T>(
+const waitForFileValue = Effect.fnUntraced(function* <T>(
   file: string,
   label: string,
   signal: AbortSignal,
   readValue: () => T | undefined,
   timeoutMs = 120_000,
-): Promise<T> {
-  if (signal.aborted)
-    return Promise.reject(
-      new Error(`${label} cancelled`, { cause: signal.reason }),
-    );
-  return new Promise<T>((resolve, reject) => {
-    let complete = false;
-    let watcher: FSWatcher | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const cleanup = (): void => {
-      if (timer) clearTimeout(timer);
-      watcher?.close();
-      signal.removeEventListener("abort", abort);
-    };
-    const finish = (error: unknown, value: T | undefined): void => {
-      if (complete) return;
-      complete = true;
-      cleanup();
-      if (error !== undefined)
-        reject(error instanceof Error ? error : new Error(errorText(error)));
-      else if (value !== undefined) resolve(value);
-    };
-    const check = (): void => {
+) {
+  return yield* Effect.promise(() => {
+    if (signal.aborted)
+      return Promise.reject(
+        new Error(`${label} cancelled`, { cause: signal.reason }),
+      );
+    return new Promise<T>((resolve, reject) => {
+      let complete = false;
+      let watcher: FSWatcher | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = (): void => {
+        if (timer) clearTimeout(timer);
+        watcher?.close();
+        signal.removeEventListener("abort", abort);
+      };
+      const finish = (error: unknown, value: T | undefined): void => {
+        if (complete) return;
+        complete = true;
+        cleanup();
+        if (error !== undefined)
+          reject(error instanceof Error ? error : new Error(errorText(error)));
+        else if (value !== undefined) resolve(value);
+      };
+      const check = (): void => {
+        try {
+          const value = readValue();
+          if (value !== undefined) finish(undefined, value);
+        } catch (error) {
+          finish(error, undefined);
+        }
+      };
+      const abort = (): void =>
+        finish(
+          new Error(`${label} cancelled`, { cause: signal.reason }),
+          undefined,
+        );
       try {
-        const value = readValue();
-        if (value !== undefined) finish(undefined, value);
+        watcher = watch(file, check);
+        watcher.on("error", (error) => finish(error, undefined));
+        timer = setTimeout(
+          () =>
+            finish(
+              new Error(`${label} timed out after ${timeoutMs}ms`),
+              undefined,
+            ),
+          timeoutMs,
+        );
+        signal.addEventListener("abort", abort, { once: true });
+        check();
       } catch (error) {
         finish(error, undefined);
       }
-    };
-    const abort = (): void =>
-      finish(
-        new Error(`${label} cancelled`, { cause: signal.reason }),
-        undefined,
-      );
-    try {
-      watcher = watch(file, check);
-      watcher.on("error", (error) => finish(error, undefined));
-      timer = setTimeout(
-        () =>
-          finish(
-            new Error(`${label} timed out after ${timeoutMs}ms`),
-            undefined,
-          ),
-        timeoutMs,
-      );
-      signal.addEventListener("abort", abort, { once: true });
-      check();
-    } catch (error) {
-      finish(error, undefined);
-    }
+    });
   });
-}
+});
 
-async function waitForSettles(
+const waitForSettles = Effect.fnUntraced(function* (
   probeFile: string,
   after: number,
   count: number,
   label: string,
   signal: AbortSignal,
-): Promise<ProbeEvent[]> {
-  const events = await waitForFileValue(
+) {
+  const events = yield* waitForFileValue(
     probeFile,
     `${label} settlement`,
     signal,
@@ -899,43 +919,45 @@ async function waitForSettles(
     );
   }
   return events;
-}
+});
 
-async function waitForCapture(
+const waitForCapture = Effect.fnUntraced(function* (
   captureFile: string,
   count: number,
   label: string,
   signal: AbortSignal,
-): Promise<RecordValue> {
-  const captures = await waitForFileValue(captureFile, label, signal, () => {
+) {
+  const captures = yield* waitForFileValue(captureFile, label, signal, () => {
     const records = captureRecords(captureFile);
     return records.length >= count ? records : undefined;
   });
   const capture = captures[count - 1];
   assert.ok(capture, `${label}: expected the captured provider response`);
   return capture;
-}
+});
 
-async function waitForBellCount(
+const waitForBellCount = Effect.fnUntraced(function* (
   terminal: PiTerminalProcess,
   expected: number,
   label: string,
   signal: AbortSignal,
-): Promise<void> {
+) {
   while (terminal.bellCount < expected) {
     const after = terminal.sequence;
-    await terminal.waitForScreen(() => true, {
-      signal,
-      after,
-      timeoutMs: 15_000,
-    });
+    yield* Effect.promise(() =>
+      terminal.waitForScreen(() => true, {
+        signal,
+        after,
+        timeoutMs: 15_000,
+      }),
+    );
   }
   assert.equal(
     terminal.bellCount,
     expected,
     `${label}: exact BEL count after settlement`,
   );
-}
+});
 
 function assertFinalSettlements(
   probeFile: string,
@@ -1256,7 +1278,7 @@ function assertFinalTransport(
   return captures;
 }
 
-async function runFamily(
+const runFamily = Effect.fnUntraced(function* (
   label: string,
   launch: (
     scope: FamilyScope,
@@ -1266,8 +1288,8 @@ async function runFamily(
   scenario: (
     scope: FamilyScope,
     report: (name: string, value: unknown) => void,
-  ) => Promise<void>,
-): Promise<void> {
+  ) => Effect.Effect<void>,
+) {
   const family = createFamily(label);
   let launchCount = 0;
   const scope: FamilyScope = {
@@ -1280,12 +1302,12 @@ async function runFamily(
       scope.terminal = launch(scope, args, env);
       return scope.terminal;
     },
-    closeTransport: async () => {
+    closeTransport: Effect.fnUntraced(function* () {
       const transport = scope.transport;
       if (!transport) return [];
-      await transport.close();
+      yield* transport.close();
       return transport.captures();
-    },
+    }),
   };
   const reported: RecordValue = {};
   const report = (name: string, value: unknown): void => {
@@ -1295,11 +1317,18 @@ async function runFamily(
   const cleanupFailures: unknown[] = [];
   let finalCaptures: TransportCapture[] = [];
   let finalTransportFailures: string[] = [];
-  try {
-    await scenario(scope, report);
-    assert.equal(launchCount, 1, `${label}: family owns exactly one Pi launch`);
-  } catch (error) {
-    failures.push(error);
+  const scenarioOutcome = yield* Effect.exit(
+    Effect.gen(function* () {
+      yield* scenario(scope, report);
+      assert.equal(
+        launchCount,
+        1,
+        `${label}: family owns exactly one Pi launch`,
+      );
+    }),
+  );
+  if (Exit.isFailure(scenarioOutcome)) {
+    failures.push(Cause.squash(scenarioOutcome.cause));
   }
   for (const releaseFile of scope.releaseFiles) {
     try {
@@ -1310,28 +1339,29 @@ async function runFamily(
   }
   scope.transport?.releaseAll();
   if (scope.terminal) {
-    try {
-      const result = await scope.terminal.close({ force: true });
+    const terminal = scope.terminal;
+    const terminalCloseOutcome = yield* Effect.exit(
+      Effect.promise(() => terminal.close({ force: true })),
+    );
+    if (Exit.isFailure(terminalCloseOutcome)) {
+      cleanupFailures.push(Cause.squash(terminalCloseOutcome.cause));
+    } else {
       cleanupFailures.push(
         new Error(
-          `${label}: terminal required forced cleanup (${JSON.stringify(result)})`,
+          `${label}: terminal required forced cleanup (${JSON.stringify(terminalCloseOutcome.value)})`,
         ),
       );
-    } catch (error) {
-      cleanupFailures.push(error);
     }
     scope.terminal = undefined;
   }
   if (scope.transport) {
     const transport = scope.transport;
-    try {
-      await transport.close();
-    } catch (error) {
-      cleanupFailures.push(error);
-    } finally {
-      finalCaptures = transport.captures();
-      finalTransportFailures = [...transport.failures];
+    const transportCloseOutcome = yield* Effect.exit(transport.close());
+    if (Exit.isFailure(transportCloseOutcome)) {
+      cleanupFailures.push(Cause.squash(transportCloseOutcome.cause));
     }
+    finalCaptures = transport.captures();
+    finalTransportFailures = [...transport.failures];
   }
   if (failures.length > 0 || cleanupFailures.length > 0) {
     throwScenarioFailure({
@@ -1349,18 +1379,21 @@ async function runFamily(
       }),
     });
   }
-  try {
-    await removeDirectoryEventually(family.directory);
-    assert.equal(
-      existsSync(family.directory),
-      false,
-      `${label}: owned scratch directory must be removed`,
-    );
-  } catch (error) {
+  const removeOutcome = yield* Effect.exit(
+    Effect.gen(function* () {
+      yield* Effect.promise(() => removeDirectoryEventually(family.directory));
+      assert.equal(
+        existsSync(family.directory),
+        false,
+        `${label}: owned scratch directory must be removed`,
+      );
+    }),
+  );
+  if (Exit.isFailure(removeOutcome)) {
     throwScenarioFailure({
       directory: family.directory,
       message: `Native provider family ${label} cleanup failed`,
-      errors: [error],
+      errors: [Cause.squash(removeOutcome.cause)],
       diagnostics: JSON.stringify({
         directory: family.directory,
         node: process.version,
@@ -1372,72 +1405,79 @@ async function runFamily(
       }),
     });
   }
-}
+});
 
-async function runCommand(
+const runCommand = Effect.fnUntraced(function* (
   scope: FamilyScope,
   text: string,
   gate: string,
   signal: AbortSignal,
   label: string,
-): Promise<void> {
+) {
   const terminal = scope.terminal;
   assert.ok(terminal, `${label}: terminal is active`);
   const after = terminal.sequence;
   // Paste keeps argument autocomplete from consuming Enter instead of submitting the command.
   terminal.write(`\x1b[200~${text}\x1b[201~`);
-  await terminal.waitForScreen(
-    (screen) =>
-      screen
-        .split("\n")
-        .some((line) => line.includes("❯") && line.includes(text)),
-    {
-      signal,
-      after,
-      timeoutMs: 60_000,
-    },
+  yield* Effect.promise(() =>
+    terminal.waitForScreen(
+      (screen) =>
+        screen
+          .split("\n")
+          .some((line) => line.includes("❯") && line.includes(text)),
+      {
+        signal,
+        after,
+        timeoutMs: 60_000,
+      },
+    ),
   );
   const submittedAfter = terminal.sequence;
   terminal.write(enter);
-  await terminal.waitForScreen(
-    (screen) =>
-      screen.includes(gate) &&
-      !screen
-        .split("\n")
-        .some((line) => line.includes("❯") && line.includes(text)),
-    { signal, after: submittedAfter, timeoutMs: 60_000 },
+  yield* Effect.promise(() =>
+    terminal.waitForScreen(
+      (screen) =>
+        screen.includes(gate) &&
+        !screen
+          .split("\n")
+          .some((line) => line.includes("❯") && line.includes(text)),
+      { signal, after: submittedAfter, timeoutMs: 60_000 },
+    ),
   );
-}
+});
 
-async function submitAndSettle(
+const submitAndSettle = Effect.fnUntraced(function* (
   scope: FamilyScope,
   probeFile: string,
   text: string,
   signal: AbortSignal,
   label: string,
-): Promise<ProbeEvent[]> {
+) {
   const terminal = scope.terminal;
   assert.ok(terminal, `${label}: terminal is active`);
   const after = currentProbeCursor(probeFile);
-  const settled = waitForSettles(probeFile, after, 1, label, signal);
-  await terminal.submitEditorText(text, { signal });
-  return await settled;
-}
+  const settled = yield* Effect.forkChild(
+    waitForSettles(probeFile, after, 1, label, signal),
+    { startImmediately: true },
+  );
+  yield* Effect.promise(() => terminal.submitEditorText(text, { signal }));
+  return yield* Fiber.join(settled);
+});
 
-async function closeNaturally(
+const closeNaturally = Effect.fnUntraced(function* (
   scope: FamilyScope,
   label: string,
-): Promise<void> {
+) {
   const terminal = scope.terminal;
   assert.ok(terminal, `${label}: terminal is active before orderly exit`);
-  const result = await terminal.close();
+  const result = yield* Effect.promise(() => terminal.close());
   scope.terminal = undefined;
   assert.deepEqual(
     result,
     { code: 0, forced: false },
     `${label}: Pi exits naturally`,
   );
-}
+});
 
 function writeOpenaiFiles(
   scope: FamilyScope,
@@ -1580,313 +1620,319 @@ function openaiErrorPlan(
   }));
 }
 
-async function runOpenaiFamily(
+const runOpenaiFamily = Effect.fnUntraced(function* (
   label: string,
   auth: "api-key" | "oauth",
   status: 400 | 429,
   expectedPerTurn: 1 | 2,
   signal: AbortSignal,
-): Promise<void> {
-  await runFamily(
+) {
+  yield* runFamily(
     label,
     (scope, args, env) => launchTerminal(scope, args, env),
-    async (scope, report) => {
-      const sessionFile = seedSession(scope, label, "active");
-      const wrapperFile = path.join(scope.directory, "openai-wrapper.mjs");
-      const { file: probeExtension, probeFile } = makeProbeExtension(
-        scope.directory,
-      );
-      writeOpenaiFiles(scope, label, auth);
-      writeFileSync(wrapperFile, openaiWrapperSource, "utf8");
-      scope.transport = await createLoopbackTransport(
-        scope.directory,
-        openaiErrorPlan(status, expectedPerTurn * 2),
-      );
-      const expectedAuthorization =
-        auth === "api-key"
-          ? "Bearer sk-local-test-key"
-          : "Bearer local-test-chatgpt-token";
-      const terminal = scope.launchTerminal(
-        openaiArgs(sessionFile, wrapperFile, probeExtension),
-        {
-          ...scope.env,
-          KILLEROS_NATIVE_PROBE: probeFile,
-          KILLEROS_NATIVE_TRANSPORT_URL: scope.transport.url,
-        },
-      );
-      await terminal.waitForScreen(
-        (screen) =>
-          screen.includes("❯") &&
-          screen.includes("gpt-6.1-sol") &&
-          screen.includes("ctx 100%"),
-        {
-          signal,
-          timeoutMs: 120_000,
-        },
-      );
-      await runCommand(scope, "/codex-fast", "Fast enabled", signal, label);
-      await runCommand(scope, "/reload", "Reloaded", signal, label);
-      await runCommand(
-        scope,
-        "/codex-fast status",
-        "Codex fast mode: enabled",
-        signal,
-        label,
-      );
-      assert.equal(
-        existsSync(path.join(scope.agent, "killeros.json")),
-        false,
-        `${label}: reload does not persist fast mode`,
-      );
-
-      const thinkingCases = [
-        { level: "high", temperature: 0.6, topP: 0.95 },
-        { level: "low", temperature: 0.2, topP: 0.8 },
-      ] as const;
-      for (const thinking of thinkingCases) {
-        await runCommand(
+    (scope, report) =>
+      Effect.gen(function* () {
+        const sessionFile = seedSession(scope, label, "active");
+        const wrapperFile = path.join(scope.directory, "openai-wrapper.mjs");
+        const { file: probeExtension, probeFile } = makeProbeExtension(
+          scope.directory,
+        );
+        writeOpenaiFiles(scope, label, auth);
+        writeFileSync(wrapperFile, openaiWrapperSource, "utf8");
+        scope.transport = yield* createLoopbackTransport(
+          scope.directory,
+          openaiErrorPlan(status, expectedPerTurn * 2),
+        );
+        const expectedAuthorization =
+          auth === "api-key"
+            ? "Bearer sk-local-test-key"
+            : "Bearer local-test-chatgpt-token";
+        const terminal = scope.launchTerminal(
+          openaiArgs(sessionFile, wrapperFile, probeExtension),
+          {
+            ...scope.env,
+            KILLEROS_NATIVE_PROBE: probeFile,
+            KILLEROS_NATIVE_TRANSPORT_URL: scope.transport.url,
+          },
+        );
+        yield* Effect.promise(() =>
+          terminal.waitForScreen(
+            (screen) =>
+              screen.includes("❯") &&
+              screen.includes("gpt-6.1-sol") &&
+              screen.includes("ctx 100%"),
+            {
+              signal,
+              timeoutMs: 120_000,
+            },
+          ),
+        );
+        yield* runCommand(scope, "/codex-fast", "Fast enabled", signal, label);
+        yield* runCommand(scope, "/reload", "Reloaded", signal, label);
+        yield* runCommand(
           scope,
-          `/thinking ${thinking.level}`,
-          `Thinking level: ${thinking.level}`,
+          "/codex-fast status",
+          "Codex fast mode: enabled",
           signal,
           label,
         );
-        const before = scope.transport.captures().length;
-        await submitAndSettle(
-          scope,
-          probeFile,
-          "Test priority rejection locally",
-          signal,
-          `${label} ${thinking.level}`,
-        );
-        const captures = scope.transport.captures().slice(before);
         assert.equal(
-          captures.length,
-          expectedPerTurn,
-          `${label} ${thinking.level}: exact native provider retry count`,
+          existsSync(path.join(scope.agent, "killeros.json")),
+          false,
+          `${label}: reload does not persist fast mode`,
         );
-        for (const capture of captures) {
-          assertOpenaiCapture(capture, {
-            temperature: thinking.temperature,
-            topP: thinking.topP,
-            authorization: expectedAuthorization,
-            status,
-          });
-        }
-      }
-      assertAssistantErrors(sessionFile, 2, label);
-      await closeNaturally(scope, label);
-      await scope.closeTransport();
-      const finalCaptures = assertFinalTransport(
-        scope,
-        expectedPerTurn * 2,
-        label,
-      );
-      assert.deepEqual(
-        finalCaptures.map((capture) => capture.status),
-        Array.from({ length: expectedPerTurn * 2 }, () => status),
-        `${label}: exact response status vector after orderly exit`,
-      );
-      assertFinalSettlements(probeFile, 2, label);
-      assert.equal(
-        terminal.bellCount,
-        0,
-        `${label}: no completion bell is enabled for rejected OpenAI runs`,
-      );
-      report("launches", 1);
-      report("nativeHttpRequests", finalCaptures.length);
-    },
-  );
-}
 
-async function runAzureFamily(
+        const thinkingCases = [
+          { level: "high", temperature: 0.6, topP: 0.95 },
+          { level: "low", temperature: 0.2, topP: 0.8 },
+        ] as const;
+        for (const thinking of thinkingCases) {
+          yield* runCommand(
+            scope,
+            `/thinking ${thinking.level}`,
+            `Thinking level: ${thinking.level}`,
+            signal,
+            label,
+          );
+          const before = scope.transport.captures().length;
+          yield* submitAndSettle(
+            scope,
+            probeFile,
+            "Test priority rejection locally",
+            signal,
+            `${label} ${thinking.level}`,
+          );
+          const captures = scope.transport.captures().slice(before);
+          assert.equal(
+            captures.length,
+            expectedPerTurn,
+            `${label} ${thinking.level}: exact native provider retry count`,
+          );
+          for (const capture of captures) {
+            assertOpenaiCapture(capture, {
+              temperature: thinking.temperature,
+              topP: thinking.topP,
+              authorization: expectedAuthorization,
+              status,
+            });
+          }
+        }
+        assertAssistantErrors(sessionFile, 2, label);
+        yield* closeNaturally(scope, label);
+        yield* scope.closeTransport();
+        const finalCaptures = assertFinalTransport(
+          scope,
+          expectedPerTurn * 2,
+          label,
+        );
+        assert.deepEqual(
+          finalCaptures.map((capture) => capture.status),
+          Array.from({ length: expectedPerTurn * 2 }, () => status),
+          `${label}: exact response status vector after orderly exit`,
+        );
+        assertFinalSettlements(probeFile, 2, label);
+        assert.equal(
+          terminal.bellCount,
+          0,
+          `${label}: no completion bell is enabled for rejected OpenAI runs`,
+        );
+        report("launches", 1);
+        report("nativeHttpRequests", finalCaptures.length);
+      }),
+  );
+});
+
+const runAzureFamily = Effect.fnUntraced(function* (
   id: string,
   api: "azure-openai-responses" | "openai-completions",
   endpoint: string,
   signal: AbortSignal,
-): Promise<void> {
+) {
   const label =
     api === "azure-openai-responses" ? "azure-responses" : "azure-foundry";
-  await runFamily(
+  yield* runFamily(
     label,
     (scope, args, env) => launchTerminal(scope, args, env),
-    async (scope, report) => {
-      const sessionFile = seedSession(scope, label, "active");
-      const wrapperFile = path.join(scope.directory, "azure-wrapper.mjs");
-      const envFile = path.join(scope.directory, "azure-env.json");
-      const { file: probeExtension, probeFile } = makeProbeExtension(
-        scope.directory,
-      );
-      writeJson(path.join(scope.agent, "settings.json"), {
-        tuiMode: "fullscreen",
-        cacheWarming: "off",
-        compaction: { enabled: false },
-        retry: { enabled: false },
-        defaultThinkingLevel: "high",
-      });
-      writeJson(path.join(scope.agent, "auth.json"), {
-        azure: { type: "api_key", key: "local-test-key" },
-      });
-      writeJson(path.join(scope.agent, "models.json"), {
-        providers: {
-          azure: {
-            modelOverrides: {
-              [id]: {
-                samplingParams: { top_p: 0.8 },
-                samplingParamsByThinkingLevel: { high: { temperature: 0.6 } },
+    (scope, report) =>
+      Effect.gen(function* () {
+        const sessionFile = seedSession(scope, label, "active");
+        const wrapperFile = path.join(scope.directory, "azure-wrapper.mjs");
+        const envFile = path.join(scope.directory, "azure-env.json");
+        const { file: probeExtension, probeFile } = makeProbeExtension(
+          scope.directory,
+        );
+        writeJson(path.join(scope.agent, "settings.json"), {
+          tuiMode: "fullscreen",
+          cacheWarming: "off",
+          compaction: { enabled: false },
+          retry: { enabled: false },
+          defaultThinkingLevel: "high",
+        });
+        writeJson(path.join(scope.agent, "auth.json"), {
+          azure: { type: "api_key", key: "local-test-key" },
+        });
+        writeJson(path.join(scope.agent, "models.json"), {
+          providers: {
+            azure: {
+              modelOverrides: {
+                [id]: {
+                  samplingParams: { top_p: 0.8 },
+                  samplingParamsByThinkingLevel: { high: { temperature: 0.6 } },
+                },
               },
             },
           },
-        },
-      });
-      writeJson(envFile, {
-        AZURE_OPENAI_BASE_URL: "https://killeros-test.ai.azure.com",
-        AZURE_OPENAI_DEPLOYMENT_NAME_MAP: `${id}=local-deployment`,
-      });
-      writeFileSync(wrapperFile, azureWrapperSource, "utf8");
-      scope.transport = await createLoopbackTransport(
-        scope.directory,
-        Array.from({ length: 2 }, () => ({
-          kind: "azure-error" as const,
-          status: 400 as const,
-          message: "Local Azure test rejection",
-        })),
-      );
-      const terminal = scope.launchTerminal(
-        [
-          "--offline",
-          "--approve",
-          "--model",
-          `azure/${id}`,
-          "--session",
-          sessionFile,
-          "--no-tools",
-          "--no-context-files",
-          "--no-skills",
-          "--no-prompt-templates",
-          "--no-themes",
-          "--no-mcp",
-          "--no-extensions",
-          "--extension",
-          killerosExtension,
-          "--extension",
-          wrapperFile,
-          "--extension",
-          probeExtension,
-        ],
-        {
-          ...scope.env,
-          KILLEROS_NATIVE_PROBE: probeFile,
-          KILLEROS_NATIVE_TRANSPORT_URL: scope.transport.url,
-          KILLEROS_NATIVE_ENV: envFile,
-        },
-      );
-      await terminal.waitForScreen(
-        (screen) => {
-          const footer = screen
+        });
+        writeJson(envFile, {
+          AZURE_OPENAI_BASE_URL: "https://killeros-test.ai.azure.com",
+          AZURE_OPENAI_DEPLOYMENT_NAME_MAP: `${id}=local-deployment`,
+        });
+        writeFileSync(wrapperFile, azureWrapperSource, "utf8");
+        scope.transport = yield* createLoopbackTransport(
+          scope.directory,
+          Array.from({ length: 2 }, () => ({
+            kind: "azure-error" as const,
+            status: 400 as const,
+            message: "Local Azure test rejection",
+          })),
+        );
+        const terminal = scope.launchTerminal(
+          [
+            "--offline",
+            "--approve",
+            "--model",
+            `azure/${id}`,
+            "--session",
+            sessionFile,
+            "--no-tools",
+            "--no-context-files",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-mcp",
+            "--no-extensions",
+            "--extension",
+            killerosExtension,
+            "--extension",
+            wrapperFile,
+            "--extension",
+            probeExtension,
+          ],
+          {
+            ...scope.env,
+            KILLEROS_NATIVE_PROBE: probeFile,
+            KILLEROS_NATIVE_TRANSPORT_URL: scope.transport.url,
+            KILLEROS_NATIVE_ENV: envFile,
+          },
+        );
+        yield* Effect.promise(() =>
+          terminal.waitForScreen(
+            (screen) => {
+              const footer = screen
+                .split("\n")
+                .find((line) => line.includes("ctx"));
+              return (
+                screen.includes("❯") &&
+                footer !== undefined &&
+                footer.includes(`${id} azure`)
+              );
+            },
+            { signal, timeoutMs: 120_000 },
+          ),
+        );
+
+        const assertFooter = (stage: string): void => {
+          const footer = terminal
+            .screen()
             .split("\n")
             .find((line) => line.includes("ctx"));
-          return (
-            screen.includes("❯") &&
-            footer !== undefined &&
-            footer.includes(`${id} azure`)
+          assert.ok(footer, `${label}: footer is visible at ${stage}`);
+          assert.ok(
+            footer.includes(`${id} azure`),
+            `${label} ${stage}: native Azure model/provider remain selected`,
           );
-        },
-        { signal, timeoutMs: 120_000 },
-      );
-
-      const assertFooter = (stage: string): void => {
-        const footer = terminal
-          .screen()
-          .split("\n")
-          .find((line) => line.includes("ctx"));
-        assert.ok(footer, `${label}: footer is visible at ${stage}`);
-        assert.ok(
-          footer.includes(`${id} azure`),
-          `${label} ${stage}: native Azure model/provider remain selected`,
-        );
-        assert.doesNotMatch(
-          footer,
-          /\bfast\b/u,
-          `${label} ${stage}: Azure footer stays free of fast mode`,
-        );
-      };
-      await runCommand(scope, "/codex-fast", "Fast enabled", signal, label);
-      assertFooter("startup");
-      for (const stage of ["startup", "reload"] as const) {
-        if (stage === "reload") {
-          await runCommand(scope, "/reload", "Reloaded", signal, label);
-          await runCommand(
+          assert.doesNotMatch(
+            footer,
+            /\bfast\b/u,
+            `${label} ${stage}: Azure footer stays free of fast mode`,
+          );
+        };
+        yield* runCommand(scope, "/codex-fast", "Fast enabled", signal, label);
+        assertFooter("startup");
+        for (const stage of ["startup", "reload"] as const) {
+          if (stage === "reload") {
+            yield* runCommand(scope, "/reload", "Reloaded", signal, label);
+            yield* runCommand(
+              scope,
+              "/codex-fast status",
+              "Codex fast mode: enabled",
+              signal,
+              label,
+            );
+            assertFooter("reload");
+          }
+          const before = scope.transport.captures().length;
+          yield* submitAndSettle(
             scope,
-            "/codex-fast status",
-            "Codex fast mode: enabled",
+            probeFile,
+            `Test Azure locally at ${stage}`,
             signal,
-            label,
+            `${label} ${stage}`,
           );
-          assertFooter("reload");
+          const captures = scope.transport.captures().slice(before);
+          assert.equal(
+            captures.length,
+            1,
+            `${label} ${stage}: exactly one native request for HTTP 400`,
+          );
+          const capture = captures[0];
+          assert.ok(capture, `${label} ${stage}: captured request exists`);
+          assertAzureCapture(
+            capture,
+            id,
+            endpoint,
+            api === "azure-openai-responses" ? "responses" : "foundry",
+          );
+          const message = assistantEntries(sessionFile).at(-1);
+          assert.ok(
+            message,
+            `${label} ${stage}: native assistant rejection is saved`,
+          );
+          assert.equal(stringField(message, "provider"), "azure");
+          assert.equal(stringField(message, "api"), api);
+          assert.equal(stringField(message, "model"), id);
+          assert.equal(stringField(message, "stopReason"), "error");
+          assert.match(
+            stringField(message, "errorMessage"),
+            /Local Azure test rejection/u,
+          );
         }
-        const before = scope.transport.captures().length;
-        await submitAndSettle(
-          scope,
-          probeFile,
-          `Test Azure locally at ${stage}`,
-          signal,
-          `${label} ${stage}`,
-        );
-        const captures = scope.transport.captures().slice(before);
         assert.equal(
-          captures.length,
-          1,
-          `${label} ${stage}: exactly one native request for HTTP 400`,
+          existsSync(path.join(scope.agent, "killeros.json")),
+          false,
+          `${label}: fast mode remains process-local`,
         );
-        const capture = captures[0];
-        assert.ok(capture, `${label} ${stage}: captured request exists`);
-        assertAzureCapture(
-          capture,
-          id,
-          endpoint,
-          api === "azure-openai-responses" ? "responses" : "foundry",
+        yield* closeNaturally(scope, label);
+        yield* scope.closeTransport();
+        const captures = assertFinalTransport(scope, 2, label);
+        for (const capture of captures)
+          assertAzureCapture(
+            capture,
+            id,
+            endpoint,
+            api === "azure-openai-responses" ? "responses" : "foundry",
+          );
+        assertFinalSettlements(probeFile, 2, label);
+        assert.equal(
+          terminal.bellCount,
+          0,
+          `${label}: no completion bell is enabled`,
         );
-        const message = assistantEntries(sessionFile).at(-1);
-        assert.ok(
-          message,
-          `${label} ${stage}: native assistant rejection is saved`,
-        );
-        assert.equal(stringField(message, "provider"), "azure");
-        assert.equal(stringField(message, "api"), api);
-        assert.equal(stringField(message, "model"), id);
-        assert.equal(stringField(message, "stopReason"), "error");
-        assert.match(
-          stringField(message, "errorMessage"),
-          /Local Azure test rejection/u,
-        );
-      }
-      assert.equal(
-        existsSync(path.join(scope.agent, "killeros.json")),
-        false,
-        `${label}: fast mode remains process-local`,
-      );
-      await closeNaturally(scope, label);
-      await scope.closeTransport();
-      const captures = assertFinalTransport(scope, 2, label);
-      for (const capture of captures)
-        assertAzureCapture(
-          capture,
-          id,
-          endpoint,
-          api === "azure-openai-responses" ? "responses" : "foundry",
-        );
-      assertFinalSettlements(probeFile, 2, label);
-      assert.equal(
-        terminal.bellCount,
-        0,
-        `${label}: no completion bell is enabled`,
-      );
-      report("launches", 1);
-      report("nativeHttpRequests", captures.length);
-    },
+        report("launches", 1);
+        report("nativeHttpRequests", captures.length);
+      }),
   );
-}
+});
 
 function goalCompleteStep(): PlanStep {
   return {
@@ -1943,7 +1989,7 @@ const fauxVariants = [
   message: string;
 }>;
 
-async function runHeldFauxVariant(
+const runHeldFauxVariant = Effect.fnUntraced(function* (
   scope: FamilyScope,
   variant: (typeof fauxVariants)[number],
   sessionFile: string,
@@ -1951,7 +1997,7 @@ async function runHeldFauxVariant(
   captureFile: string,
   index: number,
   signal: AbortSignal,
-): Promise<void> {
+) {
   const terminal = scope.terminal;
   assert.ok(terminal, `${variant.label}: terminal is active`);
   const settledBefore = probeEvents(probeFile).filter(
@@ -1965,24 +2011,29 @@ async function runHeldFauxVariant(
   );
   const bellsBefore = terminal.bellCount;
   const cursor = currentProbeCursor(probeFile);
-  const activeIndicator = terminal.waitForScreen(
-    (screen) => /(?:esc to interrupt|Retrying)/u.test(screen),
-    {
-      signal,
-      after: terminal.sequence,
-      timeoutMs: 60_000,
-    },
+  const activeIndicator = yield* Effect.forkChild(
+    Effect.promise(() =>
+      terminal.waitForScreen(
+        (screen) => /(?:esc to interrupt|Retrying)/u.test(screen),
+        {
+          signal,
+          after: terminal.sequence,
+          timeoutMs: 60_000,
+        },
+      ),
+    ),
+    { startImmediately: true },
   );
   const prompt =
     variant.status === "active"
       ? "/goal Verify provider retry recovery"
       : "The prerequisite is resolved. Verify and complete the original goal.";
-  await terminal.submitEditorText(prompt, { signal });
-  await activeIndicator;
+  yield* Effect.promise(() => terminal.submitEditorText(prompt, { signal }));
+  yield* Fiber.join(activeIndicator);
 
   for (let stepIndex = 0; stepIndex < 3; stepIndex += 1) {
     const stepNumber = index * 3 + stepIndex + 1;
-    const step = await waitForCapture(
+    const step = yield* waitForCapture(
       captureFile,
       stepNumber,
       `${variant.label} provider response ${stepIndex + 1}`,
@@ -2069,7 +2120,7 @@ async function runHeldFauxVariant(
       "utf8",
     );
   }
-  const settledEvents = await waitForSettles(
+  const settledEvents = yield* waitForSettles(
     probeFile,
     cursor,
     1,
@@ -2125,201 +2176,207 @@ async function runHeldFauxVariant(
     "done",
     `${variant.label}: receipt outcome is done`,
   );
-  await waitForBellCount(terminal, bellsBefore + 1, variant.label, signal);
+  yield* waitForBellCount(terminal, bellsBefore + 1, variant.label, signal);
   assertRecoveredRetry(probeFile, cursor, sessionFile, variant.label);
-  await terminal.waitForScreen(
-    (screen) =>
-      screen.includes("❯") && !/(?:esc to interrupt|Retrying)/u.test(screen),
-    { signal, timeoutMs: 15_000 },
+  yield* Effect.promise(() =>
+    terminal.waitForScreen(
+      (screen) =>
+        screen.includes("❯") && !/(?:esc to interrupt|Retrying)/u.test(screen),
+      { signal, timeoutMs: 15_000 },
+    ),
   );
   assert.doesNotMatch(
     terminal.screen(),
     /(?:esc to interrupt|Retrying)/u,
     `${variant.label}: working indicator clears after settlement`,
   );
-}
+});
 
-async function runFauxGoalFamily(
+const runFauxGoalFamily = Effect.fnUntraced(function* (
   variant: (typeof fauxVariants)[number],
   signal: AbortSignal,
-): Promise<void> {
+) {
   const variants = [variant];
-  await runFamily(
+  yield* runFamily(
     "goal-faux",
     (scope, args, env) => launchTerminal(scope, args, env),
-    async (scope, report) => {
-      const sessionFiles = variants.map((variant) =>
-        seedSession(scope, variant.label, variant.status),
-      );
-      const initialSession = sessionFiles[0];
-      assert.ok(
-        initialSession,
-        "Faux family must have an initial saved session",
-      );
-      const captureFile = path.join(scope.directory, "faux-responses.jsonl");
-      const planFile = path.join(scope.directory, "faux-plan.json");
-      const { file: probeExtension, probeFile } = makeProbeExtension(
-        scope.directory,
-      );
-      const switchExtension = makeSessionSwitchExtension(
-        scope.directory,
-        sessionFiles,
-      );
-      writeFileSync(captureFile, "", "utf8");
-      writeJson(path.join(scope.agent, "settings.json"), {
-        tuiMode: "fullscreen",
-        cacheWarming: "off",
-        compaction: { enabled: false },
-        retry: {
-          enabled: true,
-          maxRetries: 1,
-          baseDelayMs: 1,
-          maxAgentDelayMs: 1,
-        },
-        defaultThinkingLevel: "off",
-      });
-      writeJson(path.join(scope.agent, "killeros.json"), {
-        completionSound: true,
-      });
-
-      const steps: FauxStep[] = [];
-      variants.forEach((variant, variantIndex) => {
-        const sessionFile = sessionFiles[variantIndex];
-        assert.ok(sessionFile, `${variant.label}: saved session exists`);
-        const responseSteps = [
-          errorStep(variant.message),
-          goalCompleteStep(),
-          contentStep(),
-        ];
-        for (const [stepIndex, response] of responseSteps.entries()) {
-          const suffix = `${variantIndex}-${stepIndex}`;
-          const releaseFile = path.join(
-            scope.directory,
-            `faux-release-${suffix}`,
-          );
-          scope.releaseFiles.add(releaseFile);
-          steps.push({ ...response, sessionFile, releaseFile });
-        }
-      });
-      writeJson(planFile, { steps });
-      const wrapperFile = path.join(scope.directory, "faux-wrapper.mjs");
-      writeFileSync(wrapperFile, fauxWrapperSource, "utf8");
-      const terminal = scope.launchTerminal(
-        [
-          "--offline",
-          "--approve",
-          "--model",
-          "killeros-native-retry/local",
-          "--session",
+    (scope, report) =>
+      Effect.gen(function* () {
+        const sessionFiles = variants.map((variant) =>
+          seedSession(scope, variant.label, variant.status),
+        );
+        const initialSession = sessionFiles[0];
+        assert.ok(
           initialSession,
-          "--no-builtin-tools",
-          "--no-context-files",
-          "--no-skills",
-          "--no-prompt-templates",
-          "--no-themes",
-          "--no-mcp",
-          "--no-extensions",
-          "--extension",
-          killerosExtension,
-          "--extension",
-          wrapperFile,
-          "--extension",
-          switchExtension,
-          "--extension",
-          probeExtension,
-        ],
-        {
-          ...scope.env,
-          KILLEROS_NATIVE_PROBE: probeFile,
-          KILLEROS_NATIVE_CAPTURE: captureFile,
-          KILLEROS_NATIVE_PLAN: planFile,
-        },
-      );
-      await terminal.waitForScreen(
-        (screen) =>
-          screen.includes("❯") &&
-          screen.includes("local killeros native retry") &&
-          screen.includes("ctx"),
-        {
-          signal,
-          timeoutMs: 120_000,
-        },
-      );
+          "Faux family must have an initial saved session",
+        );
+        const captureFile = path.join(scope.directory, "faux-responses.jsonl");
+        const planFile = path.join(scope.directory, "faux-plan.json");
+        const { file: probeExtension, probeFile } = makeProbeExtension(
+          scope.directory,
+        );
+        const switchExtension = makeSessionSwitchExtension(
+          scope.directory,
+          sessionFiles,
+        );
+        writeFileSync(captureFile, "", "utf8");
+        writeJson(path.join(scope.agent, "settings.json"), {
+          tuiMode: "fullscreen",
+          cacheWarming: "off",
+          compaction: { enabled: false },
+          retry: {
+            enabled: true,
+            maxRetries: 1,
+            baseDelayMs: 1,
+            maxAgentDelayMs: 1,
+          },
+          defaultThinkingLevel: "off",
+        });
+        writeJson(path.join(scope.agent, "killeros.json"), {
+          completionSound: true,
+        });
 
-      for (const [index, variant] of variants.entries()) {
-        const sessionFile = sessionFiles[index];
-        assert.ok(sessionFile, `${variant.label}: saved session exists`);
-        if (index > 0)
-          await runCommand(
+        const steps: FauxStep[] = [];
+        variants.forEach((variant, variantIndex) => {
+          const sessionFile = sessionFiles[variantIndex];
+          assert.ok(sessionFile, `${variant.label}: saved session exists`);
+          const responseSteps = [
+            errorStep(variant.message),
+            goalCompleteStep(),
+            contentStep(),
+          ];
+          for (const [stepIndex, response] of responseSteps.entries()) {
+            const suffix = `${variantIndex}-${stepIndex}`;
+            const releaseFile = path.join(
+              scope.directory,
+              `faux-release-${suffix}`,
+            );
+            scope.releaseFiles.add(releaseFile);
+            steps.push({ ...response, sessionFile, releaseFile });
+          }
+        });
+        writeJson(planFile, { steps });
+        const wrapperFile = path.join(scope.directory, "faux-wrapper.mjs");
+        writeFileSync(wrapperFile, fauxWrapperSource, "utf8");
+        const terminal = scope.launchTerminal(
+          [
+            "--offline",
+            "--approve",
+            "--model",
+            "killeros-native-retry/local",
+            "--session",
+            initialSession,
+            "--no-builtin-tools",
+            "--no-context-files",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-mcp",
+            "--no-extensions",
+            "--extension",
+            killerosExtension,
+            "--extension",
+            wrapperFile,
+            "--extension",
+            switchExtension,
+            "--extension",
+            probeExtension,
+          ],
+          {
+            ...scope.env,
+            KILLEROS_NATIVE_PROBE: probeFile,
+            KILLEROS_NATIVE_CAPTURE: captureFile,
+            KILLEROS_NATIVE_PLAN: planFile,
+          },
+        );
+        yield* Effect.promise(() =>
+          terminal.waitForScreen(
+            (screen) =>
+              screen.includes("❯") &&
+              screen.includes("local killeros native retry") &&
+              screen.includes("ctx"),
+            {
+              signal,
+              timeoutMs: 120_000,
+            },
+          ),
+        );
+
+        for (const [index, variant] of variants.entries()) {
+          const sessionFile = sessionFiles[index];
+          assert.ok(sessionFile, `${variant.label}: saved session exists`);
+          if (index > 0)
+            yield* runCommand(
+              scope,
+              `/fixture-session ${index}`,
+              `Saved source history for ${variant.label}.`,
+              signal,
+              variant.label,
+            );
+          yield* runHeldFauxVariant(
             scope,
-            `/fixture-session ${index}`,
-            `Saved source history for ${variant.label}.`,
+            variant,
+            sessionFile,
+            probeFile,
+            captureFile,
+            index,
             signal,
-            variant.label,
           );
-        await runHeldFauxVariant(
-          scope,
-          variant,
-          sessionFile,
-          probeFile,
-          captureFile,
-          index,
-          signal,
-        );
-      }
-      await closeNaturally(scope, "goal-faux");
-      const responses = captureRecords(captureFile);
-      assert.equal(
-        responses.length,
-        variants.length * 3,
-        "Each source vector consumes exactly three faux responses after orderly exit",
-      );
-      assert.equal(
-        responses.filter((response) => response.unexpected === true).length,
-        0,
-        "The provider does not receive a request beyond the complete source response plan",
-      );
-      assertFinalSettlements(probeFile, variants.length, "goal-faux");
-      assert.equal(
-        probeEvents(probeFile).filter((event) => event.type === "agent_start")
-          .length,
-        variants.length * 2,
-        "Each source variant starts the original attempt and exactly one native retry",
-      );
-      assert.equal(
-        probeEvents(probeFile).filter(
-          (event) => event.type === "agent_end" && event.stopReason === "error",
-        ).length,
-        variants.length,
-        "Each source variant has exactly one provider error before recovery",
-      );
-      assert.equal(
-        terminal.bellCount,
-        variants.length,
-        "Each settled successful run emits exactly one parsed BEL",
-      );
-      for (const [index, sessionFile] of sessionFiles.entries()) {
+        }
+        yield* closeNaturally(scope, "goal-faux");
+        const responses = captureRecords(captureFile);
         assert.equal(
-          receiptEntries(sessionFile).length,
-          1,
-          `Faux source vector ${index + 1} leaves one settled receipt`,
+          responses.length,
+          variants.length * 3,
+          "Each source vector consumes exactly three faux responses after orderly exit",
         );
-        const state = lastGoalState(
-          sessionFile,
-          `Faux source vector ${index + 1}`,
-        );
-        assert.equal(stringField(state, "status"), "complete");
         assert.equal(
-          numberField(state, "turns"),
-          1,
-          "Blocked completion consumes no additional goal turn",
+          responses.filter((response) => response.unexpected === true).length,
+          0,
+          "The provider does not receive a request beyond the complete source response plan",
         );
-      }
-      report("launches", 1);
-      report("fauxResponses", responses.length);
-    },
+        assertFinalSettlements(probeFile, variants.length, "goal-faux");
+        assert.equal(
+          probeEvents(probeFile).filter((event) => event.type === "agent_start")
+            .length,
+          variants.length * 2,
+          "Each source variant starts the original attempt and exactly one native retry",
+        );
+        assert.equal(
+          probeEvents(probeFile).filter(
+            (event) =>
+              event.type === "agent_end" && event.stopReason === "error",
+          ).length,
+          variants.length,
+          "Each source variant has exactly one provider error before recovery",
+        );
+        assert.equal(
+          terminal.bellCount,
+          variants.length,
+          "Each settled successful run emits exactly one parsed BEL",
+        );
+        for (const [index, sessionFile] of sessionFiles.entries()) {
+          assert.equal(
+            receiptEntries(sessionFile).length,
+            1,
+            `Faux source vector ${index + 1} leaves one settled receipt`,
+          );
+          const state = lastGoalState(
+            sessionFile,
+            `Faux source vector ${index + 1}`,
+          );
+          assert.equal(stringField(state, "status"), "complete");
+          assert.equal(
+            numberField(state, "turns"),
+            1,
+            "Blocked completion consumes no additional goal turn",
+          );
+        }
+        report("launches", 1);
+        report("fauxResponses", responses.length);
+      }),
   );
-}
+});
 
 function mistralPlan(): NativeResponsePlan[] {
   return [
@@ -2341,13 +2398,13 @@ function mistralPlan(): NativeResponsePlan[] {
   ];
 }
 
-async function runHeldMistralVariant(
+const runHeldMistralVariant = Effect.fnUntraced(function* (
   scope: FamilyScope,
   sessionFile: string,
   mode: "active" | "blocked",
   probeFile: string,
   signal: AbortSignal,
-): Promise<void> {
+) {
   const terminal = scope.terminal;
   const transport = scope.transport;
   assert.ok(
@@ -2361,24 +2418,29 @@ async function runHeldMistralVariant(
   ).length;
   const receiptsBefore = receiptEntries(sessionFile).length;
   const bellsBefore = terminal.bellCount;
-  const activeIndicator = terminal.waitForScreen(
-    (screen) => /(?:esc to interrupt|Retrying)/u.test(screen),
-    {
-      signal,
-      after: terminal.sequence,
-      timeoutMs: 60_000,
-    },
+  const activeIndicator = yield* Effect.forkChild(
+    Effect.promise(() =>
+      terminal.waitForScreen(
+        (screen) => /(?:esc to interrupt|Retrying)/u.test(screen),
+        {
+          signal,
+          after: terminal.sequence,
+          timeoutMs: 60_000,
+        },
+      ),
+    ),
+    { startImmediately: true },
   );
   const holds = Array.from({ length: 3 }, () => transport.holdNextRequest());
-  try {
+  const body = Effect.gen(function* () {
     const prompt =
       mode === "active"
         ? "/goal Verify provider retry recovery"
         : "The prerequisite is resolved. Verify and complete the original goal.";
-    await terminal.submitEditorText(prompt, { signal });
-    await activeIndicator;
+    yield* Effect.promise(() => terminal.submitEditorText(prompt, { signal }));
+    yield* Fiber.join(activeIndicator);
     for (const [index, hold] of holds.entries()) {
-      const capture = await hold.waitStarted(signal);
+      const capture = yield* hold.waitStarted(signal);
       assertMistralCapture(capture, index < 2);
       assert.equal(
         probeEvents(probeFile).filter((event) => event.type === "agent_settled")
@@ -2444,7 +2506,7 @@ async function runHeldMistralVariant(
       }
       hold.release();
     }
-    await waitForSettles(probeFile, cursor, 1, label, signal);
+    yield* waitForSettles(probeFile, cursor, 1, label, signal);
     const finalState = lastGoalState(sessionFile, `${label} final state`);
     assert.equal(stringField(finalState, "status"), "complete");
     assert.equal(numberField(finalState, "turns"), 1);
@@ -2458,230 +2520,275 @@ async function runHeldMistralVariant(
     assert.equal(numberField(receipts[0] ?? {}, "version"), 4);
     assert.equal(stringField(receipts[0] ?? {}, "outcome"), "done");
     assertRecoveredRetry(probeFile, cursor, sessionFile, label);
-    await waitForBellCount(terminal, bellsBefore + 1, label, signal);
-    await terminal.waitForScreen(
-      (screen) =>
-        screen.includes("❯") && !/(?:esc to interrupt|Retrying)/u.test(screen),
-      { signal, timeoutMs: 15_000 },
+    yield* waitForBellCount(terminal, bellsBefore + 1, label, signal);
+    yield* Effect.promise(() =>
+      terminal.waitForScreen(
+        (screen) =>
+          screen.includes("❯") &&
+          !/(?:esc to interrupt|Retrying)/u.test(screen),
+        { signal, timeoutMs: 15_000 },
+      ),
     );
     assert.doesNotMatch(
       terminal.screen(),
       /(?:esc to interrupt|Retrying)/u,
       `${label}: working indicator clears after settlement`,
     );
-  } finally {
-    for (const hold of holds) hold.release();
-  }
-}
+  });
+  yield* body.pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        for (const hold of holds) hold.release();
+      }),
+    ),
+  );
+});
 
-async function runMistralFamily(
+const runMistralFamily = Effect.fnUntraced(function* (
   mode: "active" | "blocked",
   signal: AbortSignal,
-): Promise<void> {
-  await runFamily(
+) {
+  yield* runFamily(
     "mistral-error",
     (scope, args, env) => launchTerminal(scope, args, env),
-    async (scope, report) => {
-      const initialSession = seedSession(scope, `mistral-${mode}`, mode);
-      const sessions = [initialSession];
-      assert.ok(initialSession, "Mistral active session exists");
-      const wrapperFile = path.join(scope.directory, "mistral-wrapper.mjs");
-      const switchExtension = makeSessionSwitchExtension(
-        scope.directory,
-        sessions,
-      );
-      const { file: probeExtension, probeFile } = makeProbeExtension(
-        scope.directory,
-      );
-      writeJson(path.join(scope.agent, "settings.json"), {
-        tuiMode: "fullscreen",
-        cacheWarming: "off",
-        compaction: { enabled: false },
-        retry: {
-          enabled: true,
-          maxRetries: 1,
-          baseDelayMs: 1,
-          maxAgentDelayMs: 1,
-        },
-        defaultThinkingLevel: "off",
-      });
-      writeJson(path.join(scope.agent, "killeros.json"), {
-        completionSound: true,
-      });
-      writeJson(path.join(scope.agent, "auth.json"), {
-        mistral: { type: "api_key", key: "local-test-key" },
-      });
-      writeFileSync(wrapperFile, mistralWrapperSource, "utf8");
-      scope.transport = await createLoopbackTransport(
-        scope.directory,
-        mistralPlan(),
-      );
-      const terminal = scope.launchTerminal(
-        [
-          "--offline",
-          "--approve",
-          "--model",
-          "mistral/mistral-small-latest",
-          "--session",
-          initialSession,
-          "--no-builtin-tools",
-          "--no-context-files",
-          "--no-skills",
-          "--no-prompt-templates",
-          "--no-themes",
-          "--no-mcp",
-          "--no-extensions",
-          "--extension",
-          killerosExtension,
-          "--extension",
-          wrapperFile,
-          "--extension",
-          switchExtension,
-          "--extension",
-          probeExtension,
-        ],
-        {
-          ...scope.env,
-          KILLEROS_NATIVE_PROBE: probeFile,
-          KILLEROS_NATIVE_TRANSPORT_URL: scope.transport.url,
-        },
-      );
-      await terminal.waitForScreen(
-        (screen) =>
-          screen.includes("❯") &&
-          screen.includes("mistral") &&
-          screen.includes("ctx"),
-        {
-          signal,
-          timeoutMs: 120_000,
-        },
-      );
-      await runHeldMistralVariant(
-        scope,
-        initialSession,
-        mode,
-        probeFile,
-        signal,
-      );
-
-      const errorEnds = probeEvents(probeFile).filter(
-        (event) => event.type === "agent_end" && event.stopReason === "error",
-      );
-      assert.equal(
-        errorEnds.length,
-        1,
-        "One native finish_reason error reaches agent_end for each source state",
-      );
-      for (const event of errorEnds) {
-        assert.equal(
-          event.errorMessage,
-          "Provider stopped with: error",
-          "Native Mistral finish_reason error keeps Pi's normalized message",
+    (scope, report) =>
+      Effect.gen(function* () {
+        const initialSession = seedSession(scope, `mistral-${mode}`, mode);
+        const sessions = [initialSession];
+        assert.ok(initialSession, "Mistral active session exists");
+        const wrapperFile = path.join(scope.directory, "mistral-wrapper.mjs");
+        const switchExtension = makeSessionSwitchExtension(
+          scope.directory,
+          sessions,
         );
-      }
-      await closeNaturally(scope, "mistral-error");
-      await scope.closeTransport();
-      const captures = assertFinalTransport(scope, 3, "mistral-error");
-      for (const [index, capture] of captures.entries())
-        assertMistralCapture(capture, index % 3 < 2);
-      assertFinalSettlements(probeFile, 1, "mistral-error");
-      assert.equal(
-        terminal.bellCount,
-        1,
-        "One settled successful run emits exactly one parsed BEL",
-      );
-      for (const sessionFile of sessions) {
-        assert.equal(
-          receiptEntries(sessionFile).length,
-          1,
-          "Each Mistral saved goal history gets one settled receipt",
+        const { file: probeExtension, probeFile } = makeProbeExtension(
+          scope.directory,
         );
-        assert.equal(
-          stringField(
-            lastGoalState(sessionFile, "Mistral final state"),
-            "status",
+        writeJson(path.join(scope.agent, "settings.json"), {
+          tuiMode: "fullscreen",
+          cacheWarming: "off",
+          compaction: { enabled: false },
+          retry: {
+            enabled: true,
+            maxRetries: 1,
+            baseDelayMs: 1,
+            maxAgentDelayMs: 1,
+          },
+          defaultThinkingLevel: "off",
+        });
+        writeJson(path.join(scope.agent, "killeros.json"), {
+          completionSound: true,
+        });
+        writeJson(path.join(scope.agent, "auth.json"), {
+          mistral: { type: "api_key", key: "local-test-key" },
+        });
+        writeFileSync(wrapperFile, mistralWrapperSource, "utf8");
+        scope.transport = yield* createLoopbackTransport(
+          scope.directory,
+          mistralPlan(),
+        );
+        const terminal = scope.launchTerminal(
+          [
+            "--offline",
+            "--approve",
+            "--model",
+            "mistral/mistral-small-latest",
+            "--session",
+            initialSession,
+            "--no-builtin-tools",
+            "--no-context-files",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-mcp",
+            "--no-extensions",
+            "--extension",
+            killerosExtension,
+            "--extension",
+            wrapperFile,
+            "--extension",
+            switchExtension,
+            "--extension",
+            probeExtension,
+          ],
+          {
+            ...scope.env,
+            KILLEROS_NATIVE_PROBE: probeFile,
+            KILLEROS_NATIVE_TRANSPORT_URL: scope.transport.url,
+          },
+        );
+        yield* Effect.promise(() =>
+          terminal.waitForScreen(
+            (screen) =>
+              screen.includes("❯") &&
+              screen.includes("mistral") &&
+              screen.includes("ctx"),
+            {
+              signal,
+              timeoutMs: 120_000,
+            },
           ),
-          "complete",
         );
-      }
-      report("launches", 1);
-      report("nativeHttpRequests", captures.length);
-    },
+        yield* runHeldMistralVariant(
+          scope,
+          initialSession,
+          mode,
+          probeFile,
+          signal,
+        );
+
+        const errorEnds = probeEvents(probeFile).filter(
+          (event) => event.type === "agent_end" && event.stopReason === "error",
+        );
+        assert.equal(
+          errorEnds.length,
+          1,
+          "One native finish_reason error reaches agent_end for each source state",
+        );
+        for (const event of errorEnds) {
+          assert.equal(
+            event.errorMessage,
+            "Provider stopped with: error",
+            "Native Mistral finish_reason error keeps Pi's normalized message",
+          );
+        }
+        yield* closeNaturally(scope, "mistral-error");
+        yield* scope.closeTransport();
+        const captures = assertFinalTransport(scope, 3, "mistral-error");
+        for (const [index, capture] of captures.entries())
+          assertMistralCapture(capture, index % 3 < 2);
+        assertFinalSettlements(probeFile, 1, "mistral-error");
+        assert.equal(
+          terminal.bellCount,
+          1,
+          "One settled successful run emits exactly one parsed BEL",
+        );
+        for (const sessionFile of sessions) {
+          assert.equal(
+            receiptEntries(sessionFile).length,
+            1,
+            "Each Mistral saved goal history gets one settled receipt",
+          );
+          assert.equal(
+            stringField(
+              lastGoalState(sessionFile, "Mistral final state"),
+              "status",
+            ),
+            "complete",
+          );
+        }
+        report("launches", 1);
+        report("nativeHttpRequests", captures.length);
+      }),
   );
-}
+});
 
 test(
   "native OpenAI API-key 400 preserves high and low sampling without retry",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-    assertOpenaiModelCatalog();
-    await runOpenaiFamily("openai-api-key-400", "api-key", 400, 1, t.signal);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(
+          process.platform,
+          "win32",
+          "KillerOS supports Windows only",
+        );
+        assertOpenaiModelCatalog();
+        yield* runOpenaiFamily(
+          "openai-api-key-400",
+          "api-key",
+          400,
+          1,
+          t.signal,
+        );
+      }),
+    ),
 );
 
 test(
   "native OpenAI OAuth 400 preserves high and low sampling without retry",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    assertOpenaiModelCatalog();
-    await runOpenaiFamily(
-      "openai-chatgpt-oauth-400",
-      "oauth",
-      400,
-      1,
-      t.signal,
-    );
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assertOpenaiModelCatalog();
+        yield* runOpenaiFamily(
+          "openai-chatgpt-oauth-400",
+          "oauth",
+          400,
+          1,
+          t.signal,
+        );
+      }),
+    ),
 );
 
 test(
   "native OpenAI 429 retries once with unchanged high and low sampling",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    assertOpenaiModelCatalog();
-    await runOpenaiFamily("openai-api-key-429", "api-key", 429, 2, t.signal);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assertOpenaiModelCatalog();
+        yield* runOpenaiFamily(
+          "openai-api-key-429",
+          "api-key",
+          429,
+          2,
+          t.signal,
+        );
+      }),
+    ),
 );
 
 test(
   "native Azure Responses excludes priority before and after reload",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    assertAzureModelCatalog();
-    await runAzureFamily(
-      "gpt-6.1-sol",
-      "azure-openai-responses",
-      "responses",
-      t.signal,
-    );
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assertAzureModelCatalog();
+        yield* runAzureFamily(
+          "gpt-6.1-sol",
+          "azure-openai-responses",
+          "responses",
+          t.signal,
+        );
+      }),
+    ),
 );
 
 test(
   "native Azure Foundry excludes priority before and after reload",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    assertAzureModelCatalog();
-    await runAzureFamily(
-      "deepseek-v4-pro",
-      "openai-completions",
-      "chat/completions",
-      t.signal,
-    );
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assertAzureModelCatalog();
+        yield* runAzureFamily(
+          "deepseek-v4-pro",
+          "openai-completions",
+          "chat/completions",
+          t.signal,
+        );
+      }),
+    ),
 );
 
 test(
   "active faux provider retries preserve goal ownership until settlement",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    const variant = fauxVariants.find(
-      (candidate) => candidate.label === "capacity-active",
-    );
-    assert.ok(variant, "capacity-active faux variant exists");
-    await runFauxGoalFamily(variant, t.signal);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const variant = fauxVariants.find(
+          (candidate) => candidate.label === "capacity-active",
+        );
+        assert.ok(variant, "capacity-active faux variant exists");
+        yield* runFauxGoalFamily(variant, t.signal);
+      }),
+    ),
 );
 
 for (const variant of fauxVariants.filter(
@@ -2690,26 +2797,35 @@ for (const variant of fauxVariants.filter(
   test(
     `faux provider retry ${variant.label} preserves ${variant.status === "active" ? "goal ownership" : "completion permission"} until settlement`,
     { timeout: 60_000 },
-    async (t: TestContext) => {
-      await runFauxGoalFamily(variant, t.signal);
-    },
+    (t) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          yield* runFauxGoalFamily(variant, t.signal);
+        }),
+      ),
   );
 }
 
 test(
   "active native Mistral retry preserves goal ownership until settlement",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    assertMistralModelCatalog();
-    await runMistralFamily("active", t.signal);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assertMistralModelCatalog();
+        yield* runMistralFamily("active", t.signal);
+      }),
+    ),
 );
 
 test(
   "blocked native Mistral retry preserves completion permission until settlement",
   { timeout: 60_000 },
-  async (t: TestContext) => {
-    assertMistralModelCatalog();
-    await runMistralFamily("blocked", t.signal);
-  },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        assertMistralModelCatalog();
+        yield* runMistralFamily("blocked", t.signal);
+      }),
+    ),
 );
