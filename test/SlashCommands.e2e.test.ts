@@ -151,7 +151,7 @@ function fixture(
       );
       writeFileSync(
         dynamic,
-        `import {existsSync} from "node:fs"; export default function(pi) { pi.registerCommand(existsSync(${JSON.stringify(removed)})?"new-command":"variants",{description:"Dynamic fixture",handler:async()=>{}}); }`,
+        `import {existsSync} from "node:fs"; export default function(pi) { pi.registerCommand(existsSync(process.env.SLASH_REMOVED)?"new-command":"variants",{description:"Dynamic fixture",handler:async()=>{}}); }`,
       );
       const base = path.join(directory, "base.mjs");
       writeFileSync(
@@ -164,7 +164,7 @@ export default function(pi) {
     ...current,
     getSuggestions:async(lines,row,col,options)=>{
       const result=await current.getSuggestions(lines,row,col,options);
-      if(lines[row].slice(0,col)!=="/" || existsSync(${JSON.stringify(removed)})) return result;
+      if(lines[row].slice(0,col)!=="/" || existsSync(process.env.SLASH_REMOVED)) return result;
       return {prefix:"/",items:[...(result?.items??[]),{value:"/fallback ",label:"/fallback",description:"Fallback \x1b]2;owned\x07\x1b[31mcommand\x1b[0m\0"}]};
     },
     applyCompletion:current.applyCompletion.bind(current)
@@ -178,7 +178,7 @@ export default function(pi) {
 import {CURSOR_MARKER,visibleWidth,stripTerminalSequences} from "@earendil-works/pi-tui";
 export default function(pi) {
   const state={sessions:[],events:[],suggestions:{result:{items:[]}},commands:[]};
-  const save=()=>{const target=${JSON.stringify(report)}+"."+process.hrtime.bigint().toString().padStart(24,"0")+".json";writeFileSync(target+".tmp",JSON.stringify(state));renameSync(target+".tmp",target);};
+  const save=()=>{const target=process.env.SLASH_REPORT+"."+process.hrtime.bigint().toString().padStart(24,"0")+".json";writeFileSync(target+".tmp",JSON.stringify(state));renameSync(target+".tmp",target);};
   pi.on("agent_end",(event,ctx)=>{state.events.push({event:"agent_end",idle:ctx.isIdle(),messages:event.messages.map(({role,stopReason})=>({role,stopReason}))});save();});
   pi.on("session_shutdown",(_event,ctx)=>{state.events.push({event:"shutdown",idle:ctx.isIdle()});save();});
   pi.on("session_start",(_event,ctx)=>{
@@ -212,6 +212,8 @@ export default function(pi) {
 }`,
       );
       const env: NodeJS.ProcessEnv = {
+        SLASH_REMOVED: removed,
+        SLASH_REPORT: report,
         HOME: directory,
         USERPROFILE: directory,
         APPDATA: directory,
