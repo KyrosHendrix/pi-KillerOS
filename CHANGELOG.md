@@ -4,6 +4,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+## [4.2.2] - 2026-12-15
+
 ### Added
 
 - Name the running Task list step in the working message while a request runs, such as `Running… (esc to interrupt · Build the parser fix)`. After a failed tool, the message still says `tool failed`.
