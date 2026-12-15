@@ -4,10 +4,16 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Added
+
+- Name the running Task list step in the working message while a request runs, such as `Running… (esc to interrupt · Build the parser fix)`. After a failed tool, the message still says `tool failed`.
+- Show each Task list update in the conversation as one line, such as `Task list 1/3 · ● Build the fix` or `Task list 3/3 · all steps completed`, with the agent's explanation, if any, on a second line. Expanding the tool output shows every step.
+- Once a request settles with every step completed, the Task list leaves the space above the editor. It stays in the conversation and does not come back after reload, tree navigation, or compaction.
+
 ### Fixed
 
-- Keep the running, next pending, or last step of a long Task list visible, replacing hidden steps with earlier and later counts instead of letting Pi truncate the widget.
-- Show whitespace and newlines inside a Task list step as a single space so every step stays on one row.
+- Keep the running, next pending, or last step of a long Task list visible, showing counts for the hidden earlier and later steps instead of letting Pi cut the list off.
+- Show line breaks and extra spaces in a Task list step as a single space so every step stays on one row.
 
 ## [4.2.1] - 2026-12-13
 

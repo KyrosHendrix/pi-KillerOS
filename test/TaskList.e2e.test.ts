@@ -10,6 +10,7 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
+import { Effect } from "effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cli = path.join(
@@ -47,6 +48,14 @@ const lists: Record<string, { text: string; status: string }[]> = {
     { text: "First line\n\n\nLast line", status: "running" },
     { text: "Following step", status: "pending" },
   ],
+  TLEXPLAIN: [
+    { text: "Inspect the parser", status: "completed" },
+    { text: "Build the fix", status: "running" },
+    { text: "Verify the release", status: "pending" },
+  ],
+};
+const explanations: Record<string, string> = {
+  TLEXPLAIN: "Fix the parser before verification.",
 };
 const handoffDocument = [
   "Objective",
@@ -87,9 +96,10 @@ function reply(body: JsonObject, contextTokens: number | undefined): string {
   let delta: JsonObject = { content: "Work recorded." };
   let finish = "stop";
   let usage: JsonObject | undefined;
-  const token = /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE)\b/u.exec(
-    lastText,
-  )?.[1];
+  const token =
+    /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE|TLEXPLAIN)\b/u.exec(
+      lastText,
+    )?.[1];
   if (!Array.isArray(body.tools) || body.tools.length === 0)
     delta = {
       content: /continuation documents/u.test(all)
@@ -112,7 +122,12 @@ function reply(body: JsonObject, contextTokens: number | undefined): string {
           type: "function",
           function: {
             name: "killeros_task_list",
-            arguments: JSON.stringify({ steps: lists[token] }),
+            arguments: JSON.stringify({
+              steps: lists[token],
+              ...(explanations[token] === undefined
+                ? {}
+                : { explanation: explanations[token] }),
+            }),
           },
         },
       ],
@@ -350,47 +365,159 @@ const showsV2 = (screen: string) =>
 test(
   "a long Task list keeps the running step visible without truncation",
   { timeout: 120_000 },
-  async (t) => {
-    await withTerminal(t, {}, async (_terminal, send) => {
-      const screen = await send(
-        "TLLONG",
-        (value) =>
-          value.includes("Task list 11/12") &&
-          value.includes("● Step 12") &&
-          value.includes("… 4 earlier steps"),
-      );
-      assert.ok(screen.includes("Task list 11/12"), screen);
-      assert.ok(screen.includes("● Step 12"), screen);
-      assert.ok(screen.includes("… 4 earlier steps"), screen);
-      assert.ok(!screen.includes("widget truncated"), screen);
-    });
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          withTerminal(t, {}, (_terminal, send) =>
+            Effect.runPromise(
+              Effect.gen(function* () {
+                const screen = yield* Effect.promise(() =>
+                  send(
+                    "TLLONG",
+                    (value) =>
+                      value.includes("Task list 11/12") &&
+                      value.includes("● Step 12") &&
+                      value.includes("… 4 earlier steps"),
+                  ),
+                );
+                assert.ok(screen.includes("Task list 11/12"), screen);
+                assert.ok(screen.includes("● Step 12"), screen);
+                assert.ok(screen.includes("… 4 earlier steps"), screen);
+                assert.ok(!screen.includes("widget truncated"), screen);
+              }),
+            ),
+          ),
+        );
+      }),
+    ),
 );
 
 test(
   "a Task list step with newlines stays on one row",
   { timeout: 120_000 },
-  async (t) => {
-    await withTerminal(t, {}, async (_terminal, send) => {
-      const screen = await send(
-        "TLNEWLINE",
-        (value) =>
-          value
-            .split("\n")
-            .some((line) => line.includes("● First line Last line")) &&
-          value.split("\n").some((line) => line.includes("○ Following step")),
-      );
-      const lines = screen.split("\n");
-      assert.ok(
-        lines.some((line) => line.includes("● First line Last line")),
-        screen,
-      );
-      assert.ok(
-        lines.some((line) => line.includes("○ Following step")),
-        screen,
-      );
-    });
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          withTerminal(t, {}, (_terminal, send) =>
+            Effect.runPromise(
+              Effect.gen(function* () {
+                const screen = yield* Effect.promise(() =>
+                  send(
+                    "TLNEWLINE",
+                    (value) =>
+                      value
+                        .split("\n")
+                        .some((line) =>
+                          line.includes("● First line Last line"),
+                        ) &&
+                      value
+                        .split("\n")
+                        .some((line) => line.includes("○ Following step")),
+                  ),
+                );
+                const lines = screen.split("\n");
+                assert.ok(
+                  lines.some((line) => line.includes("● First line Last line")),
+                  screen,
+                );
+                assert.ok(
+                  lines.some((line) => line.includes("○ Following step")),
+                  screen,
+                );
+              }),
+            ),
+          ),
+        );
+      }),
+    ),
+);
+
+test(
+  "the transcript shows a collapsed Task list with its running step and explanation",
+  { timeout: 120_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          withTerminal(t, {}, (_terminal, send) =>
+            Effect.runPromise(
+              Effect.gen(function* () {
+                const screen = yield* Effect.promise(() =>
+                  send(
+                    "TLEXPLAIN",
+                    (value) =>
+                      value.includes("Task list 1/3 · ● Build the fix") &&
+                      value.includes("Fix the parser before verification."),
+                  ),
+                );
+                assert.ok(
+                  screen.includes("Task list 1/3 · ● Build the fix"),
+                  screen,
+                );
+                assert.ok(
+                  screen.includes("Fix the parser before verification."),
+                  screen,
+                );
+              }),
+            ),
+          ),
+        );
+      }),
+    ),
+);
+
+test(
+  "a completed Task list stays in the transcript but leaves the widget after settlement and reload",
+  { timeout: 120_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          withTerminal(t, {}, (_terminal, send) =>
+            Effect.runPromise(
+              Effect.gen(function* () {
+                const settled = yield* Effect.promise(() =>
+                  send(
+                    "TLBOTH",
+                    (screen) =>
+                      screen.includes("Task list 2/2 · all steps completed") &&
+                      !screen.includes("✓ Run the unit check") &&
+                      !screen.includes("✓ Run the lint check"),
+                  ),
+                );
+                assert.ok(
+                  settled.includes("Task list 2/2 · all steps completed"),
+                  settled,
+                );
+                assert.ok(!settled.includes("✓ Run the unit check"), settled);
+                assert.ok(!settled.includes("✓ Run the lint check"), settled);
+                assert.ok(
+                  !settled
+                    .split("\n")
+                    .some((line) => line.trim() === "Task list 2/2"),
+                  settled,
+                );
+                const reloaded = yield* Effect.promise(() =>
+                  send("/probe-reload", (screen) =>
+                    screen.includes("Reloaded keybindings"),
+                  ),
+                );
+                assert.ok(!reloaded.includes("✓ Run the unit check"), reloaded);
+                assert.ok(!reloaded.includes("✓ Run the lint check"), reloaded);
+                assert.ok(
+                  !reloaded
+                    .split("\n")
+                    .some((line) => line.trim() === "Task list 2/2"),
+                  reloaded,
+                );
+              }),
+            ),
+          ),
+        );
+      }),
+    ),
 );
 
 test(
@@ -588,6 +715,38 @@ const taskListEnd = async (
   assert.equal(end.isError, false);
   return end;
 };
+
+test(
+  "RPC tool result text names the running Task list step",
+  { timeout: 120_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          withFixture(t, {}, (fixture) => {
+            const rpc = new PiRpcProcess({
+              cliPath: cli,
+              cwd: fixture.project,
+              env: fixture.env,
+              args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
+            });
+            return Effect.runPromise(
+              Effect.gen(function* () {
+                const end = yield* Effect.promise(() =>
+                  taskListEnd(rpc, "TL2", t.signal),
+                );
+                assert.ok(isRecord(end.result));
+                assert.match(
+                  messageText(end.result),
+                  /Task list updated: 1\/3 completed\. Running: "Build the fix"\./u,
+                );
+              }).pipe(Effect.ensuring(Effect.promise(() => rpc.close()))),
+            );
+          }),
+        );
+      }),
+    ),
+);
 
 test(
   "the model receives value-based Task list guidance and may group completions",

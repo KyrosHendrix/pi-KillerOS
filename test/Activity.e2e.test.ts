@@ -30,6 +30,7 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -3147,4 +3148,172 @@ test(
       }),
     );
   },
+);
+
+test(
+  "Activity working message shows the running Task list step",
+  { timeout: 120_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const fixture = yield* Effect.promise(() =>
+          createFixture({
+            label: "activity-task-list-step",
+            responses: [
+              toolResponse("killeros_task_list", {
+                steps: [
+                  { text: "Build the parser fix", status: "running" },
+                  { text: "Verify the release", status: "pending" },
+                ],
+              }),
+              toolResponse("activity-fail"),
+              textResponse("The Task list step activity is complete.", {
+                gate: deferred<void>(),
+                contentGate: deferred<void>(),
+              }),
+            ],
+            models: [
+              {
+                id: defaultModelId,
+                name: "Local activity model",
+                reasoning: false,
+              },
+            ],
+            initialModelId: defaultModelId,
+            toolNames: ["activity-fail"],
+          }),
+        );
+        let terminal: PiTerminalProcess | undefined;
+        const scenario = Effect.gen(function* () {
+          const running = yield* Effect.promise(() =>
+            runTuiFixture({ fixture, signal: t.signal }),
+          );
+          terminal = running;
+          const initialCursor = running.sequence;
+          running.write(
+            "Track the parser work in the Task list, then run the controlled failure.\x1b[13u",
+          );
+          const firstRequest = yield* Effect.promise(() =>
+            fixture.provider.waitForProviderRequest(1, t.signal),
+          );
+          assert.ok(
+            firstRequest.toolNames.includes("killeros_task_list"),
+            "The provider must receive the Task list tool",
+          );
+          fixture.provider.releaseProviderResponse(1);
+          const reviewing = yield* Effect.promise(() =>
+            waitForActivity(running, "Reviewing…", {
+              signal: t.signal,
+              after: initialCursor,
+              timeoutMs: 30_000,
+            }),
+          );
+          assertExactActivityCopy(
+            reviewing,
+            "Reviewing… (esc to interrupt · Build the parser fix) · gpt-5.4",
+          );
+          yield* Effect.promise(() =>
+            fixture.provider.waitForProviderRequest(2, t.signal),
+          );
+          fixture.provider.releaseProviderResponse(2);
+          const failedOperation = yield* Effect.promise(() =>
+            fixture.provider.waitForToolCall("activity-fail", 1, t.signal),
+          );
+          fixture.provider.releaseToolCall(failedOperation.id, {
+            isError: true,
+            text: "The controlled activity tool failed.",
+          });
+          const recovering = yield* Effect.promise(() =>
+            waitForActivity(running, "Recovering…", {
+              signal: t.signal,
+              after: reviewing.sequence,
+              timeoutMs: 30_000,
+            }),
+          );
+          assertExactActivityCopy(
+            recovering,
+            "Recovering… (esc to interrupt · tool failed) · gpt-5.4",
+          );
+          const finalRequest = yield* Effect.promise(() =>
+            fixture.provider.waitForProviderRequest(3, t.signal),
+          );
+          assert.equal(finalRequest.model, defaultModelId);
+          fixture.provider.releaseProviderResponse(3);
+          const responding = yield* Effect.promise(() =>
+            waitForActivity(running, "Responding…", {
+              signal: t.signal,
+              after: recovering.sequence,
+              timeoutMs: 30_000,
+            }),
+          );
+          assertExactActivityCopy(
+            responding,
+            "Responding… (esc to interrupt · Build the parser fix) · gpt-5.4",
+          );
+          const settledCount = eventsOf(
+            readProbeEvents(fixture),
+            "agent_settled",
+          ).length;
+          fixture.provider.releaseText(3);
+          const settled = yield* Effect.promise(() =>
+            waitForActivitySettlement(
+              fixture,
+              running,
+              settledCount + 1,
+              t.signal,
+              responding.sequence,
+            ),
+          );
+          assert.equal(activityLine(settled), undefined);
+          assert.deepEqual(
+            eventsOf(readProbeEvents(fixture), "tool_execution_start").map(
+              (event) => event.toolName,
+            ),
+            ["killeros_task_list", "activity-fail"],
+          );
+          assert.equal(fixture.provider.providerRequests.length, 3);
+          assert.deepEqual(fixture.provider.faults, []);
+          return {
+            mode: "tui",
+            piLaunches: 1,
+            providerRequests: fixture.provider.providerRequests.length,
+            reviewing: reviewing.line.trim(),
+            recovering: recovering.line.trim(),
+            responding: responding.line.trim(),
+          };
+        });
+        const outcome = yield* Effect.exit(scenario);
+        const snapshot = processSnapshot(fixture, terminal);
+        const cleanupErrors = yield* Effect.promise(() =>
+          cleanupFixture({ fixture, terminal }),
+        );
+        const errors = [
+          ...(Exit.isFailure(outcome) ? [Cause.squash(outcome.cause)] : []),
+          ...cleanupErrors,
+        ];
+        if (errors.length > 0)
+          yield* Effect.promise(() =>
+            saveScenarioFailure({
+              scenarioId: "ACT-04-task-list-step",
+              message: "ACT-04 Task list activity step failed",
+              errors,
+              diagnostics: JSON.stringify(
+                {
+                  fixture: snapshot,
+                  cleanupErrors: cleanupErrors.map(boundedErrorText),
+                },
+                null,
+                2,
+              ),
+            }),
+          );
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "ACT-04",
+            ...(Exit.isSuccess(outcome) ? outcome.value : {}),
+            otherChildLaunches: 0,
+          }),
+        );
+      }),
+    ),
 );
