@@ -4,8 +4,10 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
+import { Effect } from "effect";
 import { modelDisplayName } from "./display.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
+import { runningTaskListStep } from "./task-list.ts";
 
 type ActivityMessage =
   | { kind: "prompt" }
@@ -24,6 +26,7 @@ function formatActivityMessage(
   message: ActivityMessage,
   theme: Theme,
   modelId?: string,
+  taskListStep?: string,
 ): string {
   let verb: string;
   let detail: string;
@@ -70,6 +73,9 @@ function formatActivityMessage(
     }
   }
 
+  if (taskListStep && !(message.kind === "tool-result" && message.failed))
+    detail = truncateToWidth(taskListStep, 48, "…");
+
   const suffix = modelDisplayName({ id: modelId }) || "unknown model";
   return `${theme.fg("accent", verb)} ${theme.fg("dim", `(${theme.bold("esc")} to interrupt · ${detail})`)}${theme.fg("dim", ` · ${suffix}`)}`;
 }
@@ -78,11 +84,19 @@ export function registerRequestActivity(pi: ExtensionAPI): void {
   let active = false;
   let activeModel: string | undefined;
 
-  const render = (message: ActivityMessage, ctx: ExtensionContext): void => {
-    ctx.ui.setWorkingMessage(
-      formatActivityMessage(message, ctx.ui.theme, activeModel),
+  const renderEffect = (message: ActivityMessage, ctx: ExtensionContext) =>
+    Effect.sync(() =>
+      ctx.ui.setWorkingMessage(
+        formatActivityMessage(
+          message,
+          ctx.ui.theme,
+          activeModel,
+          runningTaskListStep(),
+        ),
+      ),
     );
-  };
+  const render = (message: ActivityMessage, ctx: ExtensionContext): void =>
+    Effect.runSync(renderEffect(message, ctx));
 
   const clear = (ctx?: ExtensionContext): void => {
     active = false;

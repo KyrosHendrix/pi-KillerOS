@@ -1,14 +1,17 @@
 import type {
   ExtensionAPI,
   ExtensionContext,
+  Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Effect, Option, Schema } from "effect";
 import { Type, type Static } from "typebox";
+import { BoundedText } from "./bounded-text.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export const TASK_LIST_TOOL = "killeros_task_list";
 const WIDGET_KEY = "killeros-task-list";
+const MAX_TASK_LIST_ROWS = 9;
 
 const TaskListDetails = Schema.Struct({
   steps: Schema.Array(
@@ -61,11 +64,77 @@ const latestTaskList = (ctx: ExtensionContext) =>
     return latest;
   });
 
+type TaskListStep = TaskListDetails["steps"][number];
+type TaskListRow =
+  | { readonly kind: "step"; readonly step: TaskListStep }
+  | { readonly kind: "summary"; readonly text: string };
+
+function displayText(value: string): string {
+  return safeTerminalText(value).replace(/\s+/gu, " ").trim();
+}
+
+function allStepsCompleted(steps: readonly TaskListStep[]): boolean {
+  return steps.length > 0 && steps.every((step) => step.status === "completed");
+}
+
+function taskListStepLine(step: TaskListStep, theme: Theme): string {
+  const text = displayText(step.text);
+  if (step.status === "completed")
+    return `${theme.fg("success", "✓")} ${theme.fg("dim", text)}`;
+  if (step.status === "running")
+    return `${theme.fg("accent", "●")} ${theme.fg("text", text)}`;
+  return `${theme.fg("dim", "○")} ${theme.fg("muted", text)}`;
+}
+
+function selectTaskListRows(
+  steps: readonly TaskListStep[],
+): readonly TaskListRow[] {
+  if (steps.length <= MAX_TASK_LIST_ROWS)
+    return steps.map((step) => ({ kind: "step", step }));
+  const running = steps.findIndex((step) => step.status === "running");
+  const pending = steps.findIndex((step) => step.status === "pending");
+  const focus =
+    running !== -1 ? running : pending !== -1 ? pending : steps.length - 1;
+  const centeredRows = MAX_TASK_LIST_ROWS - 2;
+  let start = Math.max(
+    0,
+    Math.min(focus - Math.floor(centeredRows / 2), steps.length - centeredRows),
+  );
+  let end = start + centeredRows;
+  if (start === 0) end = Math.min(steps.length, MAX_TASK_LIST_ROWS - 1);
+  else if (end === steps.length)
+    start = Math.max(0, end - (MAX_TASK_LIST_ROWS - 1));
+  const rows: TaskListRow[] = [];
+  if (start > 0)
+    rows.push({
+      kind: "summary",
+      text: `… ${start} earlier ${start === 1 ? "step" : "steps"}`,
+    });
+  for (const step of steps.slice(start, end)) rows.push({ kind: "step", step });
+  const later = steps.length - end;
+  if (later > 0)
+    rows.push({
+      kind: "summary",
+      text: `… ${later} later ${later === 1 ? "step" : "steps"}`,
+    });
+  return rows;
+}
+
+let runningStep: string | undefined;
+
+export function runningTaskListStep(): string | undefined {
+  return runningStep;
+}
+
 const showTaskList = (
   ctx: ExtensionContext,
   list: Option.Option<TaskListDetails>,
 ) =>
   Effect.sync(() => {
+    const running = Option.isSome(list)
+      ? list.value.steps.find((step) => step.status === "running")
+      : undefined;
+    runningStep = running ? displayText(running.text) : undefined;
     if (ctx.mode !== "tui") return;
     if (Option.isNone(list) || list.value.steps.length === 0) {
       ctx.ui.setWidget(WIDGET_KEY, undefined);
@@ -78,21 +147,37 @@ const showTaskList = (
       WIDGET_KEY,
       [
         theme.fg("muted", `Task list ${done}/${steps.length}`),
-        ...steps.map((step) => {
-          const text = safeTerminalText(step.text);
-          if (step.status === "completed")
-            return `${theme.fg("success", "✓")} ${theme.fg("dim", text)}`;
-          if (step.status === "running")
-            return `${theme.fg("accent", "●")} ${theme.fg("text", text)}`;
-          return `${theme.fg("dim", "○")} ${theme.fg("muted", text)}`;
-        }),
+        ...selectTaskListRows(steps).map((row) =>
+          row.kind === "summary"
+            ? theme.fg("muted", row.text)
+            : taskListStepLine(row.step, theme),
+        ),
       ],
       { placement: "aboveEditor" },
     );
   });
 
+const clearTaskList = (ctx: ExtensionContext) =>
+  Effect.sync(() => {
+    runningStep = undefined;
+    if (ctx.mode === "tui") ctx.ui.setWidget(WIDGET_KEY, undefined);
+  });
+
 const restoreTaskList = Effect.fnUntraced(function* (ctx: ExtensionContext) {
-  yield* showTaskList(ctx, yield* latestTaskList(ctx));
+  const latest = yield* latestTaskList(ctx);
+  if (Option.isSome(latest) && allStepsCompleted(latest.value.steps)) {
+    yield* clearTaskList(ctx);
+    return;
+  }
+  yield* showTaskList(ctx, latest);
+});
+
+const hideCompletedTaskList = Effect.fnUntraced(function* (
+  ctx: ExtensionContext,
+) {
+  const latest = yield* latestTaskList(ctx);
+  if (Option.isSome(latest) && allStepsCompleted(latest.value.steps))
+    yield* clearTaskList(ctx);
 });
 
 const updateTaskList = Effect.fnUntraced(function* (
@@ -119,6 +204,7 @@ const updateTaskList = Effect.fnUntraced(function* (
     : { steps };
   yield* showTaskList(ctx, Option.some(details));
   const done = steps.filter((step) => step.status === "completed").length;
+  const running = steps.find((step) => step.status === "running");
   return {
     content: [
       {
@@ -126,7 +212,9 @@ const updateTaskList = Effect.fnUntraced(function* (
         text:
           steps.length === 0
             ? "Task list cleared."
-            : `Task list updated: ${done}/${steps.length} completed.`,
+            : running !== undefined
+              ? `Task list updated: ${done}/${steps.length} completed. Running: "${displayText(running.text)}".`
+              : `Task list updated: ${done}/${steps.length} completed.`,
       },
     ],
     details,
@@ -139,6 +227,11 @@ export function registerTaskList(pi: ExtensionAPI): void {
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
   pi.on("session_compact", restore);
+  pi.on("agent_settled", (_event, ctx) => {
+    if (ctx.mode !== "tui" || !ctx.isIdle?.() || ctx.hasPendingMessages?.())
+      return;
+    Effect.runSync(hideCompletedTaskList(ctx));
+  });
 
   pi.registerTool<typeof TaskListParams, TaskListDetails>({
     name: TASK_LIST_TOOL,
@@ -165,6 +258,41 @@ export function registerTaskList(pi: ExtensionAPI): void {
         0,
         0,
       );
+    },
+    renderResult(result, options, theme) {
+      const decoded = decodeTaskListDetails(result.details);
+      if (Option.isNone(decoded)) {
+        const first = result.content[0];
+        return new BoundedText(
+          first?.type === "text" ? safeTerminalText(first.text) : "",
+          options.expanded ? undefined : 3,
+        );
+      }
+      const { steps, explanation } = decoded.value;
+      const explanationText =
+        explanation === undefined ? undefined : displayText(explanation);
+      if (steps.length === 0) {
+        const lines = [theme.fg("muted", "Task list cleared")];
+        if (explanationText) lines.push(theme.fg("dim", explanationText));
+        return new BoundedText(lines.join("\n"));
+      }
+      const done = steps.filter((step) => step.status === "completed").length;
+      const header = theme.fg("muted", `Task list ${done}/${steps.length}`);
+      if (options.expanded) {
+        const lines = [header];
+        if (explanationText) lines.push(theme.fg("dim", explanationText));
+        for (const step of steps) lines.push(taskListStepLine(step, theme));
+        return new BoundedText(lines.join("\n"));
+      }
+      const running = steps.find((step) => step.status === "running");
+      let line =
+        running !== undefined
+          ? `${header}${theme.fg("dim", " · ")}${theme.fg("accent", "●")} ${theme.fg("text", displayText(running.text))}`
+          : allStepsCompleted(steps)
+            ? `${header}${theme.fg("dim", " · ")}${theme.fg("success", "all steps completed")}`
+            : header;
+      if (explanationText) line += `\n${theme.fg("dim", explanationText)}`;
+      return new BoundedText(line);
     },
   });
 }
