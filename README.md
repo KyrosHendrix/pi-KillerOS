@@ -33,7 +33,7 @@ Use `/login` if Pi asks for a provider.
 - Check your versions with `node --version` and `pi --version`. For a managed Pi installation, run `pi update` to update Pi.
 - Install for just this project: `pi install -l npm:killeros`.
 - Install from GitHub: `pi install git:github.com/KyrosHendrix/pi-KillerOS`.
-- Pin a release: use `npm:killeros@4.2.1` or `git:github.com/KyrosHendrix/pi-KillerOS@v4.2.1` after `pi install`.
+- Pin a release: use `npm:killeros@4.2.2` or `git:github.com/KyrosHendrix/pi-KillerOS@v4.2.2` after `pi install`.
 
 </details>
 
