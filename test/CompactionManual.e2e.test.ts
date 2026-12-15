@@ -20,6 +20,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { nodeDirectory } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -188,67 +189,90 @@ class LocalProvider {
     if (plan.kind === "held") this.barriers.add(plan.barrier);
   }
 
-  async listen(): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const onError = (error: Error): void => reject(error);
-      this.server.once("error", onError);
-      this.server.listen(0, "127.0.0.1", () => {
-        this.server.off("error", onError);
-        const address = this.server.address();
-        if (!address || typeof address === "string") {
-          reject(new Error("The loopback provider did not bind a TCP port"));
-          return;
-        }
-        this.baseUrl = `http://127.0.0.1:${address.port}/v1`;
-        resolve();
-      });
+  listen(): Effect.Effect<void> {
+    const server = this.server;
+    const setBaseUrl = (url: string): void => {
+      this.baseUrl = url;
+    };
+    return Effect.gen(function* () {
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            const onError = (error: Error): void => reject(error);
+            server.once("error", onError);
+            server.listen(0, "127.0.0.1", () => {
+              server.off("error", onError);
+              const address = server.address();
+              if (!address || typeof address === "string") {
+                reject(
+                  new Error("The loopback provider did not bind a TCP port"),
+                );
+                return;
+              }
+              setBaseUrl(`http://127.0.0.1:${address.port}/v1`);
+              resolve();
+            });
+          }),
+      );
     });
   }
 
-  async waitForRequest(
+  waitForRequest(
     count: number,
     signal: AbortSignal,
-  ): Promise<ProviderRequest> {
-    if (!Number.isSafeInteger(count) || count < 1)
-      throw new Error(`Invalid provider request count ${count}`);
-    const existing = this.requests[count - 1];
-    if (existing) return existing;
-    if (signal.aborted)
-      throw new Error("Provider request wait was cancelled", {
-        cause: signal.reason,
-      });
-    return await new Promise<ProviderRequest>((resolve, reject) => {
-      const waiter = {
-        count,
-        resolve,
-        reject,
-        timer: setTimeout(
-          () =>
-            finish(
-              new Error(`Timed out waiting for provider request ${count}`),
-            ),
-          waitTimeoutMs,
-        ),
-        signal,
-        abort: (): void =>
-          finish(
-            new Error("Provider request wait was cancelled", {
-              cause: signal.reason,
-            }),
-          ),
-      };
-      const finish = (error?: Error, request?: ProviderRequest): void => {
-        clearTimeout(waiter.timer);
-        signal.removeEventListener("abort", waiter.abort);
-        this.requestWaiters.delete(waiter);
-        if (error) reject(error);
-        else if (request) resolve(request);
-        else reject(new Error("Provider request wait ended without a request"));
-      };
-      this.requestWaiters.add(waiter);
-      signal.addEventListener("abort", waiter.abort, { once: true });
-      const arrived = this.requests[count - 1];
-      if (arrived) finish(undefined, arrived);
+  ): Effect.Effect<ProviderRequest> {
+    const requests = this.requests;
+    const requestWaiters = this.requestWaiters;
+    return Effect.gen(function* () {
+      if (!Number.isSafeInteger(count) || count < 1)
+        throw new Error(`Invalid provider request count ${count}`);
+      const existing = requests[count - 1];
+      if (existing) return existing;
+      if (signal.aborted)
+        throw new Error("Provider request wait was cancelled", {
+          cause: signal.reason,
+        });
+      return yield* Effect.promise(
+        () =>
+          new Promise<ProviderRequest>((resolve, reject) => {
+            const waiter = {
+              count,
+              resolve,
+              reject,
+              timer: setTimeout(
+                () =>
+                  finish(
+                    new Error(
+                      `Timed out waiting for provider request ${count}`,
+                    ),
+                  ),
+                waitTimeoutMs,
+              ),
+              signal,
+              abort: (): void =>
+                finish(
+                  new Error("Provider request wait was cancelled", {
+                    cause: signal.reason,
+                  }),
+                ),
+            };
+            const finish = (error?: Error, request?: ProviderRequest): void => {
+              clearTimeout(waiter.timer);
+              signal.removeEventListener("abort", waiter.abort);
+              requestWaiters.delete(waiter);
+              if (error) reject(error);
+              else if (request) resolve(request);
+              else
+                reject(
+                  new Error("Provider request wait ended without a request"),
+                );
+            };
+            requestWaiters.add(waiter);
+            signal.addEventListener("abort", waiter.abort, { once: true });
+            const arrived = requests[count - 1];
+            if (arrived) finish(undefined, arrived);
+          }),
+      );
     });
   }
 
@@ -256,30 +280,39 @@ class LocalProvider {
     for (const barrier of this.barriers) barrier.release();
   }
 
-  async close(): Promise<void> {
-    this.releaseAll();
-    if (this.server.listening) {
-      const closed = new Promise<void>((resolve, reject) => {
-        this.server.close((error) => (error ? reject(error) : resolve()));
-      });
-      this.server.closeAllConnections();
-      await closed;
-    }
-    await Promise.all([...this.handlers]);
-    for (const waiter of this.requestWaiters) {
-      clearTimeout(waiter.timer);
-      if (waiter.signal && waiter.abort)
-        waiter.signal.removeEventListener("abort", waiter.abort);
-      waiter.reject(
-        new Error("Provider closed before the expected request arrived"),
+  close(): Effect.Effect<void> {
+    const server = this.server;
+    const handlers = this.handlers;
+    const requestWaiters = this.requestWaiters;
+    const faults = this.faults;
+    const releaseAll = (): void => {
+      this.releaseAll();
+    };
+    return Effect.gen(function* () {
+      releaseAll();
+      if (server.listening) {
+        const closed = new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+        server.closeAllConnections();
+        yield* Effect.promise(() => closed);
+      }
+      yield* Effect.promise(() => Promise.all([...handlers]));
+      for (const waiter of requestWaiters) {
+        clearTimeout(waiter.timer);
+        if (waiter.signal && waiter.abort)
+          waiter.signal.removeEventListener("abort", waiter.abort);
+        waiter.reject(
+          new Error("Provider closed before the expected request arrived"),
+        );
+      }
+      requestWaiters.clear();
+      assert.deepEqual(
+        faults,
+        [],
+        "the loopback provider must not record fixture faults",
       );
-    }
-    this.requestWaiters.clear();
-    assert.deepEqual(
-      this.faults,
-      [],
-      "the loopback provider must not record fixture faults",
-    );
+    });
   }
 
   private async readBody(request: IncomingMessage): Promise<JsonObject> {
@@ -720,48 +753,51 @@ function lastProbeSequence(fixture: Fixture): number {
   return readProbeEvents(fixture.probeFile).at(-1)?.sequence ?? 0;
 }
 
-async function waitForProbe(
+const waitForProbe = Effect.fnUntraced(function* (
   filePath: string,
   predicate: (event: ProbeEvent) => boolean,
   label: string,
   signal: AbortSignal,
   after = 0,
-): Promise<ProbeEvent> {
+) {
   if (signal.aborted)
     throw new Error(`${label} was cancelled`, { cause: signal.reason });
-  return await new Promise<ProbeEvent>((resolve, reject) => {
-    let settled = false;
-    const finish = (error?: Error, event?: ProbeEvent): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearInterval(poll);
-      signal.removeEventListener("abort", abort);
-      if (error) reject(error);
-      else if (event) resolve(event);
-      else reject(new Error(`${label} ended without an event`));
-    };
-    const check = (): void => {
-      try {
-        const event = readProbeEvents(filePath).find(
-          (candidate) => candidate.sequence > after && predicate(candidate),
+  return yield* Effect.promise(
+    () =>
+      new Promise<ProbeEvent>((resolve, reject) => {
+        let settled = false;
+        const finish = (error?: Error, event?: ProbeEvent): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          clearInterval(poll);
+          signal.removeEventListener("abort", abort);
+          if (error) reject(error);
+          else if (event) resolve(event);
+          else reject(new Error(`${label} ended without an event`));
+        };
+        const check = (): void => {
+          try {
+            const event = readProbeEvents(filePath).find(
+              (candidate) => candidate.sequence > after && predicate(candidate),
+            );
+            if (event) finish(undefined, event);
+          } catch (error) {
+            finish(error instanceof Error ? error : new Error(String(error)));
+          }
+        };
+        const abort = (): void =>
+          finish(new Error(`${label} was cancelled`, { cause: signal.reason }));
+        const timer = setTimeout(
+          () => finish(new Error(`Timed out waiting for ${label}`)),
+          waitTimeoutMs,
         );
-        if (event) finish(undefined, event);
-      } catch (error) {
-        finish(error instanceof Error ? error : new Error(String(error)));
-      }
-    };
-    const abort = (): void =>
-      finish(new Error(`${label} was cancelled`, { cause: signal.reason }));
-    const timer = setTimeout(
-      () => finish(new Error(`Timed out waiting for ${label}`)),
-      waitTimeoutMs,
-    );
-    const poll = setInterval(check, 25);
-    signal.addEventListener("abort", abort, { once: true });
-    check();
-  });
-}
+        const poll = setInterval(check, 25);
+        signal.addEventListener("abort", abort, { once: true });
+        check();
+      }),
+  );
+});
 
 function writeAtomic(filePath: string, contents: string): void {
   const temporary = `${filePath}.${process.pid}.tmp`;
@@ -769,12 +805,12 @@ function writeAtomic(filePath: string, contents: string): void {
   renameSync(temporary, filePath);
 }
 
-async function releaseSummary(fixture: Fixture, index: number): Promise<void> {
+function releaseSummary(fixture: Fixture, index: number): void {
   const token = `summary-${index}`;
   writeAtomic(path.join(fixture.directory, `${token}.release`), `${token}\n`);
 }
 
-async function releaseAllSummaryGates(fixture: Fixture): Promise<void> {
+const releaseAllSummaryGates = Effect.fnUntraced(function* (fixture: Fixture) {
   const errors: unknown[] = [];
   for (const index of fixture.heldIndexes) {
     const releasePath = path.join(
@@ -783,7 +819,7 @@ async function releaseAllSummaryGates(fixture: Fixture): Promise<void> {
     );
     if (existsSync(releasePath)) continue;
     try {
-      await releaseSummary(fixture, index);
+      releaseSummary(fixture, index);
     } catch (error) {
       errors.push(error);
     }
@@ -793,7 +829,7 @@ async function releaseAllSummaryGates(fixture: Fixture): Promise<void> {
       errors,
       "Could not release every owned summary gate",
     );
-}
+});
 
 function sessionFileFor(
   base: Omit<FixtureBase, "provider">,
@@ -885,10 +921,10 @@ function isolatedEnvironment(
   return env;
 }
 
-async function createBase(
+const createBase = Effect.fnUntraced(function* (
   label: string,
   options: { cancelIndexes?: number[]; holdIndexes?: number[] },
-): Promise<FixtureBase> {
+) {
   assert.equal(process.platform, "win32", "KillerOS supports Windows only");
   const directory = mkdtempSync(
     path.join(
@@ -915,8 +951,8 @@ async function createBase(
     heldIndexes: options.holdIndexes ?? [],
     provider: new LocalProvider(),
   };
-  try {
-    await base.provider.listen();
+  const setup = Effect.gen(function* () {
+    yield* base.provider.listen();
     writeFileSync(
       path.join(agent, "settings.json"),
       JSON.stringify(
@@ -991,25 +1027,25 @@ async function createBase(
     );
     const first = sessionFileFor(base, "primary");
     base.sessionFiles.set("primary", first);
-    return base;
-  } catch (error) {
-    const errors: unknown[] = [error];
-    try {
-      await base.provider.close();
-    } catch (closeError) {
-      errors.push(closeError);
-    }
-    try {
-      await removeDirectoryEventually(directory);
-    } catch (removeError) {
-      errors.push(removeError);
-    }
+  });
+  const outcome = yield* Effect.exit(setup);
+  if (Exit.isFailure(outcome)) {
+    const errors: unknown[] = [Cause.squash(outcome.cause)];
+    const closeOutcome = yield* Effect.exit(base.provider.close());
+    if (Exit.isFailure(closeOutcome))
+      errors.push(Cause.squash(closeOutcome.cause));
+    const removeOutcome = yield* Effect.exit(
+      Effect.promise(() => removeDirectoryEventually(directory)),
+    );
+    if (Exit.isFailure(removeOutcome))
+      errors.push(Cause.squash(removeOutcome.cause));
     throw new AggregateError(
       errors,
       `Could not create manual compaction fixture ${label}`,
     );
   }
-}
+  return base;
+});
 
 function addSession(base: FixtureBase, label: string): string {
   const existing = base.sessionFiles.get(label);
@@ -1057,29 +1093,50 @@ function startRpcCommand(
   const id = `manual-${process.pid}-${after + 1}-${type}`;
   const pending = Symbol(type);
   fixture.pendingRpcCursors.set(pending, after);
-  const result = (async (): Promise<RpcOutcome> => {
-    try {
-      await fixture.rpc.send({ ...fields, id, type });
-      const stored = await fixture.rpc.waitForRecord(
-        (value) => value.type === "response" && value.id === id,
-        { after, timeoutMs: waitTimeoutMs, signal: fixture.signal },
+  const result: Promise<RpcOutcome> = Effect.runPromise(
+    Effect.gen(function* () {
+      const outcome = yield* Effect.exit(
+        Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            fixture.rpc.send({ ...fields, id, type }),
+          );
+          const stored = yield* Effect.promise(() =>
+            fixture.rpc.waitForRecord(
+              (value) => value.type === "response" && value.id === id,
+              { after, timeoutMs: waitTimeoutMs, signal: fixture.signal },
+            ),
+          );
+          return {
+            kind: "response",
+            record: stored.value,
+          } satisfies RpcOutcome;
+        }),
       );
-      return { kind: "response", record: stored.value };
-    } catch (error) {
-      return { kind: "failure", error };
-    } finally {
-      fixture.pendingRpcCursors.delete(pending);
-    }
-  })();
+      if (Exit.isFailure(outcome))
+        return {
+          kind: "failure",
+          error: Cause.squash(outcome.cause),
+        } satisfies RpcOutcome;
+      return outcome.value;
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          fixture.pendingRpcCursors.delete(pending);
+        }),
+      ),
+    ),
+  );
   return { after, result };
 }
 
-async function commandResponse(
+const commandResponse = Effect.fnUntraced(function* (
   fixture: Fixture,
   type: string,
   fields: PiRpcRecord = {},
-): Promise<PiRpcRecord> {
-  const outcome = await startRpcCommand(fixture, type, fields).result;
+) {
+  const outcome = yield* Effect.promise(
+    () => startRpcCommand(fixture, type, fields).result,
+  );
   if (outcome.kind === "failure") throw outcome.error;
   const response = outcome.record;
   assert.equal(
@@ -1088,15 +1145,18 @@ async function commandResponse(
     `RPC ${type} must succeed: ${JSON.stringify(response.error)}`,
   );
   return response;
-}
+});
 
 function responseData(response: PiRpcRecord, label: string): JsonObject {
   return record(response.data, `${label} response data`);
 }
 
-async function currentState(fixture: Fixture): Promise<JsonObject> {
-  return responseData(await commandResponse(fixture, "get_state"), "get_state");
-}
+const currentState = Effect.fnUntraced(function* (fixture: Fixture) {
+  return responseData(
+    yield* commandResponse(fixture, "get_state"),
+    "get_state",
+  );
+});
 
 function assertIdle(state: JsonObject, label: string): void {
   assert.equal(state.isStreaming, false, `${label}: no active agent stream`);
@@ -1121,49 +1181,49 @@ function assertSettledEvent(event: ProbeEvent, label: string): void {
   );
 }
 
-async function waitForProvider(
+const waitForProvider = Effect.fnUntraced(function* (
   fixture: Fixture,
   count: number,
-): Promise<ProviderRequest> {
-  return await fixture.provider.waitForRequest(count, fixture.signal);
-}
+) {
+  return yield* fixture.provider.waitForRequest(count, fixture.signal);
+});
 
-async function startGoal(
+const startGoal = Effect.fnUntraced(function* (
   fixture: Fixture,
   objective: string,
   requestNumber: number,
-): Promise<number> {
+) {
   const probeCursor = lastProbeSequence(fixture);
-  const response = await commandResponse(fixture, "prompt", {
+  const response = yield* commandResponse(fixture, "prompt", {
     message: `/goal ${objective}`,
   });
   assert.equal(responseData(response, "goal command").disposition, "handled");
-  const request = await waitForProvider(fixture, requestNumber);
+  const request = yield* waitForProvider(fixture, requestNumber);
   assertGoalToolDeclared(request, true);
   return probeCursor;
-}
+});
 
-async function startOrdinaryPrompt(
+const startOrdinaryPrompt = Effect.fnUntraced(function* (
   fixture: Fixture,
   message: string,
   requestNumber: number,
-): Promise<number> {
+) {
   const probeCursor = lastProbeSequence(fixture);
-  const response = await commandResponse(fixture, "prompt", { message });
+  const response = yield* commandResponse(fixture, "prompt", { message });
   assert.equal(
     responseData(response, "ordinary prompt").disposition,
     "started",
   );
-  await waitForProvider(fixture, requestNumber);
+  yield* waitForProvider(fixture, requestNumber);
   return probeCursor;
-}
+});
 
-async function waitForSettlement(
+const waitForSettlement = Effect.fnUntraced(function* (
   fixture: Fixture,
   after: number,
   label: string,
-): Promise<ProbeEvent> {
-  const event = await waitForProbe(
+) {
+  const event = yield* waitForProbe(
     fixture.probeFile,
     (candidate) => candidate.type === "agent_settled",
     label,
@@ -1172,15 +1232,15 @@ async function waitForSettlement(
   );
   assertSettledEvent(event, label);
   return event;
-}
+});
 
-async function waitForCompactEvent(
+const waitForCompactEvent = Effect.fnUntraced(function* (
   fixture: Fixture,
   index: number,
   reason: string,
   after: number,
-): Promise<ProbeEvent> {
-  return await waitForProbe(
+) {
+  return yield* waitForProbe(
     fixture.probeFile,
     (event) =>
       event.type === "session_compact" &&
@@ -1190,13 +1250,13 @@ async function waitForCompactEvent(
     fixture.signal,
     after,
   );
-}
+});
 
-async function waitForCompactFailure(
+const waitForCompactFailure = Effect.fnUntraced(function* (
   fixture: Fixture,
   after: number,
-): Promise<ProbeEvent> {
-  return await waitForProbe(
+) {
+  return yield* waitForProbe(
     fixture.probeFile,
     (event) =>
       event.type === "session_compact_failed" && event.reason === "manual",
@@ -1204,15 +1264,15 @@ async function waitForCompactFailure(
     fixture.signal,
     after,
   );
-}
+});
 
-async function waitForBeforeCompact(
+const waitForBeforeCompact = Effect.fnUntraced(function* (
   fixture: Fixture,
   index: number,
   reason: string,
   after: number,
-): Promise<ProbeEvent> {
-  return await waitForProbe(
+) {
+  return yield* waitForProbe(
     fixture.probeFile,
     (event) =>
       event.type === "session_before_compact" &&
@@ -1222,14 +1282,14 @@ async function waitForBeforeCompact(
     fixture.signal,
     after,
   );
-}
+});
 
-async function waitForManualBarrier(
+const waitForManualBarrier = Effect.fnUntraced(function* (
   fixture: Fixture,
   index: number,
-): Promise<void> {
+) {
   const token = `summary-${index}\n`;
-  await waitForProbe(
+  yield* waitForProbe(
     fixture.probeFile,
     (event) => event.type === "summary_barrier_ack" && event.index === index,
     `summary gate acknowledgment ${index}`,
@@ -1239,22 +1299,24 @@ async function waitForManualBarrier(
     readFileSync(path.join(fixture.directory, `${token.trim()}.ack`), "utf8"),
     token,
   );
-}
+});
 
-async function collectRpcBatch(
+const collectRpcBatch = Effect.fnUntraced(function* (
   fixture: Fixture,
   after: number,
-): Promise<PiRpcRecord[]> {
+) {
   // Probe files can lead stdout delivery. A native response bounds earlier RPC notifications.
-  await currentState(fixture);
+  yield* currentState(fixture);
   const through = fixture.rpc.currentSequence;
   const records: PiRpcRecord[] = [];
   let cursor = after;
   while (cursor < through) {
-    const stored = await fixture.rpc.waitForRecord(() => true, {
-      after: cursor,
-      signal: fixture.signal,
-    });
+    const stored = yield* Effect.promise(() =>
+      fixture.rpc.waitForRecord(() => true, {
+        after: cursor,
+        signal: fixture.signal,
+      }),
+    );
     records.push(stored.value);
     cursor = stored.sequence;
   }
@@ -1262,7 +1324,7 @@ async function collectRpcBatch(
     Math.min(through, ...fixture.pendingRpcCursors.values()),
   );
   return records;
-}
+});
 
 function notifications(records: readonly PiRpcRecord[]): Notification[] {
   return records.flatMap((entry) => {
@@ -1430,20 +1492,23 @@ function beginManualCompact(fixture: Fixture): {
   return startRpcCommand(fixture, "compact");
 }
 
-async function switchSession(fixture: Fixture, label: string): Promise<void> {
+const switchSession = Effect.fnUntraced(function* (
+  fixture: Fixture,
+  label: string,
+) {
   const sessionFile = addSession(fixture, label);
-  const response = await commandResponse(fixture, "switch_session", {
+  const response = yield* commandResponse(fixture, "switch_session", {
     sessionPath: sessionFile,
   });
   assert.equal(responseData(response, "switch_session").cancelled, false);
   fixture.sessionFile = sessionFile;
-  const state = await currentState(fixture);
+  const state = yield* currentState(fixture);
   assert.equal(
     path.resolve(stringField(state, "sessionFile")),
     path.resolve(sessionFile),
   );
   assertIdle(state, `switch to ${label}`);
-}
+});
 
 function assertChildFaultBelongsToRpc(
   fixture: Fixture,
@@ -1495,13 +1560,13 @@ function sessionSnapshots(base: FixtureBase): SessionSnapshot[] {
   });
 }
 
-async function runHistory(
+const runHistory = Effect.fnUntraced(function* (
   scenarioId: string,
   label: string,
   options: { cancelIndexes?: number[]; holdIndexes?: number[] },
   t: TestContext,
-  action: (fixture: Fixture) => Promise<void>,
-): Promise<HistoryResult> {
+  action: (fixture: Fixture) => Effect.Effect<void>,
+) {
   let base: FixtureBase | undefined;
   let fixture: Fixture | undefined;
   let primaryError: unknown;
@@ -1510,56 +1575,61 @@ async function runHistory(
   let scratchRemoved = false;
   let finalSessions: SessionSnapshot[] = [];
   let finalGoalContinuations = 0;
-  try {
-    base = await createBase(label, options);
-    const sessionFile = base.sessionFiles.get("primary");
+  const body = Effect.gen(function* () {
+    base = yield* createBase(label, options);
+    const createdBase = base;
+    const sessionFile = createdBase.sessionFiles.get("primary");
     assert.ok(sessionFile);
     const rpc = new PiRpcProcess({
       cliPath,
-      cwd: base.project,
-      env: isolatedEnvironment(base, sessionFile),
-      args: rpcArguments(base, sessionFile),
+      cwd: createdBase.project,
+      env: isolatedEnvironment(createdBase, sessionFile),
+      args: rpcArguments(createdBase, sessionFile),
     });
-    fixture = {
-      ...base,
+    const createdFixture: Fixture = {
+      ...createdBase,
       signal: t.signal,
       rpc,
       sessionFile,
       pendingRpcCursors: new Map(),
     };
-    const started = await waitForProbe(
-      base.probeFile,
+    fixture = createdFixture;
+    const started = yield* waitForProbe(
+      createdBase.probeFile,
       (event) => event.type === "session_start",
       "RPC session_start",
       t.signal,
     );
     assert.equal(started.mode, "rpc");
     assert.equal(
-      base.provider.requests.length,
+      createdBase.provider.requests.length,
       0,
       "Pi startup must not call the provider",
     );
-    assertIdle(await currentState(fixture), `${label} startup`);
-    await collectRpcBatch(fixture, 0);
-    await action(fixture);
-  } catch (error) {
-    primaryError = error;
-  } finally {
-    if (fixture) {
-      try {
-        await releaseAllSummaryGates(fixture);
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      fixture.provider.releaseAll();
-      try {
-        const result = await fixture.rpc.close();
+    assertIdle(yield* currentState(createdFixture), `${label} startup`);
+    yield* collectRpcBatch(createdFixture, 0);
+    yield* action(createdFixture);
+  });
+  const outcome = yield* Effect.exit(body);
+  if (Exit.isFailure(outcome)) primaryError = Cause.squash(outcome.cause);
+
+  if (fixture) {
+    const ownedFixture = fixture;
+    const releaseOutcome = yield* Effect.exit(
+      releaseAllSummaryGates(ownedFixture),
+    );
+    if (Exit.isFailure(releaseOutcome))
+      cleanupErrors.push(Cause.squash(releaseOutcome.cause));
+    ownedFixture.provider.releaseAll();
+    const closeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        const result = yield* Effect.promise(() => ownedFixture.rpc.close());
         assert.deepEqual(
           result,
           { exit: { code: 0, signal: null }, forced: false },
-          fixture.rpc.diagnostics(),
+          ownedFixture.rpc.diagnostics(),
         );
-        const lifecycle = readProbeEvents(fixture.probeFile);
+        const lifecycle = readProbeEvents(ownedFixture.probeFile);
         const shutdown = lifecycle.filter(
           (event) => event.type === "session_shutdown",
         );
@@ -1583,77 +1653,83 @@ async function runHistory(
           "the filesystem adapter is restored before each shutdown completes",
         );
         naturalExit = true;
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      try {
-        await fixture.provider.close();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      try {
-        finalSessions = sessionSnapshots(fixture);
-        finalGoalContinuations = continuationCount(fixture);
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-    } else if (base) {
-      try {
-        await base.provider.close();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      try {
-        finalSessions = sessionSnapshots(base);
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
+      }),
+    );
+    if (Exit.isFailure(closeOutcome))
+      cleanupErrors.push(Cause.squash(closeOutcome.cause));
+    const providerCloseOutcome = yield* Effect.exit(
+      ownedFixture.provider.close(),
+    );
+    if (Exit.isFailure(providerCloseOutcome))
+      cleanupErrors.push(Cause.squash(providerCloseOutcome.cause));
+    try {
+      finalSessions = sessionSnapshots(ownedFixture);
+      finalGoalContinuations = continuationCount(ownedFixture);
+    } catch (error) {
+      cleanupErrors.push(error);
     }
+  } else if (base) {
+    const ownedBase = base;
+    const providerCloseOutcome = yield* Effect.exit(ownedBase.provider.close());
+    if (Exit.isFailure(providerCloseOutcome))
+      cleanupErrors.push(Cause.squash(providerCloseOutcome.cause));
+    try {
+      finalSessions = sessionSnapshots(ownedBase);
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+  }
 
-    if (base) {
-      if (primaryError !== undefined || cleanupErrors.length > 0) {
-        const report = {
-          scenarioId,
-          label,
-          node: process.version,
-          platform: process.platform,
-          providerRequests: base.provider.requests
-            .slice(0, 32)
-            .map(({ index, body }) => ({
-              index,
-              model: body.model,
-              messageCount: Array.isArray(body.messages)
-                ? body.messages.length
-                : null,
-            })),
-          providerFaults: base.provider.faults.slice(0, 8),
-          probeEvents: readProbeEvents(base.probeFile).slice(-100),
-          process: fixture?.rpc.diagnostics(),
-          cleanupErrors: cleanupErrors.map(errorText),
-          primaryError:
-            primaryError === undefined ? undefined : errorText(primaryError),
-          sessionFiles: finalSessions,
-        };
-        try {
-          mkdirSync(reportsRoot, { recursive: true });
-          const reportFile = path.join(
-            reportsRoot,
-            `failure-${scenarioId}-${process.pid}-${Date.now()}.json`,
-          );
-          writeFileSync(reportFile, JSON.stringify(report, null, 2), "utf8");
-        } catch (error) {
-          cleanupErrors.push(error);
-        }
-      }
+  if (base) {
+    const ownedBase = base;
+    if (primaryError !== undefined || cleanupErrors.length > 0) {
+      const report = {
+        scenarioId,
+        label,
+        node: process.version,
+        platform: process.platform,
+        providerRequests: ownedBase.provider.requests
+          .slice(0, 32)
+          .map(({ index, body }) => ({
+            index,
+            model: body.model,
+            messageCount: Array.isArray(body.messages)
+              ? body.messages.length
+              : null,
+          })),
+        providerFaults: ownedBase.provider.faults.slice(0, 8),
+        probeEvents: readProbeEvents(ownedBase.probeFile).slice(-100),
+        process: fixture?.rpc.diagnostics(),
+        cleanupErrors: cleanupErrors.map(errorText),
+        primaryError:
+          primaryError === undefined ? undefined : errorText(primaryError),
+        sessionFiles: finalSessions,
+      };
       try {
-        await removeDirectoryEventually(base.directory);
-        scratchRemoved = !existsSync(base.directory);
-        if (!scratchRemoved)
-          throw new Error(`Owned scratch directory remains: ${base.directory}`);
+        mkdirSync(reportsRoot, { recursive: true });
+        const reportFile = path.join(
+          reportsRoot,
+          `failure-${scenarioId}-${process.pid}-${Date.now()}.json`,
+        );
+        writeFileSync(reportFile, JSON.stringify(report, null, 2), "utf8");
       } catch (error) {
         cleanupErrors.push(error);
       }
     }
+    const removeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          removeDirectoryEventually(ownedBase.directory),
+        );
+        scratchRemoved = !existsSync(ownedBase.directory);
+        if (!scratchRemoved)
+          throw new Error(
+            `Owned scratch directory remains: ${ownedBase.directory}`,
+          );
+      }),
+    );
+    if (Exit.isFailure(removeOutcome))
+      cleanupErrors.push(Cause.squash(removeOutcome.cause));
   }
 
   if (primaryError !== undefined || cleanupErrors.length > 0) {
@@ -1678,7 +1754,7 @@ async function runHistory(
     scratchRemoved,
     sessionFiles: finalSessions,
   };
-}
+});
 
 function heldPlan(): ProviderPlan {
   return {
@@ -1751,1003 +1827,1057 @@ function assertSessionSnapshot(
 test(
   "Manual compaction resumes only the exact marked goal after the interrupted turn settles",
   { timeout: 1_200_000 },
-  async (t) => {
-    const histories: HistoryResult[] = [];
-    const expectedGoalStart = expectedNotification(
-      "Goal started. Each turn must record continue, complete, or a blocker decision before another turn starts.",
-      "info",
-    );
-    const expectedManualPause = expectedNotification(
-      "Goal paused because the turn was aborted. If /compact is running, KillerOS will resume the same goal turn after Pi saves the summary. Run /goal pause to keep it paused.",
-      "warning",
-    );
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const histories: HistoryResult[] = [];
+        const expectedGoalStart = expectedNotification(
+          "Goal started. Each turn must record continue, complete, or a blocker decision before another turn starts.",
+          "info",
+        );
+        const expectedManualPause = expectedNotification(
+          "Goal paused because the turn was aborted. If /compact is running, KillerOS will resume the same goal turn after Pi saves the summary. Run /goal pause to keep it paused.",
+          "warning",
+        );
 
-    histories.push(
-      await runHistory(
-        "compaction-manual-recovery",
-        "live-same-turn-and-repeat",
-        { holdIndexes: [1, 2] },
-        t,
-        async (fixture) => {
-          fixture.provider.enqueue(heldPlan());
-          fixture.provider.enqueue(
-            textPlan("Manual summary preserves the current goal."),
-          );
-          const recoveryResponseBarrier = makeBarrier();
-          fixture.provider.enqueue({
-            kind: "held",
-            barrier: recoveryResponseBarrier,
-            fallback: textPlan("The interrupted goal turn resumed once."),
-          });
-          fixture.provider.enqueue(
-            textPlan(
-              "A later real manual summary cannot restart the old turn.",
+        histories.push(
+          yield* runHistory(
+            "compaction-manual-recovery",
+            "live-same-turn-and-repeat",
+            { holdIndexes: [1, 2] },
+            t,
+            (fixture) =>
+              Effect.gen(function* () {
+                fixture.provider.enqueue(heldPlan());
+                fixture.provider.enqueue(
+                  textPlan("Manual summary preserves the current goal."),
+                );
+                const recoveryResponseBarrier = makeBarrier();
+                fixture.provider.enqueue({
+                  kind: "held",
+                  barrier: recoveryResponseBarrier,
+                  fallback: textPlan("The interrupted goal turn resumed once."),
+                });
+                fixture.provider.enqueue(
+                  textPlan(
+                    "A later real manual summary cannot restart the old turn.",
+                  ),
+                );
+                const notificationCursor = fixture.rpc.currentSequence;
+                const turnCursor = yield* startGoal(
+                  fixture,
+                  "Resume the exact interrupted goal turn after manual compaction.",
+                  1,
+                );
+                const firstRequest = fixture.provider.requests[0];
+                assert.ok(firstRequest);
+                assertGoalToolDeclared(firstRequest, true);
+                const continuationBaseline = continuationCount(fixture);
+                assert.equal(
+                  continuationBaseline,
+                  1,
+                  "the public /goal command starts exactly one goal continuation",
+                );
+
+                const compactBefore = lastProbeSequence(fixture);
+                const compact = beginManualCompact(fixture);
+                const hook = yield* waitForBeforeCompact(
+                  fixture,
+                  1,
+                  "manual",
+                  compactBefore,
+                );
+                const interruptedSettlement = yield* waitForSettlement(
+                  fixture,
+                  turnCursor,
+                  "interrupted goal settlement",
+                );
+                assert.equal(
+                  interruptedSettlement.aborted,
+                  true,
+                  "Pi reports the real compaction-induced abort",
+                );
+                assert.ok(
+                  interruptedSettlement.sequence < hook.sequence,
+                  "the interrupted request settles before summary preparation",
+                );
+                const paused = assertPausedMarker(
+                  fixture.sessionFile,
+                  "goal paused before summary release",
+                );
+                assert.match(
+                  stringField(paused, "result"),
+                  /abort|compact/iu,
+                  "the saved pause retains the interruption reason",
+                );
+                assert.equal(
+                  paused.turns,
+                  1,
+                  "the interrupted logical turn was counted once",
+                );
+                const beforeReleaseRecords = yield* collectRpcBatch(
+                  fixture,
+                  notificationCursor,
+                );
+                assertNotifications(
+                  beforeReleaseRecords,
+                  [expectedGoalStart, expectedManualPause],
+                  "manual interruption before summary release",
+                );
+                const recoveryNotificationCursor = fixture.rpc.currentSequence;
+
+                yield* waitForManualBarrier(fixture, 1);
+                releaseSummary(fixture, 1);
+                const compactResponse = assertResponseSuccess(
+                  yield* Effect.promise(() => compact.result),
+                  "successful manual compact",
+                );
+                assert.equal(compactResponse.command, "compact");
+                const summaryRequest = yield* waitForProvider(fixture, 2);
+                assertSummaryRequest(summaryRequest, "manual recovery");
+                const compacted = yield* waitForCompactEvent(
+                  fixture,
+                  1,
+                  "manual",
+                  hook.sequence,
+                );
+                const recoveryBarrier = Math.max(
+                  interruptedSettlement.sequence,
+                  compacted.sequence,
+                );
+                const resumedMessage = yield* waitForProbe(
+                  fixture.probeFile,
+                  (event) =>
+                    event.type === "message_start" &&
+                    event.role === "custom" &&
+                    event.customType === "killeros-goal-continuation",
+                  "same-turn recovery continuation",
+                  fixture.signal,
+                  recoveryBarrier,
+                );
+                assert.ok(
+                  resumedMessage.sequence > recoveryBarrier,
+                  "recovery starts only after settlement and the saved summary",
+                );
+                const resumedRequest = yield* waitForProvider(fixture, 3);
+                assert.ok(
+                  JSON.stringify(resumedRequest.body.messages).includes(
+                    "Resume the exact interrupted goal turn",
+                  ),
+                );
+                const activeRecovery = assertNoManualMarker(
+                  fixture.sessionFile,
+                  "active",
+                  "marked revision consumed by same-turn recovery",
+                );
+                const resumedEntry = entries(fixture.sessionFile)
+                  .filter(
+                    (entry) =>
+                      entry.type === "custom" &&
+                      entry.customType === "killeros-goal",
+                  )
+                  .at(-1);
+                assert.ok(resumedEntry?.type === "custom");
+                assert.equal(
+                  record(resumedEntry.data, "saved recovery entry").event,
+                  "resume",
+                  "same-turn recovery persists the native resume transition",
+                );
+                assert.equal(
+                  activeRecovery.objective,
+                  paused.objective,
+                  "manual recovery keeps the exact saved objective",
+                );
+                assert.equal(
+                  activeRecovery.turns,
+                  paused.turns,
+                  "manual recovery does not grant a new logical turn",
+                );
+                assert.equal(
+                  finiteNumberField(activeRecovery, "revision"),
+                  finiteNumberField(paused, "revision") + 1,
+                  "recovery advances only the marked revision into its active state",
+                );
+                recoveryResponseBarrier.release();
+                const resumedSettlement = yield* waitForSettlement(
+                  fixture,
+                  hook.sequence,
+                  "resumed goal settlement",
+                );
+                const resumedState = yield* currentState(fixture);
+                assertIdle(resumedState, "after same-turn manual recovery");
+                const finalPaused = assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "same-turn recovery settled without a new decision",
+                );
+                assert.equal(
+                  finalPaused.turns,
+                  1,
+                  "same-turn manual recovery grants no new turn",
+                );
+                assert.equal(finalPaused.result, "no turn decision");
+                assert.ok(resumedSettlement.sequence > hook.sequence);
+                assert.equal(
+                  continuationCount(fixture),
+                  continuationBaseline + 1,
+                  "recovery sends one additional continuation",
+                );
+                assert.equal(
+                  autoCompactionMessageCount(fixture),
+                  0,
+                  "manual goal recovery never queues ordinary auto-compaction work",
+                );
+                const recoveryRecords = yield* collectRpcBatch(
+                  fixture,
+                  recoveryNotificationCursor,
+                );
+                assertNotifications(
+                  recoveryRecords,
+                  [
+                    expectedNotification(
+                      "Manual compaction complete. The interrupted goal turn resumed.",
+                      "info",
+                    ),
+                    expectedNotification(
+                      "Goal paused: no turn decision\nThe agent ended without choosing continue, complete, or blocked. Run /goal resume only after choosing to continue.",
+                      "error",
+                    ),
+                  ],
+                  "same-turn recovery and its settled turn decision",
+                );
+
+                const beforeRepeat = lastProbeSequence(fixture);
+                const repeatCursor = fixture.rpc.currentSequence;
+                const repeat = beginManualCompact(fixture);
+                const repeatedHook = yield* waitForBeforeCompact(
+                  fixture,
+                  2,
+                  "manual",
+                  beforeRepeat,
+                );
+                yield* waitForManualBarrier(fixture, 2);
+                releaseSummary(fixture, 2);
+                assertResponseSuccess(
+                  yield* Effect.promise(() => repeat.result),
+                  "repeated real manual compact",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  2,
+                  "manual",
+                  repeatedHook.sequence,
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "after repeated manual compact",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  continuationBaseline + 1,
+                  "a repeated real compact creates no duplicate continuation",
+                );
+                assert.deepEqual(
+                  lastGoalState(
+                    fixture.sessionFile,
+                    "after repeated real compact",
+                  ),
+                  finalPaused,
+                  "repeated manual compaction preserves the exact unmarked paused goal revision",
+                );
+                assert.equal(
+                  entries(fixture.sessionFile).filter(
+                    (entry) =>
+                      entry.type === "custom" &&
+                      entry.customType === "killeros-goal" &&
+                      record(entry.data, "goal transition").event === "resume",
+                  ).length,
+                  1,
+                  "two real manual compactions persist exactly one recovery transition",
+                );
+                assert.deepEqual(
+                  readProbeEvents(fixture.probeFile)
+                    .filter((event) => event.type === "session_compact")
+                    .map((event) => [event.index, event.reason]),
+                  [
+                    [1, "manual"],
+                    [2, "manual"],
+                  ],
+                  "Pi delivers one manual event for each of the two saved summaries",
+                );
+                const repeatedRecords = yield* collectRpcBatch(
+                  fixture,
+                  repeatCursor,
+                );
+                assertNotifications(
+                  repeatedRecords,
+                  [],
+                  "repeated real manual compact",
+                );
+                assert.equal(
+                  fixture.provider.requests.length,
+                  4,
+                  "two summaries and two goal requests are observed",
+                );
+                assert.equal(fixture.provider.remainingPlans, 0);
+                assert.equal(
+                  compactionCount(fixture.sessionFile),
+                  2,
+                  "both real manual summaries are durable",
+                );
+              }),
+          ),
+        );
+
+        histories.push(
+          yield* runHistory(
+            "compaction-manual-recovery",
+            "manual-marker-trigger-and-terminal-guards",
+            {
+              cancelIndexes: [1, 5],
+              holdIndexes: [1, 5],
+            },
+            t,
+            (fixture) =>
+              Effect.gen(function* () {
+                const allNotifications: Notification[] = [];
+                let rpcCursor = fixture.rpc.currentSequence;
+                const primaryContinuation = continuationCount(fixture);
+
+                fixture.provider.enqueue(heldPlan());
+                const initialTurn = yield* startGoal(
+                  fixture,
+                  "Preserve this marked goal through automatic compaction.",
+                  1,
+                );
+                const firstCompact = beginManualCompact(fixture);
+                const cancelHook = yield* waitForBeforeCompact(
+                  fixture,
+                  1,
+                  "manual",
+                  initialTurn,
+                );
+                yield* waitForSettlement(
+                  fixture,
+                  initialTurn,
+                  "goal settlement before cancelled manual summary",
+                );
+                assertPausedMarker(
+                  fixture.sessionFile,
+                  "cancelled manual summary leaves eligibility",
+                );
+                yield* waitForManualBarrier(fixture, 1);
+                releaseSummary(fixture, 1);
+                assertResponseFailure(
+                  yield* Effect.promise(() => firstCompact.result),
+                  /cancel/iu,
+                  "cancelled manual summary",
+                );
+                yield* waitForCompactFailure(fixture, cancelHook.sequence);
+                assert.equal(
+                  compactionCount(fixture.sessionFile),
+                  0,
+                  "cancelled manual summary appends no compaction entry",
+                );
+                let batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(
+                  batch,
+                  [expectedGoalStart, expectedManualPause],
+                  "initial marked pause",
+                );
+                rpcCursor = fixture.rpc.currentSequence;
+
+                fixture.provider.enqueue(
+                  textPlan(
+                    "Ordinary work reaches Pi's native threshold.",
+                    90_000,
+                  ),
+                );
+                fixture.provider.enqueue(
+                  textPlan("Pi completed a native threshold summary."),
+                );
+                const thresholdTurn = yield* startOrdinaryPrompt(
+                  fixture,
+                  "Do unrelated work after the marked goal was paused.",
+                  2,
+                );
+                const thresholdHook = yield* waitForBeforeCompact(
+                  fixture,
+                  2,
+                  "threshold",
+                  thresholdTurn,
+                );
+                assert.equal(thresholdHook.willRetry, false);
+                const thresholdSummary = yield* waitForProvider(fixture, 3);
+                assertSummaryRequest(
+                  thresholdSummary,
+                  "native threshold compaction",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  2,
+                  "threshold",
+                  thresholdHook.sequence,
+                );
+                yield* waitForSettlement(
+                  fixture,
+                  thresholdTurn,
+                  "native threshold prompt settlement",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "native threshold completion",
+                );
+                const movedOn = assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "an ordinary request after the abort ends manual eligibility",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  primaryContinuation + 1,
+                  "threshold compaction sends no goal continuation",
+                );
+                batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(batch, [], "native threshold compaction");
+                rpcCursor = fixture.rpc.currentSequence;
+
+                fixture.provider.enqueue({
+                  kind: "error",
+                  status: 400,
+                  message:
+                    "Your input exceeds the context window of this model",
+                  errorType: "context_length_exceeded",
+                });
+                fixture.provider.enqueue(
+                  textPlan("Pi completed the native overflow history summary."),
+                );
+                fixture.provider.enqueue(
+                  textPlan(
+                    "Pi completed the native overflow turn-prefix summary.",
+                  ),
+                );
+                fixture.provider.enqueue(
+                  textPlan("The overflow retry completes ordinary work.", 500),
+                );
+                const overflowPrompt = `Continue unrelated work through native overflow recovery. ${"Preserve this ordinary history for the recovery summary. ".repeat(8)}`;
+                const overflowTurn = yield* startOrdinaryPrompt(
+                  fixture,
+                  overflowPrompt,
+                  4,
+                );
+                const overflowHook = yield* waitForBeforeCompact(
+                  fixture,
+                  3,
+                  "overflow",
+                  overflowTurn,
+                );
+                assert.equal(overflowHook.willRetry, true);
+                assertSummaryRequest(
+                  yield* waitForProvider(fixture, 5),
+                  "native overflow compaction",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  3,
+                  "overflow",
+                  overflowHook.sequence,
+                );
+                assertSummaryRequest(
+                  yield* waitForProvider(fixture, 6),
+                  "native overflow turn-prefix compaction",
+                );
+                yield* waitForProvider(fixture, 7);
+                yield* waitForSettlement(
+                  fixture,
+                  overflowTurn,
+                  "native overflow retry settlement",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "native overflow retry completion",
+                );
+                assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "overflow compaction grants no manual eligibility",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  primaryContinuation + 1,
+                  "overflow compaction sends no goal continuation",
+                );
+                batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(
+                  batch,
+                  [],
+                  "native overflow compaction and retry",
+                );
+                rpcCursor = fixture.rpc.currentSequence;
+
+                fixture.provider.enqueue(
+                  textPlan(
+                    "Ordinary work adds fresh history without resuming the marked goal.",
+                    500,
+                  ),
+                );
+                const freshTurn = yield* startOrdinaryPrompt(
+                  fixture,
+                  `Record ordinary work before the later manual summary. ${"Keep this independent work in the history. ".repeat(40)}`,
+                  8,
+                );
+                yield* waitForSettlement(
+                  fixture,
+                  freshTurn,
+                  "fresh ordinary history after overflow",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "fresh ordinary history after overflow",
+                );
+                assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "later ordinary work grants no manual eligibility",
+                );
+                batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(
+                  batch,
+                  [],
+                  "ordinary work before manual recovery",
+                );
+                rpcCursor = fixture.rpc.currentSequence;
+
+                fixture.provider.enqueue(
+                  textPlan("Pi completed the later manual summary."),
+                );
+                const recoveryCursor = lastProbeSequence(fixture);
+                const manualRecovery = beginManualCompact(fixture);
+                const manualHook = yield* waitForBeforeCompact(
+                  fixture,
+                  4,
+                  "manual",
+                  recoveryCursor,
+                );
+                assertSummaryRequest(
+                  yield* waitForProvider(fixture, 9),
+                  "manual recovery after threshold and overflow",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  4,
+                  "manual",
+                  manualHook.sequence,
+                );
+                assertResponseSuccess(
+                  yield* Effect.promise(() => manualRecovery.result),
+                  "manual compact after the user moved on",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "manual compact after the user moved on",
+                );
+                assert.deepEqual(
+                  lastGoalState(
+                    fixture.sessionFile,
+                    "manual compact after the user moved on",
+                  ),
+                  movedOn,
+                  "a manual compaction that does not directly follow the abort leaves the paused goal untouched",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  primaryContinuation + 1,
+                  "the initial authorization is the only goal continuation; the old aborted turn never restarts",
+                );
+                assert.equal(autoCompactionMessageCount(fixture), 0);
+                batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(
+                  batch,
+                  [],
+                  "manual compact after the user moved on",
+                );
+                rpcCursor = fixture.rpc.currentSequence;
+
+                yield* switchSession(fixture, "marked-pause");
+                fixture.provider.enqueue(heldPlan());
+                const markedTurn = yield* startGoal(
+                  fixture,
+                  "Pause this marked objective explicitly.",
+                  10,
+                );
+                const cancelledMarkedCompact = beginManualCompact(fixture);
+                const markedHook = yield* waitForBeforeCompact(
+                  fixture,
+                  5,
+                  "manual",
+                  markedTurn,
+                );
+                yield* waitForSettlement(
+                  fixture,
+                  markedTurn,
+                  "marked goal settlement before explicit pause",
+                );
+                const marked = assertPausedMarker(
+                  fixture.sessionFile,
+                  "marked goal before explicit user pause",
+                );
+                yield* waitForManualBarrier(fixture, 5);
+                releaseSummary(fixture, 5);
+                assertResponseFailure(
+                  yield* Effect.promise(() => cancelledMarkedCompact.result),
+                  /cancel/iu,
+                  "cancelled summary before explicit goal pause",
+                );
+                yield* waitForCompactFailure(fixture, markedHook.sequence);
+                const beforePause = finiteNumberField(marked, "revision");
+                const pauseResponse = yield* commandResponse(
+                  fixture,
+                  "prompt",
+                  {
+                    message: "/goal pause",
+                  },
+                );
+                assert.equal(
+                  responseData(pauseResponse, "explicit goal pause")
+                    .disposition,
+                  "handled",
+                );
+                const userPaused = assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "explicit pause moves the saved revision and clears eligibility",
+                );
+                assert.ok(
+                  finiteNumberField(userPaused, "revision") > beforePause,
+                );
+                fixture.provider.enqueue(
+                  textPlan(
+                    "The explicitly paused goal is not resumed by later compaction.",
+                  ),
+                );
+                const explicitPauseCompactCursor = lastProbeSequence(fixture);
+                const explicitPauseCompact = beginManualCompact(fixture);
+                const explicitPauseHook = yield* waitForBeforeCompact(
+                  fixture,
+                  6,
+                  "manual",
+                  explicitPauseCompactCursor,
+                );
+                assertSummaryRequest(
+                  yield* waitForProvider(fixture, 11),
+                  "manual compact after explicit pause",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  6,
+                  "manual",
+                  explicitPauseHook.sequence,
+                );
+                assertResponseSuccess(
+                  yield* Effect.promise(() => explicitPauseCompact.result),
+                  "manual compact after explicit pause",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "manual compact after explicit pause",
+                );
+                assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "later manual compact cannot revive an explicitly paused goal",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  primaryContinuation + 2,
+                  "explicit pause and later compact add no continuation",
+                );
+                batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(
+                  batch,
+                  [
+                    expectedGoalStart,
+                    expectedManualPause,
+                    expectedNotification(
+                      "Goal pause saved. Goal remains paused. Automatic compaction recovery is off.",
+                      "info",
+                    ),
+                  ],
+                  "explicit pause clears the moved manual marker",
+                );
+                rpcCursor = fixture.rpc.currentSequence;
+
+                yield* switchSession(fixture, "active-pause");
+                fixture.provider.enqueue(heldPlan());
+                const activePauseTurn = yield* startGoal(
+                  fixture,
+                  "Pause this active goal before its request settles.",
+                  12,
+                );
+                const activePauseContinuations = continuationCount(fixture);
+                const activePauseResponse = yield* commandResponse(
+                  fixture,
+                  "prompt",
+                  {
+                    message: "/goal pause",
+                  },
+                );
+                assert.equal(
+                  responseData(activePauseResponse, "active goal pause")
+                    .disposition,
+                  "handled",
+                );
+                const activePauseSettlement = yield* waitForSettlement(
+                  fixture,
+                  activePauseTurn,
+                  "active user-pause cancellation settlement",
+                );
+                assert.equal(activePauseSettlement.aborted, true);
+                assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "explicit cancellation does not create manual recovery eligibility",
+                );
+                fixture.provider.enqueue(
+                  textPlan("Manual compact after active user cancellation."),
+                );
+                const activePauseCompactCursor = lastProbeSequence(fixture);
+                const activePauseCompact = beginManualCompact(fixture);
+                const activePauseHook = yield* waitForBeforeCompact(
+                  fixture,
+                  7,
+                  "manual",
+                  activePauseCompactCursor,
+                );
+                assertSummaryRequest(
+                  yield* waitForProvider(fixture, 13),
+                  "manual compact after active user pause",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  7,
+                  "manual",
+                  activePauseHook.sequence,
+                );
+                assertResponseSuccess(
+                  yield* Effect.promise(() => activePauseCompact.result),
+                  "manual compact after active user pause",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "manual compact after active user pause",
+                );
+                assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "manual compaction cannot revive an active request cancelled by /goal pause",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  activePauseContinuations,
+                  "explicit pause cancellation and subsequent manual compaction send no additional continuation",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  primaryContinuation + 3,
+                );
+                batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(
+                  batch,
+                  [
+                    expectedGoalStart,
+                    expectedNotification(
+                      "Goal paused. Run /goal resume to continue.",
+                      "info",
+                    ),
+                  ],
+                  "active /goal pause cancellation",
+                );
+                rpcCursor = fixture.rpc.currentSequence;
+
+                yield* switchSession(fixture, "terminal-complete");
+                fixture.provider.enqueue({
+                  kind: "complete",
+                  evidence: "The public goal tool accepted completion.",
+                  usageTokens: 500,
+                });
+                fixture.provider.enqueue(heldPlan());
+                fixture.provider.enqueue(
+                  textPlan("Manual compaction after a terminal goal."),
+                );
+                const completeTurn = yield* startGoal(
+                  fixture,
+                  "Complete this goal through the real goal tool.",
+                  14,
+                );
+                yield* waitForProvider(fixture, 15);
+                const completed = lastGoalState(
+                  fixture.sessionFile,
+                  "terminal goal before manual compaction",
+                );
+                assert.equal(completed.status, "complete");
+                assert.equal(completed.resumeAfterManualCompaction, undefined);
+                const terminalContinuationCount = continuationCount(fixture);
+                assert.equal(
+                  terminalContinuationCount,
+                  primaryContinuation + 4,
+                );
+                const terminalCompactCursor = lastProbeSequence(fixture);
+                const terminalCompact = beginManualCompact(fixture);
+                const terminalHook = yield* waitForBeforeCompact(
+                  fixture,
+                  8,
+                  "manual",
+                  terminalCompactCursor,
+                );
+                const terminalSettlement = yield* waitForSettlement(
+                  fixture,
+                  completeTurn,
+                  "completed goal request aborted for manual compaction",
+                );
+                assert.equal(terminalSettlement.aborted, true);
+                assertSummaryRequest(
+                  yield* waitForProvider(fixture, 16),
+                  "manual compact after terminal completion",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  8,
+                  "manual",
+                  terminalHook.sequence,
+                );
+                assertResponseSuccess(
+                  yield* Effect.promise(() => terminalCompact.result),
+                  "manual compact after terminal goal",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "manual compact after terminal goal",
+                );
+                assert.equal(
+                  lastGoalState(
+                    fixture.sessionFile,
+                    "terminal goal after compaction",
+                  ).status,
+                  "complete",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  terminalContinuationCount,
+                  "terminal goal never receives a manual continuation",
+                );
+                batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(
+                  batch,
+                  [expectedGoalStart],
+                  "terminal completion remains terminal after manual compact",
+                );
+                rpcCursor = fixture.rpc.currentSequence;
+
+                yield* switchSession(fixture, "provider-error");
+                fixture.provider.enqueue({
+                  kind: "error",
+                  status: 503,
+                  message: "provider unavailable",
+                });
+                const failedTurn = yield* startGoal(
+                  fixture,
+                  "Pause after a real provider error without a manual marker.",
+                  17,
+                );
+                yield* waitForSettlement(
+                  fixture,
+                  failedTurn,
+                  "provider-error goal settlement",
+                );
+                const providerFailed = assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "provider error leaves an unmarked paused goal",
+                );
+                assert.equal(
+                  providerFailed.result,
+                  '503: {"message":"provider unavailable","type":"server_error"}',
+                );
+                fixture.provider.enqueue(
+                  textPlan(
+                    "A successful summary cannot revive an unmarked provider-error goal.",
+                  ),
+                );
+                const errorCompactCursor = lastProbeSequence(fixture);
+                const errorCompact = beginManualCompact(fixture);
+                const errorHook = yield* waitForBeforeCompact(
+                  fixture,
+                  9,
+                  "manual",
+                  errorCompactCursor,
+                );
+                assertSummaryRequest(
+                  yield* waitForProvider(fixture, 18),
+                  "manual compact after provider error",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  9,
+                  "manual",
+                  errorHook.sequence,
+                );
+                assertResponseSuccess(
+                  yield* Effect.promise(() => errorCompact.result),
+                  "manual compact after provider error",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "manual compact after provider error",
+                );
+                assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "unmarked provider error cannot resume after manual compact",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  primaryContinuation + 5,
+                );
+                batch = yield* collectRpcBatch(fixture, rpcCursor);
+                allNotifications.push(...notifications(batch));
+                assertNotifications(
+                  batch,
+                  [
+                    expectedGoalStart,
+                    expectedNotification(
+                      'Goal paused: 503: {"message":"provider unavailable","type":"server_error"}\nRun /goal resume after resolving the problem.',
+                      "error",
+                    ),
+                  ],
+                  "provider error remains unmarked after manual compact",
+                );
+
+                assert.equal(
+                  fixture.provider.requests.length,
+                  18,
+                  "native compactions, fresh ordinary history, and five goal workflows use the exact planned requests",
+                );
+                assert.equal(fixture.provider.remainingPlans, 0);
+                assert.deepEqual(
+                  fixture.provider.abortedRequests,
+                  [1, 10, 12, 15],
+                  "only the explicitly interrupted loopback requests are abandoned by manual compaction or /goal pause",
+                );
+                assert.equal(
+                  compactionCount(addSessionPath(fixture, "primary")),
+                  3,
+                  "the primary history records threshold, overflow, and later manual compactions",
+                );
+                assert.equal(
+                  allNotifications.filter(
+                    (notice) =>
+                      notice.type === "warning" &&
+                      notice.message === expectedManualPause.message,
+                  ).length,
+                  2,
+                );
+              }),
+          ),
+        );
+
+        assert.deepEqual(
+          histories.map((history) => history.providerRequests),
+          [4, 18],
+        );
+        assert.deepEqual(
+          histories.map((history) => history.goalContinuations),
+          [2, 5],
+          "exact goal continuation counts survive orderly exit",
+        );
+        assert.deepEqual(
+          histories.map((history) => history.piLaunches),
+          [1, 1],
+        );
+        assert.deepEqual(
+          histories.map((history) => history.otherChildLaunches),
+          [0, 0],
+        );
+        assert.ok(
+          histories.every(
+            (history) =>
+              history.providerPlansRemaining === 0 &&
+              history.naturalExit &&
+              history.scratchRemoved,
+          ),
+        );
+        assertSessionSnapshot(histories[0], [
+          {
+            label: "primary",
+            compactionEntries: 2,
+            finalStatus: "paused",
+            manualMarker: false,
+          },
+        ]);
+        assertSessionSnapshot(histories[1], [
+          {
+            label: "primary",
+            compactionEntries: 3,
+            finalStatus: "paused",
+            manualMarker: false,
+          },
+          {
+            label: "marked-pause",
+            compactionEntries: 1,
+            finalStatus: "paused",
+            manualMarker: false,
+          },
+          {
+            label: "active-pause",
+            compactionEntries: 1,
+            finalStatus: "paused",
+            manualMarker: false,
+          },
+          {
+            label: "terminal-complete",
+            compactionEntries: 1,
+            finalStatus: "complete",
+            manualMarker: false,
+          },
+          {
+            label: "provider-error",
+            compactionEntries: 1,
+            finalStatus: "paused",
+            manualMarker: false,
+          },
+        ]);
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "compaction-manual-recovery",
+            registrations: 1,
+            plannedPiLaunches: 2,
+            executedPiLaunches: histories.reduce(
+              (total, history) => total + history.piLaunches,
+              0,
             ),
-          );
-          const notificationCursor = fixture.rpc.currentSequence;
-          const turnCursor = await startGoal(
-            fixture,
-            "Resume the exact interrupted goal turn after manual compaction.",
-            1,
-          );
-          const firstRequest = fixture.provider.requests[0];
-          assert.ok(firstRequest);
-          assertGoalToolDeclared(firstRequest, true);
-          const continuationBaseline = continuationCount(fixture);
-          assert.equal(
-            continuationBaseline,
-            1,
-            "the public /goal command starts exactly one goal continuation",
-          );
-
-          const compactBefore = lastProbeSequence(fixture);
-          const compact = beginManualCompact(fixture);
-          const hook = await waitForBeforeCompact(
-            fixture,
-            1,
-            "manual",
-            compactBefore,
-          );
-          const interruptedSettlement = await waitForSettlement(
-            fixture,
-            turnCursor,
-            "interrupted goal settlement",
-          );
-          assert.equal(
-            interruptedSettlement.aborted,
-            true,
-            "Pi reports the real compaction-induced abort",
-          );
-          assert.ok(
-            interruptedSettlement.sequence < hook.sequence,
-            "the interrupted request settles before summary preparation",
-          );
-          const paused = assertPausedMarker(
-            fixture.sessionFile,
-            "goal paused before summary release",
-          );
-          assert.match(
-            stringField(paused, "result"),
-            /abort|compact/iu,
-            "the saved pause retains the interruption reason",
-          );
-          assert.equal(
-            paused.turns,
-            1,
-            "the interrupted logical turn was counted once",
-          );
-          const beforeReleaseRecords = await collectRpcBatch(
-            fixture,
-            notificationCursor,
-          );
-          assertNotifications(
-            beforeReleaseRecords,
-            [expectedGoalStart, expectedManualPause],
-            "manual interruption before summary release",
-          );
-          const recoveryNotificationCursor = fixture.rpc.currentSequence;
-
-          await waitForManualBarrier(fixture, 1);
-          await releaseSummary(fixture, 1);
-          const compactResponse = assertResponseSuccess(
-            await compact.result,
-            "successful manual compact",
-          );
-          assert.equal(compactResponse.command, "compact");
-          const summaryRequest = await waitForProvider(fixture, 2);
-          assertSummaryRequest(summaryRequest, "manual recovery");
-          const compacted = await waitForCompactEvent(
-            fixture,
-            1,
-            "manual",
-            hook.sequence,
-          );
-          const recoveryBarrier = Math.max(
-            interruptedSettlement.sequence,
-            compacted.sequence,
-          );
-          const resumedMessage = await waitForProbe(
-            fixture.probeFile,
-            (event) =>
-              event.type === "message_start" &&
-              event.role === "custom" &&
-              event.customType === "killeros-goal-continuation",
-            "same-turn recovery continuation",
-            fixture.signal,
-            recoveryBarrier,
-          );
-          assert.ok(
-            resumedMessage.sequence > recoveryBarrier,
-            "recovery starts only after settlement and the saved summary",
-          );
-          const resumedRequest = await waitForProvider(fixture, 3);
-          assert.ok(
-            JSON.stringify(resumedRequest.body.messages).includes(
-              "Resume the exact interrupted goal turn",
-            ),
-          );
-          const activeRecovery = assertNoManualMarker(
-            fixture.sessionFile,
-            "active",
-            "marked revision consumed by same-turn recovery",
-          );
-          const resumedEntry = entries(fixture.sessionFile)
-            .filter(
-              (entry) =>
-                entry.type === "custom" && entry.customType === "killeros-goal",
-            )
-            .at(-1);
-          assert.ok(resumedEntry?.type === "custom");
-          assert.equal(
-            record(resumedEntry.data, "saved recovery entry").event,
-            "resume",
-            "same-turn recovery persists the native resume transition",
-          );
-          assert.equal(
-            activeRecovery.objective,
-            paused.objective,
-            "manual recovery keeps the exact saved objective",
-          );
-          assert.equal(
-            activeRecovery.turns,
-            paused.turns,
-            "manual recovery does not grant a new logical turn",
-          );
-          assert.equal(
-            finiteNumberField(activeRecovery, "revision"),
-            finiteNumberField(paused, "revision") + 1,
-            "recovery advances only the marked revision into its active state",
-          );
-          recoveryResponseBarrier.release();
-          const resumedSettlement = await waitForSettlement(
-            fixture,
-            hook.sequence,
-            "resumed goal settlement",
-          );
-          const resumedState = await currentState(fixture);
-          assertIdle(resumedState, "after same-turn manual recovery");
-          const finalPaused = assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "same-turn recovery settled without a new decision",
-          );
-          assert.equal(
-            finalPaused.turns,
-            1,
-            "same-turn manual recovery grants no new turn",
-          );
-          assert.equal(finalPaused.result, "no turn decision");
-          assert.ok(resumedSettlement.sequence > hook.sequence);
-          assert.equal(
-            continuationCount(fixture),
-            continuationBaseline + 1,
-            "recovery sends one additional continuation",
-          );
-          assert.equal(
-            autoCompactionMessageCount(fixture),
-            0,
-            "manual goal recovery never queues ordinary auto-compaction work",
-          );
-          const recoveryRecords = await collectRpcBatch(
-            fixture,
-            recoveryNotificationCursor,
-          );
-          assertNotifications(
-            recoveryRecords,
-            [
-              expectedNotification(
-                "Manual compaction complete. The interrupted goal turn resumed.",
-                "info",
-              ),
-              expectedNotification(
-                "Goal paused: no turn decision\nThe agent ended without choosing continue, complete, or blocked. Run /goal resume only after choosing to continue.",
-                "error",
-              ),
-            ],
-            "same-turn recovery and its settled turn decision",
-          );
-
-          const beforeRepeat = lastProbeSequence(fixture);
-          const repeatCursor = fixture.rpc.currentSequence;
-          const repeat = beginManualCompact(fixture);
-          const repeatedHook = await waitForBeforeCompact(
-            fixture,
-            2,
-            "manual",
-            beforeRepeat,
-          );
-          await waitForManualBarrier(fixture, 2);
-          await releaseSummary(fixture, 2);
-          assertResponseSuccess(
-            await repeat.result,
-            "repeated real manual compact",
-          );
-          await waitForCompactEvent(
-            fixture,
-            2,
-            "manual",
-            repeatedHook.sequence,
-          );
-          assertIdle(
-            await currentState(fixture),
-            "after repeated manual compact",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            continuationBaseline + 1,
-            "a repeated real compact creates no duplicate continuation",
-          );
-          assert.deepEqual(
-            lastGoalState(fixture.sessionFile, "after repeated real compact"),
-            finalPaused,
-            "repeated manual compaction preserves the exact unmarked paused goal revision",
-          );
-          assert.equal(
-            entries(fixture.sessionFile).filter(
-              (entry) =>
-                entry.type === "custom" &&
-                entry.customType === "killeros-goal" &&
-                record(entry.data, "goal transition").event === "resume",
-            ).length,
-            1,
-            "two real manual compactions persist exactly one recovery transition",
-          );
-          assert.deepEqual(
-            readProbeEvents(fixture.probeFile)
-              .filter((event) => event.type === "session_compact")
-              .map((event) => [event.index, event.reason]),
-            [
-              [1, "manual"],
-              [2, "manual"],
-            ],
-            "Pi delivers one manual event for each of the two saved summaries",
-          );
-          const repeatedRecords = await collectRpcBatch(fixture, repeatCursor);
-          assertNotifications(
-            repeatedRecords,
-            [],
-            "repeated real manual compact",
-          );
-          assert.equal(
-            fixture.provider.requests.length,
-            4,
-            "two summaries and two goal requests are observed",
-          );
-          assert.equal(fixture.provider.remainingPlans, 0);
-          assert.equal(
-            compactionCount(fixture.sessionFile),
-            2,
-            "both real manual summaries are durable",
-          );
-        },
-      ),
-    );
-
-    histories.push(
-      await runHistory(
-        "compaction-manual-recovery",
-        "manual-marker-trigger-and-terminal-guards",
-        {
-          cancelIndexes: [1, 5],
-          holdIndexes: [1, 5],
-        },
-        t,
-        async (fixture) => {
-          const allNotifications: Notification[] = [];
-          let rpcCursor = fixture.rpc.currentSequence;
-          const primaryContinuation = continuationCount(fixture);
-
-          fixture.provider.enqueue(heldPlan());
-          const initialTurn = await startGoal(
-            fixture,
-            "Preserve this marked goal through automatic compaction.",
-            1,
-          );
-          const firstCompact = beginManualCompact(fixture);
-          const cancelHook = await waitForBeforeCompact(
-            fixture,
-            1,
-            "manual",
-            initialTurn,
-          );
-          await waitForSettlement(
-            fixture,
-            initialTurn,
-            "goal settlement before cancelled manual summary",
-          );
-          assertPausedMarker(
-            fixture.sessionFile,
-            "cancelled manual summary leaves eligibility",
-          );
-          await waitForManualBarrier(fixture, 1);
-          await releaseSummary(fixture, 1);
-          assertResponseFailure(
-            await firstCompact.result,
-            /cancel/iu,
-            "cancelled manual summary",
-          );
-          await waitForCompactFailure(fixture, cancelHook.sequence);
-          assert.equal(
-            compactionCount(fixture.sessionFile),
-            0,
-            "cancelled manual summary appends no compaction entry",
-          );
-          let batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(
-            batch,
-            [expectedGoalStart, expectedManualPause],
-            "initial marked pause",
-          );
-          rpcCursor = fixture.rpc.currentSequence;
-
-          fixture.provider.enqueue(
-            textPlan("Ordinary work reaches Pi's native threshold.", 90_000),
-          );
-          fixture.provider.enqueue(
-            textPlan("Pi completed a native threshold summary."),
-          );
-          const thresholdTurn = await startOrdinaryPrompt(
-            fixture,
-            "Do unrelated work after the marked goal was paused.",
-            2,
-          );
-          const thresholdHook = await waitForBeforeCompact(
-            fixture,
-            2,
-            "threshold",
-            thresholdTurn,
-          );
-          assert.equal(thresholdHook.willRetry, false);
-          const thresholdSummary = await waitForProvider(fixture, 3);
-          assertSummaryRequest(thresholdSummary, "native threshold compaction");
-          await waitForCompactEvent(
-            fixture,
-            2,
-            "threshold",
-            thresholdHook.sequence,
-          );
-          await waitForSettlement(
-            fixture,
-            thresholdTurn,
-            "native threshold prompt settlement",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "native threshold completion",
-          );
-          const movedOn = assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "an ordinary request after the abort ends manual eligibility",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            primaryContinuation + 1,
-            "threshold compaction sends no goal continuation",
-          );
-          batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(batch, [], "native threshold compaction");
-          rpcCursor = fixture.rpc.currentSequence;
-
-          fixture.provider.enqueue({
-            kind: "error",
-            status: 400,
-            message: "Your input exceeds the context window of this model",
-            errorType: "context_length_exceeded",
-          });
-          fixture.provider.enqueue(
-            textPlan("Pi completed the native overflow history summary."),
-          );
-          fixture.provider.enqueue(
-            textPlan("Pi completed the native overflow turn-prefix summary."),
-          );
-          fixture.provider.enqueue(
-            textPlan("The overflow retry completes ordinary work.", 500),
-          );
-          const overflowPrompt = `Continue unrelated work through native overflow recovery. ${"Preserve this ordinary history for the recovery summary. ".repeat(8)}`;
-          const overflowTurn = await startOrdinaryPrompt(
-            fixture,
-            overflowPrompt,
-            4,
-          );
-          const overflowHook = await waitForBeforeCompact(
-            fixture,
-            3,
-            "overflow",
-            overflowTurn,
-          );
-          assert.equal(overflowHook.willRetry, true);
-          assertSummaryRequest(
-            await waitForProvider(fixture, 5),
-            "native overflow compaction",
-          );
-          await waitForCompactEvent(
-            fixture,
-            3,
-            "overflow",
-            overflowHook.sequence,
-          );
-          assertSummaryRequest(
-            await waitForProvider(fixture, 6),
-            "native overflow turn-prefix compaction",
-          );
-          await waitForProvider(fixture, 7);
-          await waitForSettlement(
-            fixture,
-            overflowTurn,
-            "native overflow retry settlement",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "native overflow retry completion",
-          );
-          assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "overflow compaction grants no manual eligibility",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            primaryContinuation + 1,
-            "overflow compaction sends no goal continuation",
-          );
-          batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(
-            batch,
-            [],
-            "native overflow compaction and retry",
-          );
-          rpcCursor = fixture.rpc.currentSequence;
-
-          fixture.provider.enqueue(
-            textPlan(
-              "Ordinary work adds fresh history without resuming the marked goal.",
-              500,
-            ),
-          );
-          const freshTurn = await startOrdinaryPrompt(
-            fixture,
-            `Record ordinary work before the later manual summary. ${"Keep this independent work in the history. ".repeat(40)}`,
-            8,
-          );
-          await waitForSettlement(
-            fixture,
-            freshTurn,
-            "fresh ordinary history after overflow",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "fresh ordinary history after overflow",
-          );
-          assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "later ordinary work grants no manual eligibility",
-          );
-          batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(
-            batch,
-            [],
-            "ordinary work before manual recovery",
-          );
-          rpcCursor = fixture.rpc.currentSequence;
-
-          fixture.provider.enqueue(
-            textPlan("Pi completed the later manual summary."),
-          );
-          const recoveryCursor = lastProbeSequence(fixture);
-          const manualRecovery = beginManualCompact(fixture);
-          const manualHook = await waitForBeforeCompact(
-            fixture,
-            4,
-            "manual",
-            recoveryCursor,
-          );
-          assertSummaryRequest(
-            await waitForProvider(fixture, 9),
-            "manual recovery after threshold and overflow",
-          );
-          await waitForCompactEvent(fixture, 4, "manual", manualHook.sequence);
-          assertResponseSuccess(
-            await manualRecovery.result,
-            "manual compact after the user moved on",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "manual compact after the user moved on",
-          );
-          assert.deepEqual(
-            lastGoalState(
-              fixture.sessionFile,
-              "manual compact after the user moved on",
-            ),
-            movedOn,
-            "a manual compaction that does not directly follow the abort leaves the paused goal untouched",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            primaryContinuation + 1,
-            "the initial authorization is the only goal continuation; the old aborted turn never restarts",
-          );
-          assert.equal(autoCompactionMessageCount(fixture), 0);
-          batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(
-            batch,
-            [],
-            "manual compact after the user moved on",
-          );
-          rpcCursor = fixture.rpc.currentSequence;
-
-          await switchSession(fixture, "marked-pause");
-          fixture.provider.enqueue(heldPlan());
-          const markedTurn = await startGoal(
-            fixture,
-            "Pause this marked objective explicitly.",
-            10,
-          );
-          const cancelledMarkedCompact = beginManualCompact(fixture);
-          const markedHook = await waitForBeforeCompact(
-            fixture,
-            5,
-            "manual",
-            markedTurn,
-          );
-          await waitForSettlement(
-            fixture,
-            markedTurn,
-            "marked goal settlement before explicit pause",
-          );
-          const marked = assertPausedMarker(
-            fixture.sessionFile,
-            "marked goal before explicit user pause",
-          );
-          await waitForManualBarrier(fixture, 5);
-          await releaseSummary(fixture, 5);
-          assertResponseFailure(
-            await cancelledMarkedCompact.result,
-            /cancel/iu,
-            "cancelled summary before explicit goal pause",
-          );
-          await waitForCompactFailure(fixture, markedHook.sequence);
-          const beforePause = finiteNumberField(marked, "revision");
-          const pauseResponse = await commandResponse(fixture, "prompt", {
-            message: "/goal pause",
-          });
-          assert.equal(
-            responseData(pauseResponse, "explicit goal pause").disposition,
-            "handled",
-          );
-          const userPaused = assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "explicit pause moves the saved revision and clears eligibility",
-          );
-          assert.ok(finiteNumberField(userPaused, "revision") > beforePause);
-          fixture.provider.enqueue(
-            textPlan(
-              "The explicitly paused goal is not resumed by later compaction.",
-            ),
-          );
-          const explicitPauseCompactCursor = lastProbeSequence(fixture);
-          const explicitPauseCompact = beginManualCompact(fixture);
-          const explicitPauseHook = await waitForBeforeCompact(
-            fixture,
-            6,
-            "manual",
-            explicitPauseCompactCursor,
-          );
-          assertSummaryRequest(
-            await waitForProvider(fixture, 11),
-            "manual compact after explicit pause",
-          );
-          await waitForCompactEvent(
-            fixture,
-            6,
-            "manual",
-            explicitPauseHook.sequence,
-          );
-          assertResponseSuccess(
-            await explicitPauseCompact.result,
-            "manual compact after explicit pause",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "manual compact after explicit pause",
-          );
-          assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "later manual compact cannot revive an explicitly paused goal",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            primaryContinuation + 2,
-            "explicit pause and later compact add no continuation",
-          );
-          batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(
-            batch,
-            [
-              expectedGoalStart,
-              expectedManualPause,
-              expectedNotification(
-                "Goal pause saved. Goal remains paused. Automatic compaction recovery is off.",
-                "info",
-              ),
-            ],
-            "explicit pause clears the moved manual marker",
-          );
-          rpcCursor = fixture.rpc.currentSequence;
-
-          await switchSession(fixture, "active-pause");
-          fixture.provider.enqueue(heldPlan());
-          const activePauseTurn = await startGoal(
-            fixture,
-            "Pause this active goal before its request settles.",
-            12,
-          );
-          const activePauseContinuations = continuationCount(fixture);
-          const activePauseResponse = await commandResponse(fixture, "prompt", {
-            message: "/goal pause",
-          });
-          assert.equal(
-            responseData(activePauseResponse, "active goal pause").disposition,
-            "handled",
-          );
-          const activePauseSettlement = await waitForSettlement(
-            fixture,
-            activePauseTurn,
-            "active user-pause cancellation settlement",
-          );
-          assert.equal(activePauseSettlement.aborted, true);
-          assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "explicit cancellation does not create manual recovery eligibility",
-          );
-          fixture.provider.enqueue(
-            textPlan("Manual compact after active user cancellation."),
-          );
-          const activePauseCompactCursor = lastProbeSequence(fixture);
-          const activePauseCompact = beginManualCompact(fixture);
-          const activePauseHook = await waitForBeforeCompact(
-            fixture,
-            7,
-            "manual",
-            activePauseCompactCursor,
-          );
-          assertSummaryRequest(
-            await waitForProvider(fixture, 13),
-            "manual compact after active user pause",
-          );
-          await waitForCompactEvent(
-            fixture,
-            7,
-            "manual",
-            activePauseHook.sequence,
-          );
-          assertResponseSuccess(
-            await activePauseCompact.result,
-            "manual compact after active user pause",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "manual compact after active user pause",
-          );
-          assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "manual compaction cannot revive an active request cancelled by /goal pause",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            activePauseContinuations,
-            "explicit pause cancellation and subsequent manual compaction send no additional continuation",
-          );
-          assert.equal(continuationCount(fixture), primaryContinuation + 3);
-          batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(
-            batch,
-            [
-              expectedGoalStart,
-              expectedNotification(
-                "Goal paused. Run /goal resume to continue.",
-                "info",
-              ),
-            ],
-            "active /goal pause cancellation",
-          );
-          rpcCursor = fixture.rpc.currentSequence;
-
-          await switchSession(fixture, "terminal-complete");
-          fixture.provider.enqueue({
-            kind: "complete",
-            evidence: "The public goal tool accepted completion.",
-            usageTokens: 500,
-          });
-          fixture.provider.enqueue(heldPlan());
-          fixture.provider.enqueue(
-            textPlan("Manual compaction after a terminal goal."),
-          );
-          const completeTurn = await startGoal(
-            fixture,
-            "Complete this goal through the real goal tool.",
-            14,
-          );
-          await waitForProvider(fixture, 15);
-          const completed = lastGoalState(
-            fixture.sessionFile,
-            "terminal goal before manual compaction",
-          );
-          assert.equal(completed.status, "complete");
-          assert.equal(completed.resumeAfterManualCompaction, undefined);
-          const terminalContinuationCount = continuationCount(fixture);
-          assert.equal(terminalContinuationCount, primaryContinuation + 4);
-          const terminalCompactCursor = lastProbeSequence(fixture);
-          const terminalCompact = beginManualCompact(fixture);
-          const terminalHook = await waitForBeforeCompact(
-            fixture,
-            8,
-            "manual",
-            terminalCompactCursor,
-          );
-          const terminalSettlement = await waitForSettlement(
-            fixture,
-            completeTurn,
-            "completed goal request aborted for manual compaction",
-          );
-          assert.equal(terminalSettlement.aborted, true);
-          assertSummaryRequest(
-            await waitForProvider(fixture, 16),
-            "manual compact after terminal completion",
-          );
-          await waitForCompactEvent(
-            fixture,
-            8,
-            "manual",
-            terminalHook.sequence,
-          );
-          assertResponseSuccess(
-            await terminalCompact.result,
-            "manual compact after terminal goal",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "manual compact after terminal goal",
-          );
-          assert.equal(
-            lastGoalState(fixture.sessionFile, "terminal goal after compaction")
-              .status,
-            "complete",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            terminalContinuationCount,
-            "terminal goal never receives a manual continuation",
-          );
-          batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(
-            batch,
-            [expectedGoalStart],
-            "terminal completion remains terminal after manual compact",
-          );
-          rpcCursor = fixture.rpc.currentSequence;
-
-          await switchSession(fixture, "provider-error");
-          fixture.provider.enqueue({
-            kind: "error",
-            status: 503,
-            message: "provider unavailable",
-          });
-          const failedTurn = await startGoal(
-            fixture,
-            "Pause after a real provider error without a manual marker.",
-            17,
-          );
-          await waitForSettlement(
-            fixture,
-            failedTurn,
-            "provider-error goal settlement",
-          );
-          const providerFailed = assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "provider error leaves an unmarked paused goal",
-          );
-          assert.equal(
-            providerFailed.result,
-            '503: {"message":"provider unavailable","type":"server_error"}',
-          );
-          fixture.provider.enqueue(
-            textPlan(
-              "A successful summary cannot revive an unmarked provider-error goal.",
-            ),
-          );
-          const errorCompactCursor = lastProbeSequence(fixture);
-          const errorCompact = beginManualCompact(fixture);
-          const errorHook = await waitForBeforeCompact(
-            fixture,
-            9,
-            "manual",
-            errorCompactCursor,
-          );
-          assertSummaryRequest(
-            await waitForProvider(fixture, 18),
-            "manual compact after provider error",
-          );
-          await waitForCompactEvent(fixture, 9, "manual", errorHook.sequence);
-          assertResponseSuccess(
-            await errorCompact.result,
-            "manual compact after provider error",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "manual compact after provider error",
-          );
-          assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "unmarked provider error cannot resume after manual compact",
-          );
-          assert.equal(continuationCount(fixture), primaryContinuation + 5);
-          batch = await collectRpcBatch(fixture, rpcCursor);
-          allNotifications.push(...notifications(batch));
-          assertNotifications(
-            batch,
-            [
-              expectedGoalStart,
-              expectedNotification(
-                'Goal paused: 503: {"message":"provider unavailable","type":"server_error"}\nRun /goal resume after resolving the problem.',
-                "error",
-              ),
-            ],
-            "provider error remains unmarked after manual compact",
-          );
-
-          assert.equal(
-            fixture.provider.requests.length,
-            18,
-            "native compactions, fresh ordinary history, and five goal workflows use the exact planned requests",
-          );
-          assert.equal(fixture.provider.remainingPlans, 0);
-          assert.deepEqual(
-            fixture.provider.abortedRequests,
-            [1, 10, 12, 15],
-            "only the explicitly interrupted loopback requests are abandoned by manual compaction or /goal pause",
-          );
-          assert.equal(
-            compactionCount(addSessionPath(fixture, "primary")),
-            3,
-            "the primary history records threshold, overflow, and later manual compactions",
-          );
-          assert.equal(
-            allNotifications.filter(
-              (notice) =>
-                notice.type === "warning" &&
-                notice.message === expectedManualPause.message,
-            ).length,
-            2,
-          );
-        },
-      ),
-    );
-
-    assert.deepEqual(
-      histories.map((history) => history.providerRequests),
-      [4, 18],
-    );
-    assert.deepEqual(
-      histories.map((history) => history.goalContinuations),
-      [2, 5],
-      "exact goal continuation counts survive orderly exit",
-    );
-    assert.deepEqual(
-      histories.map((history) => history.piLaunches),
-      [1, 1],
-    );
-    assert.deepEqual(
-      histories.map((history) => history.otherChildLaunches),
-      [0, 0],
-    );
-    assert.ok(
-      histories.every(
-        (history) =>
-          history.providerPlansRemaining === 0 &&
-          history.naturalExit &&
-          history.scratchRemoved,
-      ),
-    );
-    assertSessionSnapshot(histories[0], [
-      {
-        label: "primary",
-        compactionEntries: 2,
-        finalStatus: "paused",
-        manualMarker: false,
-      },
-    ]);
-    assertSessionSnapshot(histories[1], [
-      {
-        label: "primary",
-        compactionEntries: 3,
-        finalStatus: "paused",
-        manualMarker: false,
-      },
-      {
-        label: "marked-pause",
-        compactionEntries: 1,
-        finalStatus: "paused",
-        manualMarker: false,
-      },
-      {
-        label: "active-pause",
-        compactionEntries: 1,
-        finalStatus: "paused",
-        manualMarker: false,
-      },
-      {
-        label: "terminal-complete",
-        compactionEntries: 1,
-        finalStatus: "complete",
-        manualMarker: false,
-      },
-      {
-        label: "provider-error",
-        compactionEntries: 1,
-        finalStatus: "paused",
-        manualMarker: false,
-      },
-    ]);
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "compaction-manual-recovery",
-        registrations: 1,
-        plannedPiLaunches: 2,
-        executedPiLaunches: histories.reduce(
-          (total, history) => total + history.piLaunches,
-          0,
-        ),
-        histories,
-        plannedInputDomains: {
-          compaction: ["manual", "threshold", "overflow"],
-          goal: ["paused-marked", "paused-unmarked", "complete"],
-          revision: ["same", "moved by /goal pause"],
-          ordering: [
-            "real request in flight before compact",
-            "settlement before summary release",
-          ],
-          commands: ["compact", "goal pause"],
-        },
+            histories,
+            plannedInputDomains: {
+              compaction: ["manual", "threshold", "overflow"],
+              goal: ["paused-marked", "paused-unmarked", "complete"],
+              revision: ["same", "moved by /goal pause"],
+              ordering: [
+                "real request in flight before compact",
+                "settlement before summary release",
+              ],
+              commands: ["compact", "goal pause"],
+            },
+          }),
+        );
       }),
-    );
-  },
+    ),
 );
 
 function addSessionPath(fixture: Fixture, label: string): string {
@@ -2759,454 +2889,490 @@ function addSessionPath(fixture: Fixture, label: string): string {
 test(
   "Failed, cancelled, or unsavable manual recovery leaves the marked goal paused",
   { timeout: 900_000 },
-  async (t) => {
-    const histories: HistoryResult[] = [];
-    const expectedGoalStart = expectedNotification(
-      "Goal started. Each turn must record continue, complete, or a blocker decision before another turn starts.",
-      "info",
-    );
-    const expectedManualPause = expectedNotification(
-      "Goal paused because the turn was aborted. If /compact is running, KillerOS will resume the same goal turn after Pi saves the summary. Run /goal pause to keep it paused.",
-      "warning",
-    );
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const histories: HistoryResult[] = [];
+        const expectedGoalStart = expectedNotification(
+          "Goal started. Each turn must record continue, complete, or a blocker decision before another turn starts.",
+          "info",
+        );
+        const expectedManualPause = expectedNotification(
+          "Goal paused because the turn was aborted. If /compact is running, KillerOS will resume the same goal turn after Pi saves the summary. Run /goal pause to keep it paused.",
+          "warning",
+        );
 
-    histories.push(
-      await runHistory(
-        "compaction-manual-failure-persistence",
-        "cancelled-then-explicit-pause",
-        {
-          cancelIndexes: [1],
-          holdIndexes: [1],
-        },
-        t,
-        async (fixture) => {
-          fixture.provider.enqueue(heldPlan());
-          const notificationCursor = fixture.rpc.currentSequence;
-          const turnCursor = await startGoal(
-            fixture,
-            "Keep this goal paused if manual compaction is cancelled.",
-            1,
-          );
-          const compactCursor = lastProbeSequence(fixture);
-          const compact = beginManualCompact(fixture);
-          const hook = await waitForBeforeCompact(
-            fixture,
-            1,
-            "manual",
-            compactCursor,
-          );
-          const settlement = await waitForSettlement(
-            fixture,
-            turnCursor,
-            "cancelled-summary goal settlement",
-          );
-          assert.equal(settlement.aborted, true);
-          const marked = assertPausedMarker(
-            fixture.sessionFile,
-            "goal before public compaction cancellation",
-          );
-          await waitForManualBarrier(fixture, 1);
-          await releaseSummary(fixture, 1);
-          const failedResponse = assertResponseFailure(
-            await compact.result,
-            /cancel/iu,
-            "cancelled manual compact RPC",
-          );
-          assert.equal(failedResponse.command, "compact");
-          const failed = await waitForCompactFailure(fixture, hook.sequence);
-          assert.equal(
-            failed.aborted,
-            true,
-            "Pi reports the cancelled manual compaction as aborted",
-          );
-          assert.equal(
-            failed.errorMessage,
-            null,
-            "cancelled compaction has no provider-failure text",
-          );
-          assert.equal(
-            lastGoalState(fixture.sessionFile, "after cancelled summary")
-              .revision,
-            marked.revision,
-            "cancellation leaves the persisted marked revision unchanged",
-          );
-          assert.equal(
-            lastGoalState(fixture.sessionFile, "after cancelled summary")
-              .status,
-            "paused",
-          );
-          assert.equal(
-            compactionCount(fixture.sessionFile),
-            0,
-            "cancelled summary appends no compaction entry",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            1,
-            "cancelled summary queues no recovery turn",
-          );
+        histories.push(
+          yield* runHistory(
+            "compaction-manual-failure-persistence",
+            "cancelled-then-explicit-pause",
+            {
+              cancelIndexes: [1],
+              holdIndexes: [1],
+            },
+            t,
+            (fixture) =>
+              Effect.gen(function* () {
+                fixture.provider.enqueue(heldPlan());
+                const notificationCursor = fixture.rpc.currentSequence;
+                const turnCursor = yield* startGoal(
+                  fixture,
+                  "Keep this goal paused if manual compaction is cancelled.",
+                  1,
+                );
+                const compactCursor = lastProbeSequence(fixture);
+                const compact = beginManualCompact(fixture);
+                const hook = yield* waitForBeforeCompact(
+                  fixture,
+                  1,
+                  "manual",
+                  compactCursor,
+                );
+                const settlement = yield* waitForSettlement(
+                  fixture,
+                  turnCursor,
+                  "cancelled-summary goal settlement",
+                );
+                assert.equal(settlement.aborted, true);
+                const marked = assertPausedMarker(
+                  fixture.sessionFile,
+                  "goal before public compaction cancellation",
+                );
+                yield* waitForManualBarrier(fixture, 1);
+                releaseSummary(fixture, 1);
+                const failedResponse = assertResponseFailure(
+                  yield* Effect.promise(() => compact.result),
+                  /cancel/iu,
+                  "cancelled manual compact RPC",
+                );
+                assert.equal(failedResponse.command, "compact");
+                const failed = yield* waitForCompactFailure(
+                  fixture,
+                  hook.sequence,
+                );
+                assert.equal(
+                  failed.aborted,
+                  true,
+                  "Pi reports the cancelled manual compaction as aborted",
+                );
+                assert.equal(
+                  failed.errorMessage,
+                  null,
+                  "cancelled compaction has no provider-failure text",
+                );
+                assert.equal(
+                  lastGoalState(fixture.sessionFile, "after cancelled summary")
+                    .revision,
+                  marked.revision,
+                  "cancellation leaves the persisted marked revision unchanged",
+                );
+                assert.equal(
+                  lastGoalState(fixture.sessionFile, "after cancelled summary")
+                    .status,
+                  "paused",
+                );
+                assert.equal(
+                  compactionCount(fixture.sessionFile),
+                  0,
+                  "cancelled summary appends no compaction entry",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  1,
+                  "cancelled summary queues no recovery turn",
+                );
 
-          const pauseResponse = await commandResponse(fixture, "prompt", {
-            message: "/goal pause",
-          });
-          assert.equal(
-            responseData(pauseResponse, "explicit marked pause").disposition,
-            "handled",
-          );
-          const explicitlyPaused = assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "explicit pause clears the cancelled marker",
-          );
-          assert.ok(
-            finiteNumberField(explicitlyPaused, "revision") >
-              finiteNumberField(marked, "revision"),
-          );
-          fixture.provider.enqueue(
-            textPlan("The explicitly paused goal remains paused."),
-          );
-          const nextCompactCursor = lastProbeSequence(fixture);
-          const laterCompact = beginManualCompact(fixture);
-          const laterHook = await waitForBeforeCompact(
-            fixture,
-            2,
-            "manual",
-            nextCompactCursor,
-          );
-          assertSummaryRequest(
-            await waitForProvider(fixture, 2),
-            "manual compact after explicit pause",
-          );
-          await waitForCompactEvent(fixture, 2, "manual", laterHook.sequence);
-          assertResponseSuccess(
-            await laterCompact.result,
-            "manual compact after explicit pause",
-          );
-          assertIdle(
-            await currentState(fixture),
-            "cancelled and explicitly paused history",
-          );
-          assertNoManualMarker(
-            fixture.sessionFile,
-            "paused",
-            "later manual compaction cannot revive the explicitly paused goal",
-          );
-          assert.equal(continuationCount(fixture), 1);
-          const records = await collectRpcBatch(fixture, notificationCursor);
-          assertNotifications(
-            records,
-            [
-              expectedGoalStart,
-              expectedManualPause,
-              expectedNotification(
-                "Goal pause saved. Goal remains paused. Automatic compaction recovery is off.",
-                "info",
-              ),
-            ],
-            "cancelled summary and explicit user pause",
-          );
-          assert.equal(fixture.provider.requests.length, 2);
-          assert.equal(fixture.provider.remainingPlans, 0);
-        },
-      ),
-    );
+                const pauseResponse = yield* commandResponse(
+                  fixture,
+                  "prompt",
+                  {
+                    message: "/goal pause",
+                  },
+                );
+                assert.equal(
+                  responseData(pauseResponse, "explicit marked pause")
+                    .disposition,
+                  "handled",
+                );
+                const explicitlyPaused = assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "explicit pause clears the cancelled marker",
+                );
+                assert.ok(
+                  finiteNumberField(explicitlyPaused, "revision") >
+                    finiteNumberField(marked, "revision"),
+                );
+                fixture.provider.enqueue(
+                  textPlan("The explicitly paused goal remains paused."),
+                );
+                const nextCompactCursor = lastProbeSequence(fixture);
+                const laterCompact = beginManualCompact(fixture);
+                const laterHook = yield* waitForBeforeCompact(
+                  fixture,
+                  2,
+                  "manual",
+                  nextCompactCursor,
+                );
+                assertSummaryRequest(
+                  yield* waitForProvider(fixture, 2),
+                  "manual compact after explicit pause",
+                );
+                yield* waitForCompactEvent(
+                  fixture,
+                  2,
+                  "manual",
+                  laterHook.sequence,
+                );
+                assertResponseSuccess(
+                  yield* Effect.promise(() => laterCompact.result),
+                  "manual compact after explicit pause",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "cancelled and explicitly paused history",
+                );
+                assertNoManualMarker(
+                  fixture.sessionFile,
+                  "paused",
+                  "later manual compaction cannot revive the explicitly paused goal",
+                );
+                assert.equal(continuationCount(fixture), 1);
+                const records = yield* collectRpcBatch(
+                  fixture,
+                  notificationCursor,
+                );
+                assertNotifications(
+                  records,
+                  [
+                    expectedGoalStart,
+                    expectedManualPause,
+                    expectedNotification(
+                      "Goal pause saved. Goal remains paused. Automatic compaction recovery is off.",
+                      "info",
+                    ),
+                  ],
+                  "cancelled summary and explicit user pause",
+                );
+                assert.equal(fixture.provider.requests.length, 2);
+                assert.equal(fixture.provider.remainingPlans, 0);
+              }),
+          ),
+        );
 
-    histories.push(
-      await runHistory(
-        "compaction-manual-failure-persistence",
-        "provider-failed-manual-summary",
-        {
-          holdIndexes: [1],
-        },
-        t,
-        async (fixture) => {
-          fixture.provider.enqueue(heldPlan());
-          fixture.provider.enqueue({
-            kind: "error",
-            status: 503,
-            message: "provider unavailable",
-          });
-          const notificationCursor = fixture.rpc.currentSequence;
-          const turnCursor = await startGoal(
-            fixture,
-            "Keep the marked goal paused if its manual summary fails.",
-            1,
-          );
-          const compactCursor = lastProbeSequence(fixture);
-          const compact = beginManualCompact(fixture);
-          const hook = await waitForBeforeCompact(
-            fixture,
-            1,
-            "manual",
-            compactCursor,
-          );
-          const settlement = await waitForSettlement(
-            fixture,
-            turnCursor,
-            "provider-failed summary goal settlement",
-          );
-          assert.equal(settlement.aborted, true);
-          const marked = assertPausedMarker(
-            fixture.sessionFile,
-            "provider-failed summary before release",
-          );
-          await waitForManualBarrier(fixture, 1);
-          await releaseSummary(fixture, 1);
-          const summary = await waitForProvider(fixture, 2);
-          assertSummaryRequest(summary, "provider-failed manual summary");
-          const failedResponse = assertResponseFailure(
-            await compact.result,
-            /provider unavailable/iu,
-            "provider-failed manual compact RPC",
-          );
-          const summaryError =
-            'Summarization failed: 503: {"message":"provider unavailable","type":"server_error"}';
-          assert.equal(
-            failedResponse.error,
-            summaryError,
-            "RPC preserves the complete native summary failure",
-          );
-          const failed = await waitForCompactFailure(fixture, hook.sequence);
-          assert.equal(
-            failed.aborted,
-            false,
-            "provider summary failure is not mislabeled as cancellation",
-          );
-          assert.equal(
-            failed.errorMessage,
-            `Compaction failed: ${summaryError}`,
-          );
-          const stillPaused = assertPausedMarker(
-            fixture.sessionFile,
-            "provider-failed summary after failure",
-          );
-          assert.deepEqual(
-            stillPaused,
-            marked,
-            "failed summary cannot alter the durable marked goal",
-          );
-          assert.equal(
-            compactionCount(fixture.sessionFile),
-            0,
-            "failed summary persists no compaction entry",
-          );
-          assert.equal(
-            continuationCount(fixture),
-            1,
-            "provider failure queues no goal continuation",
-          );
-          assertIdle(await currentState(fixture), "provider-failed summary");
-          const records = await collectRpcBatch(fixture, notificationCursor);
-          assertNotifications(
-            records,
-            [expectedGoalStart, expectedManualPause],
-            "provider-failed summary",
-          );
-          assert.equal(fixture.provider.requests.length, 2);
-          assert.equal(fixture.provider.remainingPlans, 0);
-        },
-      ),
-    );
+        histories.push(
+          yield* runHistory(
+            "compaction-manual-failure-persistence",
+            "provider-failed-manual-summary",
+            {
+              holdIndexes: [1],
+            },
+            t,
+            (fixture) =>
+              Effect.gen(function* () {
+                fixture.provider.enqueue(heldPlan());
+                fixture.provider.enqueue({
+                  kind: "error",
+                  status: 503,
+                  message: "provider unavailable",
+                });
+                const notificationCursor = fixture.rpc.currentSequence;
+                const turnCursor = yield* startGoal(
+                  fixture,
+                  "Keep the marked goal paused if its manual summary fails.",
+                  1,
+                );
+                const compactCursor = lastProbeSequence(fixture);
+                const compact = beginManualCompact(fixture);
+                const hook = yield* waitForBeforeCompact(
+                  fixture,
+                  1,
+                  "manual",
+                  compactCursor,
+                );
+                const settlement = yield* waitForSettlement(
+                  fixture,
+                  turnCursor,
+                  "provider-failed summary goal settlement",
+                );
+                assert.equal(settlement.aborted, true);
+                const marked = assertPausedMarker(
+                  fixture.sessionFile,
+                  "provider-failed summary before release",
+                );
+                yield* waitForManualBarrier(fixture, 1);
+                releaseSummary(fixture, 1);
+                const summary = yield* waitForProvider(fixture, 2);
+                assertSummaryRequest(summary, "provider-failed manual summary");
+                const failedResponse = assertResponseFailure(
+                  yield* Effect.promise(() => compact.result),
+                  /provider unavailable/iu,
+                  "provider-failed manual compact RPC",
+                );
+                const summaryError =
+                  'Summarization failed: 503: {"message":"provider unavailable","type":"server_error"}';
+                assert.equal(
+                  failedResponse.error,
+                  summaryError,
+                  "RPC preserves the complete native summary failure",
+                );
+                const failed = yield* waitForCompactFailure(
+                  fixture,
+                  hook.sequence,
+                );
+                assert.equal(
+                  failed.aborted,
+                  false,
+                  "provider summary failure is not mislabeled as cancellation",
+                );
+                assert.equal(
+                  failed.errorMessage,
+                  `Compaction failed: ${summaryError}`,
+                );
+                const stillPaused = assertPausedMarker(
+                  fixture.sessionFile,
+                  "provider-failed summary after failure",
+                );
+                assert.deepEqual(
+                  stillPaused,
+                  marked,
+                  "failed summary cannot alter the durable marked goal",
+                );
+                assert.equal(
+                  compactionCount(fixture.sessionFile),
+                  0,
+                  "failed summary persists no compaction entry",
+                );
+                assert.equal(
+                  continuationCount(fixture),
+                  1,
+                  "provider failure queues no goal continuation",
+                );
+                assertIdle(
+                  yield* currentState(fixture),
+                  "provider-failed summary",
+                );
+                const records = yield* collectRpcBatch(
+                  fixture,
+                  notificationCursor,
+                );
+                assertNotifications(
+                  records,
+                  [expectedGoalStart, expectedManualPause],
+                  "provider-failed summary",
+                );
+                assert.equal(fixture.provider.requests.length, 2);
+                assert.equal(fixture.provider.remainingPlans, 0);
+              }),
+          ),
+        );
 
-    histories.push(
-      await runHistory(
-        "compaction-manual-failure-persistence",
-        "successful-summary-resume-append-fault",
-        {
-          holdIndexes: [1],
-        },
-        t,
-        async (fixture) => {
-          fixture.provider.enqueue(heldPlan());
-          fixture.provider.enqueue(
-            textPlan(
-              "Pi saved the manual compaction summary before the goal resume append.",
-            ),
-          );
-          const notificationCursor = fixture.rpc.currentSequence;
-          const turnCursor = await startGoal(
-            fixture,
-            "Keep the goal paused if its resume append fails.",
-            1,
-          );
-          const originalBytes = readFileSync(fixture.sessionFile, "utf8");
-          const compactCursor = lastProbeSequence(fixture);
-          const compact = beginManualCompact(fixture);
-          const hook = await waitForBeforeCompact(
-            fixture,
-            1,
-            "manual",
-            compactCursor,
-          );
-          const settlement = await waitForSettlement(
-            fixture,
-            turnCursor,
-            "append-fault goal settlement",
-          );
-          assert.equal(settlement.aborted, true);
-          assertPausedMarker(
-            fixture.sessionFile,
-            "saved pause before resume append fault",
-          );
-          await waitForManualBarrier(fixture, 1);
-          writeFileSync(fixture.faultModeFile, "deny-next\n", "utf8");
-          await releaseSummary(fixture, 1);
-          assertResponseSuccess(
-            await compact.result,
-            "successful compaction with failed goal resume persistence",
-          );
-          const summary = await waitForProvider(fixture, 2);
-          assertSummaryRequest(
-            summary,
-            "successful manual summary before append fault",
-          );
-          await waitForCompactEvent(fixture, 1, "manual", hook.sequence);
-          const fault = await waitForProbe(
-            fixture.probeFile,
-            (event) => event.type === "append_fault",
-            "owned session append fault acknowledgment",
-            fixture.signal,
-            hook.sequence,
-          );
-          const attempt = record(
-            JSON.parse(readFileSync(fixture.faultAttemptFile, "utf8")),
-            "append fault acknowledgment",
-          );
-          assert.equal(
-            finiteNumberField(attempt, "pid"),
-            finiteNumberField(fault, "pid"),
-          );
-          assert.equal(attempt.operation, "appendFileSync");
-          assert.equal(
-            path.resolve(stringField(attempt, "path")).toLowerCase(),
-            path.resolve(fixture.sessionFile).toLowerCase(),
-          );
-          assertChildFaultBelongsToRpc(fixture, attempt);
-          assert.equal(fault.operation, "appendFileSync");
-          assert.equal(
-            path.resolve(stringField(fault, "path")).toLowerCase(),
-            path.resolve(fixture.sessionFile).toLowerCase(),
-          );
-          assert.equal(
-            readFileSync(fixture.faultModeFile, "utf8"),
-            "deny-next\n",
-            "fault adapter mode remains a fixture input, not a product write",
-          );
-          const finalGoal = assertPausedMarker(
-            fixture.sessionFile,
-            "durable state after resume append fault",
-          );
-          assert.equal(finalGoal.turns, 1);
-          assert.equal(
-            continuationCount(fixture),
-            1,
-            "failed resume persistence queues no recovery turn",
-          );
-          assert.equal(
-            compactionCount(fixture.sessionFile),
-            1,
-            "the successful summary is durable despite the later goal append fault",
-          );
-          assert.ok(
-            readFileSync(fixture.sessionFile, "utf8").startsWith(originalBytes),
-            "Pi appends to the original session instead of fabricating replacement state",
-          );
-          const finalState = await currentState(fixture);
-          assertIdle(
-            finalState,
-            "successful summary with failed resume append",
-          );
-          const records = await collectRpcBatch(fixture, notificationCursor);
-          assertNotifications(
-            records,
-            [
-              expectedGoalStart,
-              expectedManualPause,
-              expectedNotification(
-                "Manual compaction succeeded, but the goal could not be resumed: session storage unavailable",
-                "error",
-              ),
-            ],
-            "successful summary with failed goal persistence",
-          );
-          assert.equal(fixture.provider.requests.length, 2);
-          assert.equal(fixture.provider.remainingPlans, 0);
-        },
-      ),
-    );
+        histories.push(
+          yield* runHistory(
+            "compaction-manual-failure-persistence",
+            "successful-summary-resume-append-fault",
+            {
+              holdIndexes: [1],
+            },
+            t,
+            (fixture) =>
+              Effect.gen(function* () {
+                fixture.provider.enqueue(heldPlan());
+                fixture.provider.enqueue(
+                  textPlan(
+                    "Pi saved the manual compaction summary before the goal resume append.",
+                  ),
+                );
+                const notificationCursor = fixture.rpc.currentSequence;
+                const turnCursor = yield* startGoal(
+                  fixture,
+                  "Keep the goal paused if its resume append fails.",
+                  1,
+                );
+                const originalBytes = readFileSync(fixture.sessionFile, "utf8");
+                const compactCursor = lastProbeSequence(fixture);
+                const compact = beginManualCompact(fixture);
+                const hook = yield* waitForBeforeCompact(
+                  fixture,
+                  1,
+                  "manual",
+                  compactCursor,
+                );
+                const settlement = yield* waitForSettlement(
+                  fixture,
+                  turnCursor,
+                  "append-fault goal settlement",
+                );
+                assert.equal(settlement.aborted, true);
+                assertPausedMarker(
+                  fixture.sessionFile,
+                  "saved pause before resume append fault",
+                );
+                yield* waitForManualBarrier(fixture, 1);
+                writeFileSync(fixture.faultModeFile, "deny-next\n", "utf8");
+                releaseSummary(fixture, 1);
+                assertResponseSuccess(
+                  yield* Effect.promise(() => compact.result),
+                  "successful compaction with failed goal resume persistence",
+                );
+                const summary = yield* waitForProvider(fixture, 2);
+                assertSummaryRequest(
+                  summary,
+                  "successful manual summary before append fault",
+                );
+                yield* waitForCompactEvent(fixture, 1, "manual", hook.sequence);
+                const fault = yield* waitForProbe(
+                  fixture.probeFile,
+                  (event) => event.type === "append_fault",
+                  "owned session append fault acknowledgment",
+                  fixture.signal,
+                  hook.sequence,
+                );
+                const attempt = record(
+                  JSON.parse(readFileSync(fixture.faultAttemptFile, "utf8")),
+                  "append fault acknowledgment",
+                );
+                assert.equal(
+                  finiteNumberField(attempt, "pid"),
+                  finiteNumberField(fault, "pid"),
+                );
+                assert.equal(attempt.operation, "appendFileSync");
+                assert.equal(
+                  path.resolve(stringField(attempt, "path")).toLowerCase(),
+                  path.resolve(fixture.sessionFile).toLowerCase(),
+                );
+                assertChildFaultBelongsToRpc(fixture, attempt);
+                assert.equal(fault.operation, "appendFileSync");
+                assert.equal(
+                  path.resolve(stringField(fault, "path")).toLowerCase(),
+                  path.resolve(fixture.sessionFile).toLowerCase(),
+                );
+                assert.equal(
+                  readFileSync(fixture.faultModeFile, "utf8"),
+                  "deny-next\n",
+                  "fault adapter mode remains a fixture input, not a product write",
+                );
+                const finalGoal = assertPausedMarker(
+                  fixture.sessionFile,
+                  "durable state after resume append fault",
+                );
+                assert.equal(finalGoal.turns, 1);
+                assert.equal(
+                  continuationCount(fixture),
+                  1,
+                  "failed resume persistence queues no recovery turn",
+                );
+                assert.equal(
+                  compactionCount(fixture.sessionFile),
+                  1,
+                  "the successful summary is durable despite the later goal append fault",
+                );
+                assert.ok(
+                  readFileSync(fixture.sessionFile, "utf8").startsWith(
+                    originalBytes,
+                  ),
+                  "Pi appends to the original session instead of fabricating replacement state",
+                );
+                const finalState = yield* currentState(fixture);
+                assertIdle(
+                  finalState,
+                  "successful summary with failed resume append",
+                );
+                const records = yield* collectRpcBatch(
+                  fixture,
+                  notificationCursor,
+                );
+                assertNotifications(
+                  records,
+                  [
+                    expectedGoalStart,
+                    expectedManualPause,
+                    expectedNotification(
+                      "Manual compaction succeeded, but the goal could not be resumed: session storage unavailable",
+                      "error",
+                    ),
+                  ],
+                  "successful summary with failed goal persistence",
+                );
+                assert.equal(fixture.provider.requests.length, 2);
+                assert.equal(fixture.provider.remainingPlans, 0);
+              }),
+          ),
+        );
 
-    assert.deepEqual(
-      histories.map((history) => history.providerRequests),
-      [2, 2, 2],
-    );
-    assert.deepEqual(
-      histories.map((history) => history.goalContinuations),
-      [1, 1, 1],
-      "failure histories queue no recovery before orderly exit",
-    );
-    assert.deepEqual(
-      histories.map((history) => history.piLaunches),
-      [1, 1, 1],
-    );
-    assert.deepEqual(
-      histories.map((history) => history.otherChildLaunches),
-      [0, 0, 0],
-    );
-    assert.ok(
-      histories.every(
-        (history) =>
-          history.providerPlansRemaining === 0 &&
-          history.naturalExit &&
-          history.scratchRemoved,
-      ),
-    );
-    assertSessionSnapshot(histories[0], [
-      {
-        label: "primary",
-        compactionEntries: 1,
-        finalStatus: "paused",
-        manualMarker: false,
-      },
-    ]);
-    assertSessionSnapshot(histories[1], [
-      {
-        label: "primary",
-        compactionEntries: 0,
-        finalStatus: "paused",
-        manualMarker: true,
-      },
-    ]);
-    assertSessionSnapshot(histories[2], [
-      {
-        label: "primary",
-        compactionEntries: 1,
-        finalStatus: "paused",
-        manualMarker: true,
-      },
-    ]);
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId: "compaction-manual-failure-persistence",
-        registrations: 1,
-        plannedPiLaunches: 3,
-        executedPiLaunches: histories.reduce(
-          (total, history) => total + history.piLaunches,
-          0,
-        ),
-        histories,
-        plannedInputDomains: {
-          manualCompaction: ["cancelled", "provider-failed", "succeeded"],
-          persistence: ["successful", "owned append failure"],
-          marker: ["present", "cleared by /goal pause"],
-          goal: ["paused"],
-          mode: "rpc",
-          appendFault: {
-            operation: "appendFileSync",
-            path: "owned saved session",
-            acknowledgment: ["pid", "operation", "path"],
+        assert.deepEqual(
+          histories.map((history) => history.providerRequests),
+          [2, 2, 2],
+        );
+        assert.deepEqual(
+          histories.map((history) => history.goalContinuations),
+          [1, 1, 1],
+          "failure histories queue no recovery before orderly exit",
+        );
+        assert.deepEqual(
+          histories.map((history) => history.piLaunches),
+          [1, 1, 1],
+        );
+        assert.deepEqual(
+          histories.map((history) => history.otherChildLaunches),
+          [0, 0, 0],
+        );
+        assert.ok(
+          histories.every(
+            (history) =>
+              history.providerPlansRemaining === 0 &&
+              history.naturalExit &&
+              history.scratchRemoved,
+          ),
+        );
+        assertSessionSnapshot(histories[0], [
+          {
+            label: "primary",
+            compactionEntries: 1,
+            finalStatus: "paused",
+            manualMarker: false,
           },
-        },
+        ]);
+        assertSessionSnapshot(histories[1], [
+          {
+            label: "primary",
+            compactionEntries: 0,
+            finalStatus: "paused",
+            manualMarker: true,
+          },
+        ]);
+        assertSessionSnapshot(histories[2], [
+          {
+            label: "primary",
+            compactionEntries: 1,
+            finalStatus: "paused",
+            manualMarker: true,
+          },
+        ]);
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId: "compaction-manual-failure-persistence",
+            registrations: 1,
+            plannedPiLaunches: 3,
+            executedPiLaunches: histories.reduce(
+              (total, history) => total + history.piLaunches,
+              0,
+            ),
+            histories,
+            plannedInputDomains: {
+              manualCompaction: ["cancelled", "provider-failed", "succeeded"],
+              persistence: ["successful", "owned append failure"],
+              marker: ["present", "cleared by /goal pause"],
+              goal: ["paused"],
+              mode: "rpc",
+              appendFault: {
+                operation: "appendFileSync",
+                path: "owned saved session",
+                acknowledgment: ["pid", "operation", "path"],
+              },
+            },
+          }),
+        );
       }),
-    );
-  },
+    ),
 );
