@@ -2,6 +2,7 @@ import { createHook, type AsyncHook } from "node:async_hooks";
 import { release } from "node:os";
 import xterm from "@xterm/headless";
 import { hasNative, spawn, type IPty } from "zigpty";
+import { Cause, Effect, Exit } from "effect";
 import { shareLaunchCaches } from "./LaunchCaches.ts";
 import { nodeExecutable } from "./NodeRuntime.ts";
 import { piTimerResolutionOptions } from "./TimerResolution.ts";
@@ -81,10 +82,10 @@ export class PiTerminalProcess {
         for (const notify of this.changed) notify();
       },
     }).enable();
-    try {
+    const spawnPty = (): IPty => {
       const file =
         options.file === process.execPath ? nodeExecutable() : options.file;
-      this.pty = spawn(file, options.args, {
+      return spawn(file, options.args, {
         cwd: options.cwd,
         env,
         cols,
@@ -92,13 +93,20 @@ export class PiTerminalProcess {
         name: "xterm-256color",
         encoding: null,
       });
-    } catch (error) {
-      this.nativeCleanupHook.disable();
-      this.terminal.dispose();
-      throw error;
-    } finally {
-      spawning = false;
-    }
+    };
+    this.pty = Effect.runSync(
+      Effect.sync(spawnPty).pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            if (Exit.isFailure(exit)) {
+              this.nativeCleanupHook.disable();
+              this.terminal.dispose();
+            }
+            spawning = false;
+          }),
+        ),
+      ),
+    );
     this.terminal.onData((data) => {
       if (this.exitCode === undefined) this.pty.write(data);
     });
@@ -159,24 +167,11 @@ export class PiTerminalProcess {
     this.pty.write(data);
   }
 
-  async submitEditorText(
+  submitEditorText(
     text: string,
     options: { signal: AbortSignal },
   ): Promise<void> {
-    const after = this.sequence;
-    this.write(
-      text.length <= 1_000 && !text.includes("\n")
-        ? `\x1b[200~${text}\x1b[201~`
-        : text,
-    );
-    await this.waitForScreen(
-      (screen) =>
-        screen
-          .split("\n")
-          .some((line) => line.includes("❯") && line.includes(text)),
-      { signal: options.signal, after },
-    );
-    this.write("\x1b[13u");
+    return Effect.runPromise(this.submitEditorTextEffect(text, options));
   }
 
   resize(cols: number, rows: number): void {
@@ -184,183 +179,269 @@ export class PiTerminalProcess {
     this.pty.resize(cols, rows);
   }
 
-  async waitForScreen(
+  waitForScreen(
     predicate: (screen: string) => boolean,
     options: { signal: AbortSignal; after?: number; timeoutMs?: number },
   ): Promise<string> {
-    if (options.signal.aborted)
-      throw new Error("Terminal screen wait cancelled", {
-        cause: options.signal.reason,
-      });
-    return await new Promise<string>((resolve, reject) => {
-      const clean = (): void => {
-        clearTimeout(timer);
-        this.changed.delete(check);
-        options.signal.removeEventListener("abort", abort);
-      };
-      const abort = (): void => {
-        clean();
-        reject(
-          new Error("Terminal screen wait cancelled", {
-            cause: options.signal.reason,
-          }),
+    return Effect.runPromise(this.waitForScreenEffect(predicate, options));
+  }
+
+  close(options: { force?: boolean } = {}): Promise<TerminalCloseResult> {
+    this.closing ??= Effect.runPromise(
+      this.closeOwnedEffect(options.force === true),
+    );
+    return this.closing;
+  }
+
+  private submitEditorTextEffect(
+    text: string,
+    options: { signal: AbortSignal },
+  ): Effect.Effect<void, Error> {
+    return Effect.gen(
+      function* (this: PiTerminalProcess) {
+        const after = this.sequence;
+        yield* Effect.sync(() =>
+          this.write(
+            text.length <= 1_000 && !text.includes("\n")
+              ? `\x1b[200~${text}\x1b[201~`
+              : text,
+          ),
         );
-      };
-      const check = (): void => {
-        try {
-          const screen = this.screen();
-          if (
-            this.pendingWrites === 0 &&
-            !this.terminal.modes.synchronizedOutputMode &&
-            this.sequence > (options.after ?? -1) &&
-            predicate(screen)
-          ) {
+        yield* this.waitForScreenEffect(
+          (screen) =>
+            screen
+              .split("\n")
+              .some((line) => line.includes("❯") && line.includes(text)),
+          { signal: options.signal, after },
+        );
+        yield* Effect.sync(() => this.write("\x1b[13u"));
+      }.bind(this),
+    );
+  }
+
+  private waitForScreenEffect(
+    predicate: (screen: string) => boolean,
+    options: { signal: AbortSignal; after?: number; timeoutMs?: number },
+  ): Effect.Effect<string, Error> {
+    return Effect.gen(
+      function* (this: PiTerminalProcess) {
+        if (options.signal.aborted)
+          return yield* Effect.fail(
+            new Error("Terminal screen wait cancelled", {
+              cause: options.signal.reason,
+            }),
+          );
+        return yield* Effect.callback<string, Error>((resume) => {
+          const clean = (): void => {
+            clearTimeout(timer);
+            this.changed.delete(check);
+            options.signal.removeEventListener("abort", abort);
+          };
+          const abort = (): void => {
             clean();
-            resolve(screen);
-          } else if (this.exitCode !== undefined && this.pendingWrites === 0) {
-            clean();
-            reject(
-              new Error(
-                `Terminal exited before expected screen: ${this.diagnostics()}`,
+            resume(
+              Effect.fail(
+                new Error("Terminal screen wait cancelled", {
+                  cause: options.signal.reason,
+                }),
               ),
             );
-          }
-        } catch (error) {
-          clean();
-          reject(error instanceof Error ? error : new Error(String(error)));
-        }
-      };
-      const timer = setTimeout(() => {
-        clean();
-        reject(new Error(`Terminal screen timeout: ${this.diagnostics()}`));
-      }, options.timeoutMs ?? 15_000);
-      this.changed.add(check);
-      options.signal.addEventListener("abort", abort, { once: true });
-      check();
-    });
+          };
+          const check = (): void => {
+            const outcome = Effect.runSync(
+              Effect.exit(
+                Effect.sync(() => {
+                  const screen = this.screen();
+                  if (
+                    this.pendingWrites === 0 &&
+                    !this.terminal.modes.synchronizedOutputMode &&
+                    this.sequence > (options.after ?? -1) &&
+                    predicate(screen)
+                  )
+                    return screen;
+                  if (this.exitCode !== undefined && this.pendingWrites === 0)
+                    throw new Error(
+                      `Terminal exited before expected screen: ${this.diagnostics()}`,
+                    );
+                  return undefined;
+                }),
+              ),
+            );
+            if (Exit.isSuccess(outcome)) {
+              const screen = outcome.value;
+              if (screen === undefined) return;
+              clean();
+              resume(Effect.succeed(screen));
+              return;
+            }
+            clean();
+            const error = Cause.squash(outcome.cause);
+            resume(
+              Effect.fail(
+                error instanceof Error ? error : new Error(String(error)),
+              ),
+            );
+          };
+          const timer = setTimeout(() => {
+            clean();
+            resume(
+              Effect.fail(
+                new Error(`Terminal screen timeout: ${this.diagnostics()}`),
+              ),
+            );
+          }, options.timeoutMs ?? 15_000);
+          this.changed.add(check);
+          options.signal.addEventListener("abort", abort, { once: true });
+          check();
+        });
+      }.bind(this),
+    );
   }
 
-  async close(options: { force?: boolean } = {}): Promise<TerminalCloseResult> {
-    this.closing ??= this.closeOwned(options.force === true);
-    return await this.closing;
+  private waitForExitEffect(
+    timeoutMs: number,
+  ): Effect.Effect<number | undefined> {
+    return Effect.gen(
+      function* (this: PiTerminalProcess) {
+        if (this.exitCode !== undefined) return this.exitCode;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        return yield* Effect.promise(() =>
+          Promise.race([
+            this.pty.exited,
+            new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), timeoutMs);
+            }),
+          ]),
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (timer) clearTimeout(timer);
+            }),
+          ),
+        );
+      }.bind(this),
+    );
   }
 
-  private async waitForExit(timeoutMs: number): Promise<number | undefined> {
-    if (this.exitCode !== undefined) return this.exitCode;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        this.pty.exited,
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  }
-
-  private async closeOwned(force: boolean): Promise<TerminalCloseResult> {
+  private closeOwnedEffect(
+    force: boolean,
+  ): Effect.Effect<TerminalCloseResult, unknown> {
     let writeFailure: unknown;
     let killFailure: unknown;
     const closeFailures: unknown[] = [];
     let closeAttempted = false;
-    const closeOwnedPty = (): void => {
-      if (closeAttempted || this.pty.exitCode !== null) return;
-      closeAttempted = true;
-      try {
-        this.pty.close();
-      } catch (error) {
-        closeFailures.push(error);
-      }
-    };
-    try {
-      if (this.exitCode === undefined) {
-        if (force) {
-          try {
-            this.pty.kill("SIGKILL");
-          } catch (error) {
-            killFailure = error;
-          }
-        } else {
-          try {
-            this.pty.write("\x03\x04");
-          } catch (error) {
-            writeFailure = error;
-          }
-        }
-      }
-      let code = await this.waitForExit(force ? 5_000 : 15_000);
-      const forced =
-        force || (code === undefined && this.pty.exitCode === null);
-      if (code === undefined && this.pty.exitCode !== null)
-        code = this.pty.exitCode ?? undefined;
-      if (forced) {
-        if (this.pty.exitCode === null) {
-          try {
-            this.pty.kill("SIGKILL");
-          } catch (error) {
-            killFailure = error;
+    const body = Effect.gen(
+      function* (this: PiTerminalProcess) {
+        const closeOwnedPtyEffect = Effect.sync(() => {
+          if (closeAttempted || this.pty.exitCode !== null) return;
+          closeAttempted = true;
+          this.pty.close();
+        });
+        const closeOwnedPty = Effect.gen(function* () {
+          const outcome = yield* Effect.exit(closeOwnedPtyEffect);
+          if (Exit.isFailure(outcome))
+            closeFailures.push(Cause.squash(outcome.cause));
+        });
+        if (this.exitCode === undefined) {
+          if (force) {
+            const outcome = yield* Effect.exit(
+              Effect.sync(() => this.pty.kill("SIGKILL")),
+            );
+            if (Exit.isFailure(outcome))
+              killFailure = Cause.squash(outcome.cause);
+          } else {
+            const outcome = yield* Effect.exit(
+              Effect.sync(() => this.pty.write("\x03\x04")),
+            );
+            if (Exit.isFailure(outcome))
+              writeFailure = Cause.squash(outcome.cause);
           }
         }
-        if (killFailure !== undefined) closeOwnedPty();
-        code = await this.waitForExit(5_000);
+        let code = yield* this.waitForExitEffect(force ? 5_000 : 15_000);
+        const forced =
+          force || (code === undefined && this.pty.exitCode === null);
         if (code === undefined && this.pty.exitCode !== null)
-          code = this.pty.exitCode;
-        if (code === undefined) {
-          closeOwnedPty();
-          code = await this.waitForExit(5_000);
+          code = this.pty.exitCode ?? undefined;
+        if (forced) {
+          if (this.pty.exitCode === null) {
+            const outcome = yield* Effect.exit(
+              Effect.sync(() => this.pty.kill("SIGKILL")),
+            );
+            if (Exit.isFailure(outcome))
+              killFailure = Cause.squash(outcome.cause);
+          }
+          if (killFailure !== undefined) yield* closeOwnedPty;
+          code = yield* this.waitForExitEffect(5_000);
+          if (code === undefined && this.pty.exitCode !== null)
+            code = this.pty.exitCode;
+          if (code === undefined) {
+            yield* closeOwnedPty;
+            code = yield* this.waitForExitEffect(5_000);
+          }
         }
-      }
-      if (code === undefined) {
-        throw new Error(
-          `Terminal cleanup could not be confirmed: ${this.diagnostics()}`,
-        );
-      }
-
-      await new Promise<void>((resolve, reject) => {
-        const check = (): void => {
-          if (this.pendingWrites !== 0 || this.nativeResources.size !== 0)
-            return;
-          clearTimeout(timer);
-          this.changed.delete(check);
-          resolve();
-        };
-        const timer = setTimeout(() => {
-          this.changed.delete(check);
-          reject(
+        if (code === undefined)
+          return yield* Effect.fail(
             new Error(
-              `Terminal native/parser cleanup timed out: ${this.diagnostics()}`,
+              `Terminal cleanup could not be confirmed: ${this.diagnostics()}`,
             ),
           );
-        }, 3_000);
-        this.changed.add(check);
-        setImmediate(() => setImmediate(check));
-        check();
-      });
-      const failures = [writeFailure, killFailure, ...closeFailures].filter(
-        (error) => error !== undefined,
-      );
-      const failure = failures.map(errorText).join("; ");
-      return { code, forced, ...(failure ? { failure } : {}) };
-    } catch (error) {
+        yield* Effect.callback<void, Error>((resume) => {
+          const check = (): void => {
+            if (this.pendingWrites !== 0 || this.nativeResources.size !== 0)
+              return;
+            clearTimeout(timer);
+            this.changed.delete(check);
+            resume(Effect.void);
+          };
+          const timer = setTimeout(() => {
+            this.changed.delete(check);
+            resume(
+              Effect.fail(
+                new Error(
+                  `Terminal native/parser cleanup timed out: ${this.diagnostics()}`,
+                ),
+              ),
+            );
+          }, 3_000);
+          this.changed.add(check);
+          setImmediate(() => setImmediate(check));
+          check();
+        });
+        const failures = [writeFailure, killFailure, ...closeFailures].filter(
+          (error) => error !== undefined,
+        );
+        const failure = failures.map(errorText).join("; ");
+        return { code, forced, ...(failure ? { failure } : {}) };
+      }.bind(this),
+    );
+    const handled = Effect.gen(function* () {
+      const outcome = yield* Effect.exit(body);
+      if (Exit.isSuccess(outcome)) return outcome.value;
+      const error = Cause.squash(outcome.cause);
       const failures = [writeFailure, killFailure, ...closeFailures].filter(
         (failure) => failure !== undefined,
       );
       if (failures.length > 0)
-        throw new AggregateError(
-          [error, ...failures],
-          `Terminal cleanup failed: ${errorText(error)}`,
+        return yield* Effect.fail(
+          new AggregateError(
+            [error, ...failures],
+            `Terminal cleanup failed: ${errorText(error)}`,
+          ),
         );
-      throw error;
-    } finally {
-      this.nativeCleanupHook.disable();
-      if (
-        this.exitCode !== undefined &&
-        this.pendingWrites === 0 &&
-        this.nativeResources.size === 0
-      )
-        this.terminal.dispose();
-    }
+      return yield* Effect.fail(error);
+    });
+    return handled.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          this.nativeCleanupHook.disable();
+          if (
+            this.exitCode !== undefined &&
+            this.pendingWrites === 0 &&
+            this.nativeResources.size === 0
+          )
+            this.terminal.dispose();
+        }),
+      ),
+    );
   }
 }
