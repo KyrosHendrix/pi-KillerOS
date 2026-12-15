@@ -12,6 +12,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const failureReporter = new URL("./support/ScenarioFailure.ts", import.meta.url)
@@ -54,21 +55,28 @@ test(
   {
     timeout: 45_000,
   },
-  async () => {
-    const directory = mkdtempSync(
-      path.join(repositoryRoot, "node_modules", ".killeros-scenario-failure-"),
-    );
-    const observations: ChildObservation[] = [];
-    const failures: unknown[] = [];
+  () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-scenario-failure-",
+          ),
+        );
+        const observations: ChildObservation[] = [];
+        const failures: unknown[] = [];
 
-    try {
-      const reportRoot = path.join(directory, "reports");
-      mkdirSync(path.join(reportRoot, "natural"), { recursive: true });
-      mkdirSync(path.join(reportRoot, "forced"), { recursive: true });
-      const script = path.join(directory, "failure.mjs");
-      writeFileSync(
-        script,
-        `
+        const outcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            const reportRoot = path.join(directory, "reports");
+            mkdirSync(path.join(reportRoot, "natural"), { recursive: true });
+            mkdirSync(path.join(reportRoot, "forced"), { recursive: true });
+            const script = path.join(directory, "failure.mjs");
+            writeFileSync(
+              script,
+              `
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -128,233 +136,261 @@ test('scenario failure reporter fixture', () => {
   throw unsavedFailure;
 });
 `,
-      );
+            );
 
-      for (const mode of ["natural", "forced"] as const) {
-        const reportPath = path.join(reportRoot, mode, "failure.txt");
-        const result = spawnSync(
-          process.execPath,
-          [
-            "--test",
-            ...(mode === "forced" ? ["--test-force-exit"] : []),
-            "--experimental-strip-types",
-            "--test-reporter=tap",
-            script,
-          ],
-          {
-            cwd: directory,
-            env: fixtureEnvironment(directory, mode),
-            encoding: "utf8",
-            timeout: 15_000,
-            maxBuffer: 512 * 1024,
-          },
-        );
-        const output = `${result.stdout}\n${result.stderr}`;
-        const report = existsSync(reportPath)
-          ? readFileSync(reportPath, "utf8")
-          : undefined;
-        observations.push({
-          mode,
-          status: result.status,
-          signal: result.signal,
-          spawnError: result.error?.message,
-          output,
-          report,
-        });
+            for (const mode of ["natural", "forced"] as const) {
+              const reportPath = path.join(reportRoot, mode, "failure.txt");
+              const result = spawnSync(
+                process.execPath,
+                [
+                  "--test",
+                  ...(mode === "forced" ? ["--test-force-exit"] : []),
+                  "--experimental-strip-types",
+                  "--test-reporter=tap",
+                  script,
+                ],
+                {
+                  cwd: directory,
+                  env: fixtureEnvironment(directory, mode),
+                  encoding: "utf8",
+                  timeout: 15_000,
+                  maxBuffer: 512 * 1024,
+                },
+              );
+              const output = `${result.stdout}\n${result.stderr}`;
+              const report = existsSync(reportPath)
+                ? readFileSync(reportPath, "utf8")
+                : undefined;
+              observations.push({
+                mode,
+                status: result.status,
+                signal: result.signal,
+                spawnError: result.error?.message,
+                output,
+                report,
+              });
 
-        assert.equal(
-          result.error,
-          undefined,
-          `${mode} fixture did not exit within its bound`,
-        );
-        assert.equal(
-          result.status,
-          1,
-          `${mode} fixture failure must remain a failing test`,
-        );
-        assert.equal(result.signal, null);
-        assert.match(
-          output,
-          /^# tests 1$/mu,
-          "Each child must report exactly one fixture registration",
-        );
-        assert.match(
-          output,
-          /^1\.\.1$/mu,
-          "Each child must report exactly one fixture result",
-        );
-        assert.equal((output.match(/^not ok \d+ - /gmu) ?? []).length, 1);
-        for (const marker of [
-          "AggregateError: nested failure",
-          "Error: original assertion",
-          "Error: nested cause",
-          "Error: cleanup failure",
-          "SCREEN_MARKER",
-          "Could not save failure report",
-        ]) {
-          assert.ok(
-            output.includes(marker),
-            `${mode} child output omitted ${marker}`,
-          );
-        }
-        assert.ok(report, `${mode} child did not save its report`);
-        assert.ok(
-          Buffer.byteLength(report, "utf8") <= 65_536,
-          `${mode} report exceeded its byte bound`,
-        );
-        for (const marker of [
-          "AggregateError: nested failure",
-          "Error: original assertion",
-          "Error: nested cause",
-          "Error: cleanup failure",
-          "SCREEN_MARKER",
-        ]) {
-          assert.ok(
-            report.includes(marker),
-            `${mode} report omitted ${marker}`,
-          );
-        }
-        assert.equal(existsSync(path.join(directory, "missing", mode)), false);
-
-        if (mode === "forced") {
-          assert.ok(output.includes("FORCED_HANDLE_ACTIVE"));
-          assert.ok(output.includes("FORCED_HANDLE_STILL_REFERENCED"));
-          assert.doesNotMatch(output, /NATURAL_EXIT_HAS_NO_HELD_HANDLE/u);
-        } else {
-          assert.ok(output.includes("NATURAL_NO_HELD_HANDLE"));
-          assert.ok(output.includes("NATURAL_EXIT_HAS_NO_HELD_HANDLE"));
-          assert.doesNotMatch(output, /FORCED_HANDLE_STILL_REFERENCED/u);
-        }
-      }
-    } catch (error) {
-      failures.push(error);
-    }
-
-    const diagnostics =
-      JSON.stringify({ node: process.version, observations }, null, 2) ?? "[]";
-    const failureMessage =
-      "runtime.system-scenario-failure did not complete cleanly";
-    let failureReportDirectory: string | undefined;
-    let reportedFailure: unknown;
-
-    const captureFailureReport = async (
-      errorsToReport: unknown[],
-    ): Promise<void> => {
-      try {
-        if (
-          failureReportDirectory === undefined ||
-          !existsSync(failureReportDirectory)
-        ) {
-          failureReportDirectory = mkdtempSync(
-            path.join(
-              repositoryRoot,
-              "node_modules",
-              ".killeros-scenario-failure-",
-            ),
-          );
-        }
-        try {
-          throwScenarioFailure({
-            directory: failureReportDirectory,
-            message: failureMessage,
-            errors: errorsToReport,
-            diagnostics,
-          });
-        } catch (error) {
-          reportedFailure = error;
-          if (!existsSync(path.join(failureReportDirectory, "failure.txt"))) {
-            try {
-              await removeDirectoryEventually(failureReportDirectory);
               assert.equal(
-                existsSync(failureReportDirectory),
+                result.error,
+                undefined,
+                `${mode} fixture did not exit within its bound`,
+              );
+              assert.equal(
+                result.status,
+                1,
+                `${mode} fixture failure must remain a failing test`,
+              );
+              assert.equal(result.signal, null);
+              assert.match(
+                output,
+                /^# tests 1$/mu,
+                "Each child must report exactly one fixture registration",
+              );
+              assert.match(
+                output,
+                /^1\.\.1$/mu,
+                "Each child must report exactly one fixture result",
+              );
+              assert.equal((output.match(/^not ok \d+ - /gmu) ?? []).length, 1);
+              for (const marker of [
+                "AggregateError: nested failure",
+                "Error: original assertion",
+                "Error: nested cause",
+                "Error: cleanup failure",
+                "SCREEN_MARKER",
+                "Could not save failure report",
+              ]) {
+                assert.ok(
+                  output.includes(marker),
+                  `${mode} child output omitted ${marker}`,
+                );
+              }
+              assert.ok(report, `${mode} child did not save its report`);
+              assert.ok(
+                Buffer.byteLength(report, "utf8") <= 65_536,
+                `${mode} report exceeded its byte bound`,
+              );
+              for (const marker of [
+                "AggregateError: nested failure",
+                "Error: original assertion",
+                "Error: nested cause",
+                "Error: cleanup failure",
+                "SCREEN_MARKER",
+              ]) {
+                assert.ok(
+                  report.includes(marker),
+                  `${mode} report omitted ${marker}`,
+                );
+              }
+              assert.equal(
+                existsSync(path.join(directory, "missing", mode)),
+                false,
+              );
+
+              if (mode === "forced") {
+                assert.ok(output.includes("FORCED_HANDLE_ACTIVE"));
+                assert.ok(output.includes("FORCED_HANDLE_STILL_REFERENCED"));
+                assert.doesNotMatch(output, /NATURAL_EXIT_HAS_NO_HELD_HANDLE/u);
+              } else {
+                assert.ok(output.includes("NATURAL_NO_HELD_HANDLE"));
+                assert.ok(output.includes("NATURAL_EXIT_HAS_NO_HELD_HANDLE"));
+                assert.doesNotMatch(output, /FORCED_HANDLE_STILL_REFERENCED/u);
+              }
+            }
+          }),
+        );
+        if (Exit.isFailure(outcome)) {
+          failures.push(Cause.squash(outcome.cause));
+        }
+
+        const diagnostics =
+          JSON.stringify({ node: process.version, observations }, null, 2) ??
+          "[]";
+        const failureMessage =
+          "runtime.system-scenario-failure did not complete cleanly";
+        let failureReportDirectory: string | undefined;
+        let reportedFailure: unknown;
+
+        const captureFailureReport = (errorsToReport: unknown[]) =>
+          Effect.gen(function* () {
+            const captureOutcome = yield* Effect.exit(
+              Effect.gen(function* () {
+                if (
+                  failureReportDirectory === undefined ||
+                  !existsSync(failureReportDirectory)
+                ) {
+                  failureReportDirectory = mkdtempSync(
+                    path.join(
+                      repositoryRoot,
+                      "node_modules",
+                      ".killeros-scenario-failure-",
+                    ),
+                  );
+                }
+                const failureReportDir = failureReportDirectory;
+                try {
+                  throwScenarioFailure({
+                    directory: failureReportDir,
+                    message: failureMessage,
+                    errors: errorsToReport,
+                    diagnostics,
+                  });
+                } catch (error) {
+                  reportedFailure = error;
+                  if (!existsSync(path.join(failureReportDir, "failure.txt"))) {
+                    const cleanupOutcome = yield* Effect.exit(
+                      Effect.gen(function* () {
+                        yield* Effect.promise(() =>
+                          removeDirectoryEventually(failureReportDir),
+                        );
+                        assert.equal(
+                          existsSync(failureReportDir),
+                          false,
+                          "An unsaved failure report directory must be removed",
+                        );
+                      }),
+                    );
+                    if (Exit.isFailure(cleanupOutcome)) {
+                      const cleanupError = Cause.squash(cleanupOutcome.cause);
+                      failures.push(cleanupError);
+                      reportedFailure = new AggregateError(
+                        [...errorsToReport, error, cleanupError],
+                        `${failureMessage} and failure evidence cleanup failed`,
+                      );
+                    }
+                  }
+                }
+              }),
+            );
+            if (Exit.isFailure(captureOutcome)) {
+              failures.push(Cause.squash(captureOutcome.cause));
+            }
+          });
+
+        if (failures.length > 0) {
+          yield* captureFailureReport(failures);
+        }
+
+        const failuresBeforeCleanup = failures.length;
+        let cleanupFailed = false;
+        const cleanupOutcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            yield* Effect.promise(() => removeDirectoryEventually(directory));
+            assert.equal(
+              existsSync(directory),
+              false,
+              "All owned fixture files must be removed",
+            );
+          }),
+        );
+        if (Exit.isFailure(cleanupOutcome)) {
+          failures.push(Cause.squash(cleanupOutcome.cause));
+          cleanupFailed = true;
+        }
+
+        if (
+          failures.length > 0 &&
+          (failureReportDirectory === undefined ||
+            failures.length > failuresBeforeCleanup)
+        ) {
+          yield* captureFailureReport(
+            reportedFailure === undefined
+              ? failures
+              : [...failures, reportedFailure],
+          );
+        }
+
+        if (cleanupFailed) {
+          const retryCleanupOutcome = yield* Effect.exit(
+            Effect.gen(function* () {
+              yield* Effect.promise(() => removeDirectoryEventually(directory));
+              assert.equal(
+                existsSync(directory),
+                false,
+                "All owned fixture files must be removed after saving failure evidence",
+              );
+            }),
+          );
+          if (Exit.isFailure(retryCleanupOutcome)) {
+            failures.push(Cause.squash(retryCleanupOutcome.cause));
+            yield* captureFailureReport(
+              reportedFailure === undefined
+                ? failures
+                : [...failures, reportedFailure],
+            );
+          }
+        }
+
+        if (
+          failureReportDirectory !== undefined &&
+          !existsSync(path.join(failureReportDirectory, "failure.txt"))
+        ) {
+          const reportDirectory = failureReportDirectory;
+          const reportCleanupOutcome = yield* Effect.exit(
+            Effect.gen(function* () {
+              yield* Effect.promise(() =>
+                removeDirectoryEventually(reportDirectory),
+              );
+              assert.equal(
+                existsSync(reportDirectory),
                 false,
                 "An unsaved failure report directory must be removed",
               );
-            } catch (cleanupError) {
-              failures.push(cleanupError);
-              reportedFailure = new AggregateError(
-                [...errorsToReport, error, cleanupError],
-                `${failureMessage} and failure evidence cleanup failed`,
-              );
-            }
+            }),
+          );
+          if (Exit.isFailure(reportCleanupOutcome)) {
+            failures.push(Cause.squash(reportCleanupOutcome.cause));
           }
         }
-      } catch (error) {
-        failures.push(error);
-      }
-    };
 
-    if (failures.length > 0) {
-      await captureFailureReport(failures);
-    }
-
-    const failuresBeforeCleanup = failures.length;
-    let cleanupFailed = false;
-    try {
-      await removeDirectoryEventually(directory);
-      assert.equal(
-        existsSync(directory),
-        false,
-        "All owned fixture files must be removed",
-      );
-    } catch (error) {
-      failures.push(error);
-      cleanupFailed = true;
-    }
-
-    if (
-      failures.length > 0 &&
-      (failureReportDirectory === undefined ||
-        failures.length > failuresBeforeCleanup)
-    ) {
-      await captureFailureReport(
-        reportedFailure === undefined
-          ? failures
-          : [...failures, reportedFailure],
-      );
-    }
-
-    if (cleanupFailed) {
-      try {
-        await removeDirectoryEventually(directory);
-        assert.equal(
-          existsSync(directory),
-          false,
-          "All owned fixture files must be removed after saving failure evidence",
-        );
-      } catch (error) {
-        failures.push(error);
-        await captureFailureReport(
-          reportedFailure === undefined
-            ? failures
-            : [...failures, reportedFailure],
-        );
-      }
-    }
-
-    if (
-      failureReportDirectory !== undefined &&
-      !existsSync(path.join(failureReportDirectory, "failure.txt"))
-    ) {
-      try {
-        await removeDirectoryEventually(failureReportDirectory);
-        assert.equal(
-          existsSync(failureReportDirectory),
-          false,
-          "An unsaved failure report directory must be removed",
-        );
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-
-    if (failures.length > 0) {
-      throw new AggregateError(
-        reportedFailure === undefined
-          ? failures
-          : [...failures, reportedFailure],
-        failureMessage,
-      );
-    }
-  },
+        if (failures.length > 0) {
+          throw new AggregateError(
+            reportedFailure === undefined
+              ? failures
+              : [...failures, reportedFailure],
+            failureMessage,
+          );
+        }
+      }),
+    ),
 );

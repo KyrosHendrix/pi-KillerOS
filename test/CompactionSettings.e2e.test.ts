@@ -18,6 +18,7 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -69,7 +70,7 @@ syncBuiltinESMExports();
 export default function() {}
 `;
 
-async function createFixture(t: TestContext, id: string) {
+const createFixture = Effect.fnUntraced(function* (t: TestContext, id: string) {
   const directory = realpathSync(
     mkdtempSync(path.join(tmpdir(), ".killeros-compaction-settings-")),
   );
@@ -88,7 +89,7 @@ async function createFixture(t: TestContext, id: string) {
     response.writeHead(503, { connection: "close" });
     response.end("Compaction settings commands must never call a provider");
   });
-  try {
+  const setup = Effect.gen(function* () {
     for (let ancestor = directory; ; ancestor = path.dirname(ancestor)) {
       assert.equal(
         existsSync(path.join(ancestor, ".git")),
@@ -97,10 +98,13 @@ async function createFixture(t: TestContext, id: string) {
       );
       if (path.dirname(ancestor) === ancestor) break;
     }
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", resolve);
+        }),
+    );
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     writeFileSync(
@@ -135,10 +139,12 @@ async function createFixture(t: TestContext, id: string) {
         },
       }),
     );
-  } catch (error) {
+  });
+  const outcome = yield* Effect.exit(setup);
+  if (Exit.isFailure(outcome)) {
     server.close();
-    await removeDirectoryEventually(directory);
-    throw error;
+    yield* Effect.promise(() => removeDirectoryEventually(directory));
+    throw Cause.squash(outcome.cause);
   }
   const env: NodeJS.ProcessEnv = {
     PATH: nodeDirectory(),
@@ -163,7 +169,7 @@ async function createFixture(t: TestContext, id: string) {
     directory,
     settings,
     diagnostics,
-    async start(label: string, adapter = false) {
+    start: Effect.fnUntraced(function* (label: string, adapter = false) {
       const project = path.join(directory, label);
       mkdirSync(project);
       const adapterFile = path.join(project, "adapter.mjs");
@@ -206,13 +212,13 @@ async function createFixture(t: TestContext, id: string) {
       });
       processes.push(rpc);
       const commands = record(
-        (
-          await rpc.command(
+        (yield* Effect.promise(() =>
+          rpc.command(
             "get_commands",
             {},
             { signal: t.signal, timeoutMs: 30_000 },
-          )
-        ).data,
+          ),
+        )).data,
       );
       assert.ok(
         Array.isArray(commands.commands) &&
@@ -222,8 +228,8 @@ async function createFixture(t: TestContext, id: string) {
       );
       rpc.acknowledge(rpc.currentSequence);
       return { rpc, project };
-    },
-    async startTerminal() {
+    }),
+    startTerminal: Effect.fnUntraced(function* () {
       const project = path.join(directory, "terminal");
       mkdirSync(project);
       const terminal = new PiTerminalProcess({
@@ -260,22 +266,26 @@ async function createFixture(t: TestContext, id: string) {
         ],
       });
       terminals.push(terminal);
-      await terminal.waitForScreen((screen) => screen.includes("KillerOS"), {
-        signal: t.signal,
-      });
+      yield* Effect.promise(() =>
+        terminal.waitForScreen((screen) => screen.includes("KillerOS"), {
+          signal: t.signal,
+        }),
+      );
       return terminal;
-    },
-    async command(
+    }),
+    command: Effect.fnUntraced(function* (
       rpc: PiRpcProcess,
       argument: string,
       expected: string | RegExp,
       notifyType = "info",
     ) {
       const after = rpc.currentSequence;
-      const response = await rpc.command(
-        "prompt",
-        { message: `/auto-compact ${argument}` },
-        { signal: t.signal },
+      const response = yield* Effect.promise(() =>
+        rpc.command(
+          "prompt",
+          { message: `/auto-compact ${argument}` },
+          { signal: t.signal },
+        ),
       );
       assert.equal(
         record(response.data).disposition,
@@ -286,10 +296,12 @@ async function createFixture(t: TestContext, id: string) {
       const through = rpc.currentSequence;
       let cursor = after;
       while (cursor < through) {
-        const stored = await rpc.waitForRecord(() => true, {
-          after: cursor,
-          signal: t.signal,
-        });
+        const stored = yield* Effect.promise(() =>
+          rpc.waitForRecord(() => true, {
+            after: cursor,
+            signal: t.signal,
+          }),
+        );
         cursor = stored.sequence;
         assert.notEqual(
           stored.value.type,
@@ -317,59 +329,83 @@ async function createFixture(t: TestContext, id: string) {
       }
       diagnostics.push({ argument, notice });
       rpc.acknowledge(rpc.currentSequence);
-    },
-    async finish(failure?: unknown) {
+    }),
+    finish: Effect.fnUntraced(function* (failure?: unknown) {
       const errors: unknown[] = failure === undefined ? [] : [failure];
       for (const rpc of processes) {
         diagnostics.push(JSON.parse(rpc.diagnostics()));
-        try {
-          const state = record(
-            (await rpc.command("get_state", {}, { signal: t.signal })).data,
-          );
-          assert.equal(state.isStreaming, false);
-          assert.equal(state.isCompacting, false);
-          assert.equal(state.pendingMessageCount, 0);
-          const entries = record(
-            (await rpc.command("get_entries", {}, { signal: t.signal })).data,
-          );
-          assert.ok(Array.isArray(entries.entries));
-          assert.ok(
-            entries.entries.every(
-              (value) =>
-                !["compaction", "message"].includes(String(record(value).type)),
-            ),
-            "Commands must not append assistant messages or compaction entries",
-          );
-        } catch (error) {
-          errors.push(error);
+        const stateOutcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            const state = record(
+              (yield* Effect.promise(() =>
+                rpc.command("get_state", {}, { signal: t.signal }),
+              )).data,
+            );
+            assert.equal(state.isStreaming, false);
+            assert.equal(state.isCompacting, false);
+            assert.equal(state.pendingMessageCount, 0);
+            const entries = record(
+              (yield* Effect.promise(() =>
+                rpc.command("get_entries", {}, { signal: t.signal }),
+              )).data,
+            );
+            assert.ok(Array.isArray(entries.entries));
+            assert.ok(
+              entries.entries.every(
+                (value) =>
+                  !["compaction", "message"].includes(
+                    String(record(value).type),
+                  ),
+              ),
+              "Commands must not append assistant messages or compaction entries",
+            );
+          }),
+        );
+        if (Exit.isFailure(stateOutcome)) {
+          errors.push(Cause.squash(stateOutcome.cause));
         }
-        try {
-          assert.deepEqual(await rpc.close(), {
-            exit: { code: 0, signal: null },
-            forced: false,
-          });
-        } catch (error) {
-          errors.push(error);
+        const closeOutcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            assert.deepEqual(yield* Effect.promise(() => rpc.close()), {
+              exit: { code: 0, signal: null },
+              forced: false,
+            });
+          }),
+        );
+        if (Exit.isFailure(closeOutcome)) {
+          errors.push(Cause.squash(closeOutcome.cause));
         }
       }
       for (const terminal of terminals) {
         diagnostics.push(JSON.parse(terminal.diagnostics()));
-        try {
-          assert.deepEqual(await terminal.close(), { code: 0, forced: false });
-        } catch (error) {
-          errors.push(error);
+        const closeOutcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            assert.deepEqual(yield* Effect.promise(() => terminal.close()), {
+              code: 0,
+              forced: false,
+            });
+          }),
+        );
+        if (Exit.isFailure(closeOutcome)) {
+          errors.push(Cause.squash(closeOutcome.cause));
         }
       }
-      try {
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-          server.closeAllConnections();
-        });
-        assert.deepEqual(requests, []);
-        assert.deepEqual(faults, []);
-        assert.equal(existsSync(settings + ".lock"), false);
-      } catch (error) {
-        errors.push(error);
+      const serverOutcome = yield* Effect.exit(
+        Effect.gen(function* () {
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                server.close((error) => (error ? reject(error) : resolve()));
+                server.closeAllConnections();
+              }),
+          );
+          assert.deepEqual(requests, []);
+          assert.deepEqual(faults, []);
+          assert.equal(existsSync(settings + ".lock"), false);
+        }),
+      );
+      if (Exit.isFailure(serverOutcome)) {
+        errors.push(Cause.squash(serverOutcome.cause));
       }
       if (errors.length)
         throwScenarioFailure({
@@ -378,7 +414,7 @@ async function createFixture(t: TestContext, id: string) {
           errors,
           diagnostics: JSON.stringify(diagnostics),
         });
-      await removeDirectoryEventually(directory);
+      yield* Effect.promise(() => removeDirectoryEventually(directory));
       assert.equal(existsSync(directory), false);
       t.diagnostic(
         JSON.stringify({
@@ -391,344 +427,382 @@ async function createFixture(t: TestContext, id: string) {
           cleanup: "complete",
         }),
       );
-    },
+    }),
   };
-}
+});
 
 test(
   "RPC /auto-compact status, updates, normalization, and settings failure preservation",
   { timeout: 90_000 },
-  async (t) => {
-    const fixture = await createFixture(t, "compaction-settings-rpc-lifecycle");
-    let failure: unknown;
-    try {
-      assert.equal(
-        existsSync(fixture.settings),
-        false,
-        "The original settings file starts absent",
-      );
-      const terminal = await fixture.startTerminal();
-      assert.equal(
-        existsSync(fixture.settings),
-        false,
-        "Native startup must leave settings absent before the first write",
-      );
-      let after = terminal.sequence;
-      await terminal.submitEditorText("/notification", { signal: t.signal });
-      await terminal.waitForScreen(
-        (screen) =>
-          screen.includes("Completion sound") &&
-          screen.includes("Off ← current"),
-        { after, signal: t.signal },
-      );
-      after = terminal.sequence;
-      terminal.write("\r");
-      await terminal.waitForScreen(
-        (screen) => screen.includes("Completion sound: On"),
-        { after, signal: t.signal },
-      );
-      assert.deepEqual(
-        JSON.parse(readFileSync(fixture.settings, "utf8")),
-        { completionSound: true },
-        "Selecting On creates the absent file with exactly the first field",
-      );
-      for (const { command, notice, enabled } of [
-        {
-          command: "/auto-compact 22",
-          notice: "Automatic compaction threshold: 22% remaining (on)",
-          enabled: true,
-        },
-        {
-          command: "/auto-compact off",
-          notice: "Automatic compaction: off (threshold 22%)",
-          enabled: false,
-        },
-      ]) {
-        after = terminal.sequence;
-        await terminal.submitEditorText(command, { signal: t.signal });
-        await terminal.waitForScreen((screen) => screen.includes(notice), {
-          after,
-          signal: t.signal,
-        });
-        assert.deepEqual(
-          JSON.parse(readFileSync(fixture.settings, "utf8")),
-          {
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const fixture = yield* createFixture(
+          t,
+          "compaction-settings-rpc-lifecycle",
+        );
+        let failure: unknown;
+        const body = Effect.gen(function* () {
+          assert.equal(
+            existsSync(fixture.settings),
+            false,
+            "The original settings file starts absent",
+          );
+          const terminal = yield* fixture.startTerminal();
+          assert.equal(
+            existsSync(fixture.settings),
+            false,
+            "Native startup must leave settings absent before the first write",
+          );
+          let after = terminal.sequence;
+          yield* Effect.promise(() =>
+            terminal.submitEditorText("/notification", { signal: t.signal }),
+          );
+          yield* Effect.promise(() =>
+            terminal.waitForScreen(
+              (screen) =>
+                screen.includes("Completion sound") &&
+                screen.includes("Off ← current"),
+              { after, signal: t.signal },
+            ),
+          );
+          after = terminal.sequence;
+          terminal.write("\r");
+          yield* Effect.promise(() =>
+            terminal.waitForScreen(
+              (screen) => screen.includes("Completion sound: On"),
+              { after, signal: t.signal },
+            ),
+          );
+          assert.deepEqual(
+            JSON.parse(readFileSync(fixture.settings, "utf8")),
+            { completionSound: true },
+            "Selecting On creates the absent file with exactly the first field",
+          );
+          for (const { command, notice, enabled } of [
+            {
+              command: "/auto-compact 22",
+              notice: "Automatic compaction threshold: 22% remaining (on)",
+              enabled: true,
+            },
+            {
+              command: "/auto-compact off",
+              notice: "Automatic compaction: off (threshold 22%)",
+              enabled: false,
+            },
+          ]) {
+            after = terminal.sequence;
+            yield* Effect.promise(() =>
+              terminal.submitEditorText(command, { signal: t.signal }),
+            );
+            yield* Effect.promise(() =>
+              terminal.waitForScreen((screen) => screen.includes(notice), {
+                after,
+                signal: t.signal,
+              }),
+            );
+            assert.deepEqual(
+              JSON.parse(readFileSync(fixture.settings, "utf8")),
+              {
+                completionSound: true,
+                autoCompaction: { enabled, percentRemaining: 22 },
+              },
+              "Public updates preserve the first write and persist exactly two fields",
+            );
+          }
+          const terminalSession = path.join(
+            fixture.directory,
+            "terminal",
+            "session.jsonl",
+          );
+          const terminalEntries = (
+            existsSync(terminalSession)
+              ? readFileSync(terminalSession, "utf8")
+              : ""
+          )
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => record(JSON.parse(line)));
+          assert.ok(
+            terminalEntries.every(
+              (entry) =>
+                !["message", "compaction"].includes(String(entry.type)),
+            ),
+            "Native settings commands are handled without an agent turn or compaction",
+          );
+          fixture.diagnostics.push({
+            history: "absent-settings-first-and-later-write",
+            commands: 3,
+            providerRequests: 0,
+          });
+          const retained = {
             completionSound: true,
-            autoCompaction: { enabled, percentRemaining: 22 },
-          },
-          "Public updates preserve the first write and persist exactly two fields",
-        );
-      }
-      const terminalSession = path.join(
-        fixture.directory,
-        "terminal",
-        "session.jsonl",
-      );
-      const terminalEntries = (
-        existsSync(terminalSession) ? readFileSync(terminalSession, "utf8") : ""
-      )
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => record(JSON.parse(line)));
-      assert.ok(
-        terminalEntries.every(
-          (entry) => !["message", "compaction"].includes(String(entry.type)),
-        ),
-        "Native settings commands are handled without an agent turn or compaction",
-      );
-      fixture.diagnostics.push({
-        history: "absent-settings-first-and-later-write",
-        commands: 3,
-        providerRequests: 0,
-      });
-      const retained = {
-        completionSound: true,
-        handoffMaxTokens: 4096,
-        futureSetting: { retained: "exactly" },
-      };
-      const seed = (autoCompaction: unknown): void =>
-        writeFileSync(
-          fixture.settings,
-          JSON.stringify({ ...retained, autoCompaction }),
-        );
-      seed({ enabled: true, percentRemaining: 12.5 });
-      const { rpc, project } = await fixture.start("lifecycle", true);
-      for (const argument of ["", " status "])
-        await fixture.command(
-          rpc,
-          argument,
-          "Automatic compaction: on at 12.5% remaining",
-        );
-      seed({ enabled: true, percentRemaining: 15 });
-      for (const argument of ["  ", " status "])
-        await fixture.command(
-          rpc,
-          argument,
-          "Automatic compaction: on at 15% remaining",
-        );
-      seed({ enabled: false, percentRemaining: 15 });
-      await fixture.command(
-        rpc,
-        "status",
-        "Automatic compaction: off (threshold 15%)",
-      );
-      seed({ enabled: true, percentRemaining: 12.5 });
-      const mutations = [
-        {
-          argument: " off ",
-          enabled: false,
-          percentRemaining: 12.5,
-          notice: "Automatic compaction: off (threshold 12.5%)",
-        },
-        {
-          argument: "20",
-          enabled: false,
-          percentRemaining: 20,
-          notice: "Automatic compaction threshold: 20% remaining (off)",
-        },
-        {
-          argument: "on",
-          enabled: true,
-          percentRemaining: 20,
-          notice: "Automatic compaction: on at 20% remaining",
-        },
-        {
-          argument: "00",
-          enabled: true,
-          percentRemaining: 0,
-          notice: "Automatic compaction threshold: 0% remaining (on)",
-        },
-        {
-          argument: "15",
-          enabled: true,
-          percentRemaining: 15,
-          notice: "Automatic compaction threshold: 15% remaining (on)",
-        },
-        {
-          argument: "100",
-          enabled: true,
-          percentRemaining: 100,
-          notice: "Automatic compaction threshold: 100% remaining (on)",
-        },
-      ];
-      for (const { argument, enabled, percentRemaining, notice } of mutations) {
-        await fixture.command(rpc, argument, notice);
-        assert.deepEqual(JSON.parse(readFileSync(fixture.settings, "utf8")), {
-          ...retained,
-          autoCompaction: { enabled, percentRemaining },
-        });
-      }
-      for (const invalid of [
-        undefined,
-        { enabled: "yes", percentRemaining: 200 },
-        { enabled: "yes", percentRemaining: 900 },
-      ]) {
-        seed(invalid);
-        await fixture.command(
-          rpc,
-          "status",
-          "Automatic compaction: on at 15% remaining",
-        );
-        await fixture.command(
-          rpc,
-          "off",
-          "Automatic compaction: off (threshold 15%)",
-        );
-        assert.deepEqual(JSON.parse(readFileSync(fixture.settings, "utf8")), {
-          ...retained,
-          autoCompaction: { enabled: false, percentRemaining: 15 },
-        });
-      }
-      seed({ enabled: false, percentRemaining: 22 });
-      await fixture.command(
-        rpc,
-        "status",
-        "Automatic compaction: off (threshold 22%)",
-      );
-      seed({ enabled: "yes", percentRemaining: 900 });
-      await fixture.command(
-        rpc,
-        "20",
-        "Automatic compaction threshold: 20% remaining (on)",
-      );
-      assert.deepEqual(JSON.parse(readFileSync(fixture.settings, "utf8")), {
-        ...retained,
-        autoCompaction: { enabled: true, percentRemaining: 20 },
-      });
-      for (const argument of [
-        "-1",
-        "101",
-        "1.5",
-        "1e1",
-        "+10",
-        "10%",
-        "10 now",
-        "ON",
-        "unknown",
-      ]) {
-        const before = readFileSync(fixture.settings, "utf8");
-        await fixture.command(rpc, argument, usage, "error");
-        assert.equal(
-          readFileSync(fixture.settings, "utf8"),
-          before,
-          `${argument} must leave the file byte-identical`,
-        );
-      }
-      writeFileSync(fixture.settings, "{malformed");
-      await fixture.command(
-        rpc,
-        "status",
-        /^Automatic compaction setting could not be read:/u,
-        "error",
-      );
-      await fixture.command(
-        rpc,
-        "off",
-        /^Automatic compaction setting could not be saved:/u,
-        "error",
-      );
-      assert.equal(readFileSync(fixture.settings, "utf8"), "{malformed");
-      seed({ enabled: true, percentRemaining: 15 });
-      const before = readFileSync(fixture.settings, "utf8");
-      const planPath = path.join(project, "plan.json");
-      try {
-        writeFileSync(planPath, JSON.stringify({ fault: "read" }));
-        await fixture.command(
-          rpc,
-          "status",
-          "Automatic compaction setting could not be read: bad file",
-          "error",
-        );
-        const readFault = record(
-          JSON.parse(
-            readFileSync(path.join(project, "fault-ack.json"), "utf8"),
-          ),
-        );
-        assert.equal(readFault.operation, "readFileSync");
-        assert.equal(readFault.file, fixture.settings);
-        assert.equal(readFileSync(fixture.settings, "utf8"), before);
-        writeFileSync(planPath, JSON.stringify({ fault: "rename" }));
-        await fixture.command(
-          rpc,
-          "off",
-          "Automatic compaction setting could not be saved: disk full",
-          "error",
-        );
-        const writeFault = record(
-          JSON.parse(
-            readFileSync(path.join(project, "fault-ack.json"), "utf8"),
-          ),
-        );
-        assert.equal(writeFault.operation, "renameSync");
-        assert.equal(writeFault.destination, fixture.settings);
-        assert.equal(
-          readFileSync(fixture.settings, "utf8"),
-          before,
-          "An acknowledged failed replacement must preserve original bytes",
-        );
-      } finally {
-        writeFileSync(planPath, "{}");
-      }
-      chmodSync(fixture.settings, 0o444);
-      try {
-        await fixture.command(
-          rpc,
-          "off",
-          /^Automatic compaction setting could not be saved:/u,
-          "error",
-        );
-      } finally {
-        chmodSync(fixture.settings, 0o666);
-      }
-      assert.equal(readFileSync(fixture.settings, "utf8"), before);
+            handoffMaxTokens: 4096,
+            futureSetting: { retained: "exactly" },
+          };
+          const seed = (autoCompaction: unknown): void =>
+            writeFileSync(
+              fixture.settings,
+              JSON.stringify({ ...retained, autoCompaction }),
+            );
+          seed({ enabled: true, percentRemaining: 12.5 });
+          const { rpc, project } = yield* fixture.start("lifecycle", true);
+          for (const argument of ["", " status "])
+            yield* fixture.command(
+              rpc,
+              argument,
+              "Automatic compaction: on at 12.5% remaining",
+            );
+          seed({ enabled: true, percentRemaining: 15 });
+          for (const argument of ["  ", " status "])
+            yield* fixture.command(
+              rpc,
+              argument,
+              "Automatic compaction: on at 15% remaining",
+            );
+          seed({ enabled: false, percentRemaining: 15 });
+          yield* fixture.command(
+            rpc,
+            "status",
+            "Automatic compaction: off (threshold 15%)",
+          );
+          seed({ enabled: true, percentRemaining: 12.5 });
+          const mutations = [
+            {
+              argument: " off ",
+              enabled: false,
+              percentRemaining: 12.5,
+              notice: "Automatic compaction: off (threshold 12.5%)",
+            },
+            {
+              argument: "20",
+              enabled: false,
+              percentRemaining: 20,
+              notice: "Automatic compaction threshold: 20% remaining (off)",
+            },
+            {
+              argument: "on",
+              enabled: true,
+              percentRemaining: 20,
+              notice: "Automatic compaction: on at 20% remaining",
+            },
+            {
+              argument: "00",
+              enabled: true,
+              percentRemaining: 0,
+              notice: "Automatic compaction threshold: 0% remaining (on)",
+            },
+            {
+              argument: "15",
+              enabled: true,
+              percentRemaining: 15,
+              notice: "Automatic compaction threshold: 15% remaining (on)",
+            },
+            {
+              argument: "100",
+              enabled: true,
+              percentRemaining: 100,
+              notice: "Automatic compaction threshold: 100% remaining (on)",
+            },
+          ];
+          for (const {
+            argument,
+            enabled,
+            percentRemaining,
+            notice,
+          } of mutations) {
+            yield* fixture.command(rpc, argument, notice);
+            assert.deepEqual(
+              JSON.parse(readFileSync(fixture.settings, "utf8")),
+              {
+                ...retained,
+                autoCompaction: { enabled, percentRemaining },
+              },
+            );
+          }
+          for (const invalid of [
+            undefined,
+            { enabled: "yes", percentRemaining: 200 },
+            { enabled: "yes", percentRemaining: 900 },
+          ]) {
+            seed(invalid);
+            yield* fixture.command(
+              rpc,
+              "status",
+              "Automatic compaction: on at 15% remaining",
+            );
+            yield* fixture.command(
+              rpc,
+              "off",
+              "Automatic compaction: off (threshold 15%)",
+            );
+            assert.deepEqual(
+              JSON.parse(readFileSync(fixture.settings, "utf8")),
+              {
+                ...retained,
+                autoCompaction: { enabled: false, percentRemaining: 15 },
+              },
+            );
+          }
+          seed({ enabled: false, percentRemaining: 22 });
+          yield* fixture.command(
+            rpc,
+            "status",
+            "Automatic compaction: off (threshold 22%)",
+          );
+          seed({ enabled: "yes", percentRemaining: 900 });
+          yield* fixture.command(
+            rpc,
+            "20",
+            "Automatic compaction threshold: 20% remaining (on)",
+          );
+          assert.deepEqual(JSON.parse(readFileSync(fixture.settings, "utf8")), {
+            ...retained,
+            autoCompaction: { enabled: true, percentRemaining: 20 },
+          });
+          for (const argument of [
+            "-1",
+            "101",
+            "1.5",
+            "1e1",
+            "+10",
+            "10%",
+            "10 now",
+            "ON",
+            "unknown",
+          ]) {
+            const before = readFileSync(fixture.settings, "utf8");
+            yield* fixture.command(rpc, argument, usage, "error");
+            assert.equal(
+              readFileSync(fixture.settings, "utf8"),
+              before,
+              `${argument} must leave the file byte-identical`,
+            );
+          }
+          writeFileSync(fixture.settings, "{malformed");
+          yield* fixture.command(
+            rpc,
+            "status",
+            /^Automatic compaction setting could not be read:/u,
+            "error",
+          );
+          yield* fixture.command(
+            rpc,
+            "off",
+            /^Automatic compaction setting could not be saved:/u,
+            "error",
+          );
+          assert.equal(readFileSync(fixture.settings, "utf8"), "{malformed");
+          seed({ enabled: true, percentRemaining: 15 });
+          const before = readFileSync(fixture.settings, "utf8");
+          const planPath = path.join(project, "plan.json");
+          yield* Effect.gen(function* () {
+            writeFileSync(planPath, JSON.stringify({ fault: "read" }));
+            yield* fixture.command(
+              rpc,
+              "status",
+              "Automatic compaction setting could not be read: bad file",
+              "error",
+            );
+            const readFault = record(
+              JSON.parse(
+                readFileSync(path.join(project, "fault-ack.json"), "utf8"),
+              ),
+            );
+            assert.equal(readFault.operation, "readFileSync");
+            assert.equal(readFault.file, fixture.settings);
+            assert.equal(readFileSync(fixture.settings, "utf8"), before);
+            writeFileSync(planPath, JSON.stringify({ fault: "rename" }));
+            yield* fixture.command(
+              rpc,
+              "off",
+              "Automatic compaction setting could not be saved: disk full",
+              "error",
+            );
+            const writeFault = record(
+              JSON.parse(
+                readFileSync(path.join(project, "fault-ack.json"), "utf8"),
+              ),
+            );
+            assert.equal(writeFault.operation, "renameSync");
+            assert.equal(writeFault.destination, fixture.settings);
+            assert.equal(
+              readFileSync(fixture.settings, "utf8"),
+              before,
+              "An acknowledged failed replacement must preserve original bytes",
+            );
+          }).pipe(
+            Effect.ensuring(Effect.sync(() => writeFileSync(planPath, "{}"))),
+          );
+          chmodSync(fixture.settings, 0o444);
+          yield* Effect.gen(function* () {
+            yield* fixture.command(
+              rpc,
+              "off",
+              /^Automatic compaction setting could not be saved:/u,
+              "error",
+            );
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => chmodSync(fixture.settings, 0o666)),
+            ),
+          );
+          assert.equal(readFileSync(fixture.settings, "utf8"), before);
 
-      for (const { command, expected, enabled, percentRemaining } of [
-        {
-          command: "/auto-compact",
-          expected: "Automatic compaction: on at 15% remaining",
-          enabled: true,
-          percentRemaining: 15,
-        },
-        {
-          command: "/auto-compact status",
-          expected: "Automatic compaction: on at 16% remaining",
-          enabled: true,
-          percentRemaining: 16,
-        },
-        {
-          command: "/auto-compact status",
-          expected: "Automatic compaction: off (threshold 15%)",
-          enabled: false,
-          percentRemaining: 15,
-        },
-      ]) {
-        seed({ enabled, percentRemaining });
-        const unchanged = readFileSync(fixture.settings, "utf8");
-        const after = terminal.sequence;
-        await terminal.submitEditorText(command, { signal: t.signal });
-        const screen = await terminal.waitForScreen(
-          (value) => value.includes(expected),
-          { after, signal: t.signal },
-        );
-        assert.ok(
-          screen.includes(expected),
-          "TUI status comes through native terminal command dispatch",
-        );
-        assert.equal(
-          readFileSync(fixture.settings, "utf8"),
-          unchanged,
-          "TUI status commands are read-only",
-        );
-        fixture.diagnostics.push({ mode: "tui", command, expected });
-      }
-      assert.deepEqual(JSON.parse(readFileSync(fixture.settings, "utf8")), {
-        ...retained,
-        autoCompaction: { enabled: false, percentRemaining: 15 },
-      });
-    } catch (error) {
-      failure = error;
-    }
-    await fixture.finish(failure);
-  },
+          for (const { command, expected, enabled, percentRemaining } of [
+            {
+              command: "/auto-compact",
+              expected: "Automatic compaction: on at 15% remaining",
+              enabled: true,
+              percentRemaining: 15,
+            },
+            {
+              command: "/auto-compact status",
+              expected: "Automatic compaction: on at 16% remaining",
+              enabled: true,
+              percentRemaining: 16,
+            },
+            {
+              command: "/auto-compact status",
+              expected: "Automatic compaction: off (threshold 15%)",
+              enabled: false,
+              percentRemaining: 15,
+            },
+          ]) {
+            seed({ enabled, percentRemaining });
+            const unchanged = readFileSync(fixture.settings, "utf8");
+            const after = terminal.sequence;
+            yield* Effect.promise(() =>
+              terminal.submitEditorText(command, { signal: t.signal }),
+            );
+            const screen = yield* Effect.promise(() =>
+              terminal.waitForScreen((value) => value.includes(expected), {
+                after,
+                signal: t.signal,
+              }),
+            );
+            assert.ok(
+              screen.includes(expected),
+              "TUI status comes through native terminal command dispatch",
+            );
+            assert.equal(
+              readFileSync(fixture.settings, "utf8"),
+              unchanged,
+              "TUI status commands are read-only",
+            );
+            fixture.diagnostics.push({ mode: "tui", command, expected });
+          }
+          assert.deepEqual(JSON.parse(readFileSync(fixture.settings, "utf8")), {
+            ...retained,
+            autoCompaction: { enabled: false, percentRemaining: 15 },
+          });
+        });
+        const outcome = yield* Effect.exit(body);
+        if (Exit.isFailure(outcome)) {
+          failure = Cause.squash(outcome.cause);
+        }
+        yield* fixture.finish(failure);
+      }),
+    ),
 );

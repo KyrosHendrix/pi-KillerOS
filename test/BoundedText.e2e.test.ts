@@ -20,6 +20,7 @@ import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const sources = [
@@ -52,7 +53,7 @@ function assertFixtureOutsideGit(directory: string): void {
   }
 }
 
-async function removeFixtureRoot(directory: string): Promise<void> {
+const removeFixtureRoot = Effect.fnUntraced(function* (directory: string) {
   const temp = realpathSync(os.tmpdir());
   assert.equal(
     path.dirname(directory),
@@ -89,8 +90,8 @@ async function removeFixtureRoot(directory: string): Promise<void> {
     );
     rmdirSync(dependencies);
   }
-  await removeDirectoryEventually(directory);
-}
+  yield* Effect.promise(() => removeDirectoryEventually(directory));
+});
 
 function transcriptBlock(screen: string, begin: string, end: string): string[] {
   const rows = screen.split("\n").map((row) => row.trimEnd());
@@ -105,10 +106,10 @@ function transcriptBlock(screen: string, begin: string, end: string): string[] {
   return rows.slice(start + 1, finish).filter((row) => row.trim() !== "");
 }
 
-async function runBoundedScenario(
+const runBoundedScenario = Effect.fnUntraced(function* (
   t: TestContext,
   { id, sourceIndices }: BoundedScenario,
-): Promise<void> {
+) {
   const directory = mkdtempSync(
     path.join(realpathSync(os.tmpdir()), ".killeros-bounded-text-"),
   );
@@ -121,7 +122,7 @@ async function runBoundedScenario(
   let terminal: PiTerminalProcess | undefined;
   let lastScreen = "";
   let lastVector: unknown;
-  try {
+  const body = Effect.gen(function* () {
     assertFixtureOutsideGit(directory);
     symlinkSync(
       realpathSync(path.join(root, "node_modules")),
@@ -345,29 +346,39 @@ export default function(pi) {
         observer,
       ],
     });
-    await terminal.waitForScreen(
-      (screen) =>
-        screen.includes(`Bounded history ${firstIndex}`) &&
-        screen.includes("¤") &&
-        screen.includes("❯"),
-      { signal: t.signal },
+    const runningTerminal = terminal;
+    yield* Effect.promise(() =>
+      runningTerminal.waitForScreen(
+        (screen) =>
+          screen.includes(`Bounded history ${firstIndex}`) &&
+          screen.includes("¤") &&
+          screen.includes("❯"),
+        { signal: t.signal },
+      ),
     );
     for (const [position, index] of sourceIndices.entries()) {
       const source = sources[index];
       if (position > 0) {
-        await terminal.submitEditorText(`/bounded-switch ${index}`, {
-          signal: t.signal,
-        });
-        await terminal.waitForScreen(
-          (screen) =>
-            screen.includes(`Bounded history ${index}`) && screen.includes("¤"),
-          { signal: t.signal },
+        yield* Effect.promise(() =>
+          runningTerminal.submitEditorText(`/bounded-switch ${index}`, {
+            signal: t.signal,
+          }),
+        );
+        yield* Effect.promise(() =>
+          runningTerminal.waitForScreen(
+            (screen) =>
+              screen.includes(`Bounded history ${index}`) &&
+              screen.includes("¤"),
+            { signal: t.signal },
+          ),
         );
       }
       terminal.write("z");
-      await terminal.waitForScreen((screen) => screen.includes("❯\u00a0z"), {
-        signal: t.signal,
-      });
+      yield* Effect.promise(() =>
+        runningTerminal.waitForScreen((screen) => screen.includes("❯\u00a0z"), {
+          signal: t.signal,
+        }),
+      );
       for (const expanded of [false, true]) {
         if (expanded) terminal.write("\x0f");
         for (const width of boundaryWidths) {
@@ -384,164 +395,170 @@ export default function(pi) {
           terminal.resize(width, rows);
           let repainted = false;
           const activeTerminal = terminal;
-          lastScreen = await terminal.waitForScreen(
-            (screen) => {
-              const prefix = `producer-${index}-${expanded}-${width}-`;
-              const snapshot = readdirSync(directory).find(
-                (name) => name.startsWith(prefix) && name.endsWith(".json"),
-              );
-              if (snapshot === undefined) return false;
-              const observed: unknown = JSON.parse(
-                readFileSync(path.join(directory, snapshot), "utf8"),
-              );
-              if (typeof observed !== "object" || observed === null)
-                return false;
-              for (const name of ["question", "killeros_goal_update"]) {
-                if (!(name in observed)) return false;
-                const item: unknown = Reflect.get(observed, name);
-                if (
-                  typeof item !== "object" ||
-                  item === null ||
-                  !("columns" in item) ||
-                  item.columns !== width ||
-                  !("expanded" in item) ||
-                  item.expanded !== expanded
-                )
+          lastScreen = yield* Effect.promise(() =>
+            activeTerminal.waitForScreen(
+              (screen) => {
+                const prefix = `producer-${index}-${expanded}-${width}-`;
+                const snapshot = readdirSync(directory).find(
+                  (name) => name.startsWith(prefix) && name.endsWith(".json"),
+                );
+                if (snapshot === undefined) return false;
+                const observed: unknown = JSON.parse(
+                  readFileSync(path.join(directory, snapshot), "utf8"),
+                );
+                if (typeof observed !== "object" || observed === null)
                   return false;
-                assert.ok("width" in item && typeof item.width === "number");
-                const contentWidth = item.width;
-                assert.ok(
-                  "rows" in item &&
-                    Array.isArray(item.rows) &&
-                    item.rows.every((row: unknown) => typeof row === "string"),
-                );
-                producerRows.set(name, item.rows);
-                if (contentWidth <= 0)
-                  assert.deepEqual(
-                    item.rows,
-                    [],
-                    "zero-width native nested results render no rows",
-                  );
-                assert.ok("widths" in item && Array.isArray(item.widths));
-                assert.ok(
-                  item.widths.every(
-                    (size: unknown) =>
-                      typeof size === "number" && size <= contentWidth,
-                  ),
-                  "producer rows fit their actual native content width",
-                );
-                if (!expanded)
+                for (const name of ["question", "killeros_goal_update"]) {
+                  if (!(name in observed)) return false;
+                  const item: unknown = Reflect.get(observed, name);
+                  if (
+                    typeof item !== "object" ||
+                    item === null ||
+                    !("columns" in item) ||
+                    item.columns !== width ||
+                    !("expanded" in item) ||
+                    item.expanded !== expanded
+                  )
+                    return false;
+                  assert.ok("width" in item && typeof item.width === "number");
+                  const contentWidth = item.width;
                   assert.ok(
-                    item.rows.length <= (name === "question" ? 3 : 1),
-                    "producer obeys its collapsed row limit",
-                  );
-                if (index === 6 && width === 22 && name === "question") {
-                  assert.equal(
-                    contentWidth,
-                    20,
-                    "The multiline source reaches its original 20-cell renderer width",
-                  );
-                  assert.equal(item.rows.length, expanded ? 20 : 3);
-                  if (expanded) {
-                    assert.deepEqual(
-                      item.rows.map((row) => row.trimEnd()),
-                      Array.from(
-                        { length: 20 },
-                        (_, index) => `line ${index + 1}`,
+                    "rows" in item &&
+                      Array.isArray(item.rows) &&
+                      item.rows.every(
+                        (row: unknown) => typeof row === "string",
                       ),
-                    );
-                  } else {
+                  );
+                  producerRows.set(name, item.rows);
+                  if (contentWidth <= 0)
                     assert.deepEqual(
-                      item.rows.slice(0, 2).map((row) => row.trimEnd()),
-                      ["line 1", "line 2"],
+                      item.rows,
+                      [],
+                      "zero-width native nested results render no rows",
                     );
-                    assert.match(
-                      item.rows.at(-1)?.trimEnd() ?? "",
-                      /^line 3 +…$/u,
+                  assert.ok("widths" in item && Array.isArray(item.widths));
+                  assert.ok(
+                    item.widths.every(
+                      (size: unknown) =>
+                        typeof size === "number" && size <= contentWidth,
+                    ),
+                    "producer rows fit their actual native content width",
+                  );
+                  if (!expanded)
+                    assert.ok(
+                      item.rows.length <= (name === "question" ? 3 : 1),
+                      "producer obeys its collapsed row limit",
                     );
+                  if (index === 6 && width === 22 && name === "question") {
+                    assert.equal(
+                      contentWidth,
+                      20,
+                      "The multiline source reaches its original 20-cell renderer width",
+                    );
+                    assert.equal(item.rows.length, expanded ? 20 : 3);
+                    if (expanded) {
+                      assert.deepEqual(
+                        item.rows.map((row) => row.trimEnd()),
+                        Array.from(
+                          { length: 20 },
+                          (_, index) => `line ${index + 1}`,
+                        ),
+                      );
+                    } else {
+                      assert.deepEqual(
+                        item.rows.slice(0, 2).map((row) => row.trimEnd()),
+                        ["line 1", "line 2"],
+                      );
+                      assert.match(
+                        item.rows.at(-1)?.trimEnd() ?? "",
+                        /^line 3 +…$/u,
+                      );
+                    }
+                  }
+                  if (expanded && width === 80) {
+                    const compact = (text: string): string =>
+                      text.replace(/\s/gu, "");
+                    assert.equal(
+                      compact(item.rows.join("")),
+                      compact(source),
+                      "producer preserves every expanded source character before terminal cell parsing",
+                    );
+                    if (index === 3)
+                      assert.equal(
+                        item.rows.map((row) => row.trimEnd()).join(""),
+                        source,
+                        "emoji producer frame preserves every grapheme",
+                      );
+                    if (index === 0) {
+                      const expected = [
+                        ...Array.from(
+                          { length: 6 },
+                          () => "long ".repeat(14) + "long",
+                        ),
+                        "long ".repeat(9) + "long",
+                      ];
+                      assert.deepEqual(
+                        item.rows.map((row) => row.trimEnd()),
+                        expected,
+                        "producer preserves spaces within each wrapped row",
+                      );
+                    }
                   }
                 }
                 if (expanded && width === 80) {
-                  const compact = (text: string): string =>
-                    text.replace(/\s/gu, "");
-                  assert.equal(
-                    compact(item.rows.join("")),
-                    compact(source),
-                    "producer preserves every expanded source character before terminal cell parsing",
-                  );
-                  if (index === 3)
-                    assert.equal(
-                      item.rows.map((row) => row.trimEnd()).join(""),
-                      source,
-                      "emoji producer frame preserves every grapheme",
-                    );
-                  if (index === 0) {
-                    const expected = [
-                      ...Array.from(
-                        { length: 6 },
-                        () => "long ".repeat(14) + "long",
-                      ),
-                      "long ".repeat(9) + "long",
-                    ];
-                    assert.deepEqual(
-                      item.rows.map((row) => row.trimEnd()),
-                      expected,
-                      "producer preserves spaces within each wrapped row",
-                    );
+                  if (!repainted) {
+                    repainted = true;
+                    activeTerminal.write("\x1b[114;7u");
+                    return false;
                   }
-                }
-              }
-              if (expanded && width === 80) {
-                if (!repainted) {
-                  repainted = true;
-                  activeTerminal.write("\x1b[114;7u");
-                  return false;
-                }
-                if (!existsSync(path.join(directory, `repaint-${index}.json`)))
-                  return false;
-              }
-              const screenRows = screen.split("\n");
-              if (!screenRows.join("").includes(`[I${index}W${width}W]`))
-                return false;
-              if (expanded && width === 80 && !screen.includes("❯\u00a0z"))
-                return false;
-              const markers = ["§", "¶", "¤"].map((marker) =>
-                screenRows.findIndex((row) => row.trim() === marker),
-              );
-              if (
-                markers[0] < 0 ||
-                markers[1] <= markers[0] ||
-                markers[2] <= markers[1]
-              )
-                return false;
-              // ConPTY/xterm interpret emoji and combining cells differently from Pi. The producer
-              // assertion checks every source grapheme; compare parsed rows for ASCII and CJK.
-              if (
-                expanded &&
-                ((width === 80 && index < 3) || (index === 6 && width === 22))
-              ) {
-                for (const [name, begin, end] of [
-                  ["question", "§", "¶"],
-                  ["killeros_goal_update", "¶", "¤"],
-                ] as const) {
-                  const expected = producerRows
-                    .get(name)
-                    ?.map((row) => row.trim())
-                    .filter((row) => row !== "");
-                  if (!expected) return false;
-                  const actual = transcriptBlock(screen, begin, end)
-                    .slice(-expected.length)
-                    .map((row) => row.trim());
                   if (
-                    actual.length !== expected.length ||
-                    actual.some((row, index) => row !== expected[index])
+                    !existsSync(path.join(directory, `repaint-${index}.json`))
                   )
                     return false;
                 }
-              }
-              return true;
-            },
-            { signal: t.signal, after, timeoutMs: 5000 },
+                const screenRows = screen.split("\n");
+                if (!screenRows.join("").includes(`[I${index}W${width}W]`))
+                  return false;
+                if (expanded && width === 80 && !screen.includes("❯\u00a0z"))
+                  return false;
+                const markers = ["§", "¶", "¤"].map((marker) =>
+                  screenRows.findIndex((row) => row.trim() === marker),
+                );
+                if (
+                  markers[0] < 0 ||
+                  markers[1] <= markers[0] ||
+                  markers[2] <= markers[1]
+                )
+                  return false;
+                // ConPTY/xterm interpret emoji and combining cells differently from Pi. The producer
+                // assertion checks every source grapheme; compare parsed rows for ASCII and CJK.
+                if (
+                  expanded &&
+                  ((width === 80 && index < 3) || (index === 6 && width === 22))
+                ) {
+                  for (const [name, begin, end] of [
+                    ["question", "§", "¶"],
+                    ["killeros_goal_update", "¶", "¤"],
+                  ] as const) {
+                    const expected = producerRows
+                      .get(name)
+                      ?.map((row) => row.trim())
+                      .filter((row) => row !== "");
+                    if (!expected) return false;
+                    const actual = transcriptBlock(screen, begin, end)
+                      .slice(-expected.length)
+                      .map((row) => row.trim());
+                    if (
+                      actual.length !== expected.length ||
+                      actual.some((row, index) => row !== expected[index])
+                    )
+                      return false;
+                  }
+                }
+                return true;
+              },
+              { signal: t.signal, after, timeoutMs: 5000 },
+            ),
           );
           const question = transcriptBlock(lastScreen, "§", "¶");
           const goal = transcriptBlock(lastScreen, "¶", "¤");
@@ -622,24 +639,29 @@ export default function(pi) {
       );
       terminal.write("\x15\x0f");
     }
-  } catch (error) {
-    errors.push(error);
-  }
+  });
+  const outcome = yield* Effect.exit(body);
+  if (Exit.isFailure(outcome)) errors.push(Cause.squash(outcome.cause));
   if (terminal) {
-    try {
-      assert.deepEqual(
-        await terminal.close(),
-        { code: 0, forced: false },
-        terminal.diagnostics(),
-      );
-      assert.equal(
-        JSON.parse(readFileSync(path.join(directory, "requests.json"), "utf8")),
-        0,
-        "no provider requests occur",
-      );
-    } catch (error) {
-      errors.push(error);
-    }
+    const closing = terminal;
+    const closeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        assert.deepEqual(
+          yield* Effect.promise(() => closing.close()),
+          { code: 0, forced: false },
+          closing.diagnostics(),
+        );
+        assert.equal(
+          JSON.parse(
+            readFileSync(path.join(directory, "requests.json"), "utf8"),
+          ),
+          0,
+          "no provider requests occur",
+        );
+      }),
+    );
+    if (Exit.isFailure(closeOutcome))
+      errors.push(Cause.squash(closeOutcome.cause));
   }
   if (errors.length) {
     const failure = mkdtempSync(
@@ -657,7 +679,7 @@ export default function(pi) {
       }),
     });
   }
-  await removeFixtureRoot(directory);
+  yield* removeFixtureRoot(directory);
   assert.equal(existsSync(directory), false);
   t.diagnostic(
     JSON.stringify({
@@ -673,23 +695,29 @@ export default function(pi) {
         "Emoji and combining fidelity is checked at the actual producer before ConPTY/xterm",
     }),
   );
-}
+});
 
 test(
   "Collapsed and expanded Unicode transcript text fits boundary terminal widths",
   { timeout: 240_000 },
-  async (t) => {
-    await runBoundedScenario(t, {
-      id: "BT-01",
-      sourceIndices: [0, 1, 2, 3, 4, 5],
-    });
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runBoundedScenario(t, {
+          id: "BT-01",
+          sourceIndices: [0, 1, 2, 3, 4, 5],
+        });
+      }),
+    ),
 );
 
 test(
   "Collapsed and expanded multiline transcript text preserves all rows",
   { timeout: 60_000 },
-  async (t) => {
-    await runBoundedScenario(t, { id: "BT-02", sourceIndices: [6] });
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runBoundedScenario(t, { id: "BT-02", sourceIndices: [6] });
+      }),
+    ),
 );

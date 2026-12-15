@@ -10,7 +10,7 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cli = path.join(
@@ -146,98 +146,101 @@ interface Fixture {
   env: NodeJS.ProcessEnv;
 }
 
-async function withFixture(
+function withFixture(
   t: TestContext,
   options: {
     contextTokens?: number;
     autoCompaction?: boolean;
     requests?: JsonObject[];
   },
-  body: (fixture: Fixture) => Promise<void>,
-): Promise<void> {
-  const directory = mkdtempSync(
-    path.join(realpathSync(os.tmpdir()), ".killeros-task-list-"),
-  );
-  const faults: string[] = [];
-  const server: Server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
-      try {
-        const parsed: unknown = JSON.parse(
-          Buffer.concat(chunks).toString("utf8"),
-        );
-        assert.ok(isRecord(parsed));
-        options.requests?.push(parsed);
-        response.writeHead(200, {
-          "content-type": "text/event-stream",
-          connection: "close",
-        });
-        response.end(reply(parsed, options.contextTokens));
-      } catch (error) {
-        faults.push(String(error));
-        response.writeHead(500, { connection: "close" });
-        response.end();
-      }
-    });
-  });
-  let failure: Error | undefined;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    assert.ok(address && typeof address !== "string");
-    const agent = path.join(directory, "agent");
-    const project = path.join(directory, "project");
-    for (const folder of [agent, project]) mkdirSync(folder);
-    writeFileSync(
-      path.join(agent, "settings.json"),
-      JSON.stringify({
-        cacheWarming: "off",
-        compaction: options.autoCompaction
-          ? { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 }
-          : { enabled: false },
-        retry: { enabled: false },
-      }),
+  body: (fixture: Fixture) => Effect.Effect<void, never, never>,
+): Effect.Effect<void, never, never> {
+  return Effect.gen(function* () {
+    const directory = mkdtempSync(
+      path.join(realpathSync(os.tmpdir()), ".killeros-task-list-"),
     );
-    writeFileSync(
-      path.join(agent, "killeros.json"),
-      JSON.stringify({
-        autoCompaction: {
-          enabled: options.autoCompaction === true,
-          percentRemaining: 50,
-        },
-      }),
-    );
-    writeFileSync(
-      path.join(agent, "models.json"),
-      JSON.stringify({
-        providers: {
-          "task-list": {
-            api: "openai-completions",
-            baseUrl: `http://127.0.0.1:${address.port}/v1`,
-            apiKey: "task-list-key",
-            models: [
-              {
-                id: "local",
-                name: "Task list fixture",
-                reasoning: false,
-                input: ["text"],
-                contextWindow: 100_000,
-                maxTokens: 1_000,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              },
-            ],
+    const faults: string[] = [];
+    const server: Server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        try {
+          const parsed: unknown = JSON.parse(
+            Buffer.concat(chunks).toString("utf8"),
+          );
+          assert.ok(isRecord(parsed));
+          options.requests?.push(parsed);
+          response.writeHead(200, {
+            "content-type": "text/event-stream",
+            connection: "close",
+          });
+          response.end(reply(parsed, options.contextTokens));
+        } catch (error) {
+          faults.push(String(error));
+          response.writeHead(500, { connection: "close" });
+          response.end();
+        }
+      });
+    });
+    const scenario = Effect.gen(function* () {
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", resolve);
+          }),
+      );
+      const address = server.address();
+      assert.ok(address && typeof address !== "string");
+      const agent = path.join(directory, "agent");
+      const project = path.join(directory, "project");
+      for (const folder of [agent, project]) mkdirSync(folder);
+      writeFileSync(
+        path.join(agent, "settings.json"),
+        JSON.stringify({
+          cacheWarming: "off",
+          compaction: options.autoCompaction
+            ? { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 }
+            : { enabled: false },
+          retry: { enabled: false },
+        }),
+      );
+      writeFileSync(
+        path.join(agent, "killeros.json"),
+        JSON.stringify({
+          autoCompaction: {
+            enabled: options.autoCompaction === true,
+            percentRemaining: 50,
           },
-        },
-      }),
-    );
-    const probe = path.join(directory, "probe.mjs");
-    writeFileSync(
-      probe,
-      `export default function(pi) {
+        }),
+      );
+      writeFileSync(
+        path.join(agent, "models.json"),
+        JSON.stringify({
+          providers: {
+            "task-list": {
+              api: "openai-completions",
+              baseUrl: `http://127.0.0.1:${address.port}/v1`,
+              apiKey: "task-list-key",
+              models: [
+                {
+                  id: "local",
+                  name: "Task list fixture",
+                  reasoning: false,
+                  input: ["text"],
+                  contextWindow: 100_000,
+                  maxTokens: 1_000,
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                },
+              ],
+            },
+          },
+        }),
+      );
+      const probe = path.join(directory, "probe.mjs");
+      writeFileSync(
+        probe,
+        `export default function(pi) {
   let cancelTree = false;
   const firstList = ctx => ctx.sessionManager.getBranch().find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolName === "killeros_task_list");
   pi.on("session_before_tree", () => cancelTree ? { cancel: true } : undefined);
@@ -249,42 +252,44 @@ async function withFixture(
     ctx.ui.notify("probe navigation cancelled=" + result.cancelled, "info");
   }});
 }`,
-    );
-    const env: NodeJS.ProcessEnv = {
-      HOME: directory,
-      USERPROFILE: directory,
-      APPDATA: directory,
-      LOCALAPPDATA: directory,
-      TEMP: directory,
-      TMP: directory,
-      PATH: nodeDirectory(),
-      PI_CODING_AGENT_DIR: agent,
-      PI_OFFLINE: "1",
-      PI_SKIP_VERSION_CHECK: "1",
-      PI_TELEMETRY: "0",
-    };
-    for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
-      const value = Object.entries(process.env).find(
-        ([name]) => name.toLowerCase() === key.toLowerCase(),
-      )?.[1];
-      if (value !== undefined) env[key] = value;
-    }
-    await body({
-      directory,
-      agent,
-      project,
-      session: path.join(directory, "session.jsonl"),
-      probe,
-      env,
+      );
+      const env: NodeJS.ProcessEnv = {
+        HOME: directory,
+        USERPROFILE: directory,
+        APPDATA: directory,
+        LOCALAPPDATA: directory,
+        TEMP: directory,
+        TMP: directory,
+        PATH: nodeDirectory(),
+        PI_CODING_AGENT_DIR: agent,
+        PI_OFFLINE: "1",
+        PI_SKIP_VERSION_CHECK: "1",
+        PI_TELEMETRY: "0",
+      };
+      for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
+        const value = Object.entries(process.env).find(
+          ([name]) => name.toLowerCase() === key.toLowerCase(),
+        )?.[1];
+        if (value !== undefined) env[key] = value;
+      }
+      yield* body({
+        directory,
+        agent,
+        project,
+        session: path.join(directory, "session.jsonl"),
+        probe,
+        env,
+      });
+      assert.deepEqual(faults, []);
     });
-    assert.deepEqual(faults, []);
-  } catch (error) {
-    failure = error instanceof Error ? error : new Error(String(error));
-  } finally {
+    const outcome = yield* Effect.exit(scenario);
     server.close();
-    await removeDirectoryEventually(directory);
-  }
-  if (failure !== undefined) throw failure;
+    yield* Effect.promise(() => removeDirectoryEventually(directory));
+    if (Exit.isFailure(outcome)) {
+      const failure = Cause.squash(outcome.cause);
+      throw failure instanceof Error ? failure : new Error(String(failure));
+    }
+  });
 }
 
 function piArgs(fixture: Fixture, mode: string[]): string[] {
@@ -312,45 +317,61 @@ function piArgs(fixture: Fixture, mode: string[]): string[] {
   ];
 }
 
-async function withTerminal(
+function withTerminal(
   t: TestContext,
   options: { contextTokens?: number; autoCompaction?: boolean },
   body: (
     terminal: PiTerminalProcess,
-    send: (text: string, until: (screen: string) => boolean) => Promise<string>,
+    send: (
+      text: string,
+      until: (screen: string) => boolean,
+    ) => Effect.Effect<string, never, never>,
     fixture: Fixture,
-  ) => Promise<void>,
-): Promise<void> {
-  await withFixture(t, options, async (fixture) => {
-    const terminal = new PiTerminalProcess({
-      file: nodeExecutable(),
-      args: piArgs(fixture, []),
-      cwd: fixture.project,
-      env: fixture.env,
-      cols: 100,
-      rows: 40,
-    });
-    try {
-      await terminal.waitForScreen((screen) => screen.includes("❯"), {
-        signal: t.signal,
-        timeoutMs: 30_000,
-      });
-      const send = async (
-        text: string,
-        until: (screen: string) => boolean,
-      ): Promise<string> => {
-        const after = terminal.sequence;
-        await terminal.submitEditorText(text, { signal: t.signal });
-        return await terminal.waitForScreen(until, {
-          signal: t.signal,
-          after,
-          timeoutMs: 30_000,
+  ) => Effect.Effect<void, never, never>,
+): Effect.Effect<void, never, never> {
+  return Effect.gen(function* () {
+    yield* withFixture(t, options, (fixture) =>
+      Effect.gen(function* () {
+        const terminal = new PiTerminalProcess({
+          file: nodeExecutable(),
+          args: piArgs(fixture, []),
+          cwd: fixture.project,
+          env: fixture.env,
+          cols: 100,
+          rows: 40,
         });
-      };
-      await body(terminal, send, fixture);
-    } finally {
-      await terminal.close({ force: true });
-    }
+        const send = (
+          text: string,
+          until: (screen: string) => boolean,
+        ): Effect.Effect<string, never, never> =>
+          Effect.gen(function* () {
+            const after = terminal.sequence;
+            yield* Effect.promise(() =>
+              terminal.submitEditorText(text, { signal: t.signal }),
+            );
+            return yield* Effect.promise(() =>
+              terminal.waitForScreen(until, {
+                signal: t.signal,
+                after,
+                timeoutMs: 30_000,
+              }),
+            );
+          });
+        yield* Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            terminal.waitForScreen((screen) => screen.includes("❯"), {
+              signal: t.signal,
+              timeoutMs: 30_000,
+            }),
+          );
+          yield* body(terminal, send, fixture);
+        }).pipe(
+          Effect.ensuring(
+            Effect.promise(() => terminal.close({ force: true })),
+          ),
+        );
+      }),
+    );
   });
 }
 
@@ -368,26 +389,20 @@ test(
   (t: TestContext) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          withTerminal(t, {}, (_terminal, send) =>
-            Effect.runPromise(
-              Effect.gen(function* () {
-                const screen = yield* Effect.promise(() =>
-                  send(
-                    "TLLONG",
-                    (value) =>
-                      value.includes("Task list 11/12") &&
-                      value.includes("● Step 12") &&
-                      value.includes("… 4 earlier steps"),
-                  ),
-                );
-                assert.ok(screen.includes("Task list 11/12"), screen);
-                assert.ok(screen.includes("● Step 12"), screen);
-                assert.ok(screen.includes("… 4 earlier steps"), screen);
-                assert.ok(!screen.includes("widget truncated"), screen);
-              }),
-            ),
-          ),
+        yield* withTerminal(t, {}, (_terminal, send) =>
+          Effect.gen(function* () {
+            const screen = yield* send(
+              "TLLONG",
+              (value) =>
+                value.includes("Task list 11/12") &&
+                value.includes("● Step 12") &&
+                value.includes("… 4 earlier steps"),
+            );
+            assert.ok(screen.includes("Task list 11/12"), screen);
+            assert.ok(screen.includes("● Step 12"), screen);
+            assert.ok(screen.includes("… 4 earlier steps"), screen);
+            assert.ok(!screen.includes("widget truncated"), screen);
+          }),
         );
       }),
     ),
@@ -399,36 +414,28 @@ test(
   (t: TestContext) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          withTerminal(t, {}, (_terminal, send) =>
-            Effect.runPromise(
-              Effect.gen(function* () {
-                const screen = yield* Effect.promise(() =>
-                  send(
-                    "TLNEWLINE",
-                    (value) =>
-                      value
-                        .split("\n")
-                        .some((line) =>
-                          line.includes("● First line Last line"),
-                        ) &&
-                      value
-                        .split("\n")
-                        .some((line) => line.includes("○ Following step")),
-                  ),
-                );
-                const lines = screen.split("\n");
-                assert.ok(
-                  lines.some((line) => line.includes("● First line Last line")),
-                  screen,
-                );
-                assert.ok(
-                  lines.some((line) => line.includes("○ Following step")),
-                  screen,
-                );
-              }),
-            ),
-          ),
+        yield* withTerminal(t, {}, (_terminal, send) =>
+          Effect.gen(function* () {
+            const screen = yield* send(
+              "TLNEWLINE",
+              (value) =>
+                value
+                  .split("\n")
+                  .some((line) => line.includes("● First line Last line")) &&
+                value
+                  .split("\n")
+                  .some((line) => line.includes("○ Following step")),
+            );
+            const lines = screen.split("\n");
+            assert.ok(
+              lines.some((line) => line.includes("● First line Last line")),
+              screen,
+            );
+            assert.ok(
+              lines.some((line) => line.includes("○ Following step")),
+              screen,
+            );
+          }),
         );
       }),
     ),
@@ -440,29 +447,23 @@ test(
   (t: TestContext) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          withTerminal(t, {}, (_terminal, send) =>
-            Effect.runPromise(
-              Effect.gen(function* () {
-                const screen = yield* Effect.promise(() =>
-                  send(
-                    "TLEXPLAIN",
-                    (value) =>
-                      value.includes("Task list 1/3 · ● Build the fix") &&
-                      value.includes("Fix the parser before verification."),
-                  ),
-                );
-                assert.ok(
-                  screen.includes("Task list 1/3 · ● Build the fix"),
-                  screen,
-                );
-                assert.ok(
-                  screen.includes("Fix the parser before verification."),
-                  screen,
-                );
-              }),
-            ),
-          ),
+        yield* withTerminal(t, {}, (_terminal, send) =>
+          Effect.gen(function* () {
+            const screen = yield* send(
+              "TLEXPLAIN",
+              (value) =>
+                value.includes("Task list 1/3 · ● Build the fix") &&
+                value.includes("Fix the parser before verification."),
+            );
+            assert.ok(
+              screen.includes("Task list 1/3 · ● Build the fix"),
+              screen,
+            );
+            assert.ok(
+              screen.includes("Fix the parser before verification."),
+              screen,
+            );
+          }),
         );
       }),
     ),
@@ -474,47 +475,39 @@ test(
   (t: TestContext) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          withTerminal(t, {}, (_terminal, send) =>
-            Effect.runPromise(
-              Effect.gen(function* () {
-                const settled = yield* Effect.promise(() =>
-                  send(
-                    "TLBOTH",
-                    (screen) =>
-                      screen.includes("Task list 2/2 · all steps completed") &&
-                      !screen.includes("✓ Run the unit check") &&
-                      !screen.includes("✓ Run the lint check"),
-                  ),
-                );
-                assert.ok(
-                  settled.includes("Task list 2/2 · all steps completed"),
-                  settled,
-                );
-                assert.ok(!settled.includes("✓ Run the unit check"), settled);
-                assert.ok(!settled.includes("✓ Run the lint check"), settled);
-                assert.ok(
-                  !settled
-                    .split("\n")
-                    .some((line) => line.trim() === "Task list 2/2"),
-                  settled,
-                );
-                const reloaded = yield* Effect.promise(() =>
-                  send("/probe-reload", (screen) =>
-                    screen.includes("Reloaded keybindings"),
-                  ),
-                );
-                assert.ok(!reloaded.includes("✓ Run the unit check"), reloaded);
-                assert.ok(!reloaded.includes("✓ Run the lint check"), reloaded);
-                assert.ok(
-                  !reloaded
-                    .split("\n")
-                    .some((line) => line.trim() === "Task list 2/2"),
-                  reloaded,
-                );
-              }),
-            ),
-          ),
+        yield* withTerminal(t, {}, (_terminal, send) =>
+          Effect.gen(function* () {
+            const settled = yield* send(
+              "TLBOTH",
+              (screen) =>
+                screen.includes("Task list 2/2 · all steps completed") &&
+                !screen.includes("✓ Run the unit check") &&
+                !screen.includes("✓ Run the lint check"),
+            );
+            assert.ok(
+              settled.includes("Task list 2/2 · all steps completed"),
+              settled,
+            );
+            assert.ok(!settled.includes("✓ Run the unit check"), settled);
+            assert.ok(!settled.includes("✓ Run the lint check"), settled);
+            assert.ok(
+              !settled
+                .split("\n")
+                .some((line) => line.trim() === "Task list 2/2"),
+              settled,
+            );
+            const reloaded = yield* send("/probe-reload", (screen) =>
+              screen.includes("Reloaded keybindings"),
+            );
+            assert.ok(!reloaded.includes("✓ Run the unit check"), reloaded);
+            assert.ok(!reloaded.includes("✓ Run the lint check"), reloaded);
+            assert.ok(
+              !reloaded
+                .split("\n")
+                .some((line) => line.trim() === "Task list 2/2"),
+              reloaded,
+            );
+          }),
         );
       }),
     ),
@@ -523,198 +516,248 @@ test(
 test(
   "TUI shows the latest Task list above the editor and restores it after reload",
   { timeout: 120_000 },
-  async (t) => {
-    await withTerminal(t, {}, async (_terminal, send) => {
-      await send("TL1", showsV1);
-      await send("TL2", showsV2);
-      const reloaded = await send(
-        "/probe-reload",
-        (screen) => screen.includes("Reloaded keybindings") && showsV2(screen),
-      );
-      assert.ok(showsV2(reloaded), reloaded);
-    });
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* withTerminal(t, {}, (_terminal, send) =>
+          Effect.gen(function* () {
+            yield* send("TL1", showsV1);
+            yield* send("TL2", showsV2);
+            const reloaded = yield* send(
+              "/probe-reload",
+              (screen) =>
+                screen.includes("Reloaded keybindings") && showsV2(screen),
+            );
+            assert.ok(showsV2(reloaded), reloaded);
+          }),
+        );
+      }),
+    ),
 );
 
 test(
   "Committed navigation shows the Task list of the new branch",
   { timeout: 120_000 },
-  async (t) => {
-    await withTerminal(t, {}, async (_terminal, send) => {
-      await send("TL1", showsV1);
-      await send("TL2", showsV2);
-      const screen = await send(
-        "/probe-nav",
-        (value) =>
-          value.includes("probe navigation cancelled=false") && showsV1(value),
-      );
-      assert.ok(!showsV2(screen), screen);
-    });
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* withTerminal(t, {}, (_terminal, send) =>
+          Effect.gen(function* () {
+            yield* send("TL1", showsV1);
+            yield* send("TL2", showsV2);
+            const screen = yield* send(
+              "/probe-nav",
+              (value) =>
+                value.includes("probe navigation cancelled=false") &&
+                showsV1(value),
+            );
+            assert.ok(!showsV2(screen), screen);
+          }),
+        );
+      }),
+    ),
 );
 
 test(
   "Cancelled navigation keeps the current Task list",
   { timeout: 120_000 },
-  async (t) => {
-    await withTerminal(t, {}, async (_terminal, send) => {
-      await send("TL1", showsV1);
-      await send("TL2", showsV2);
-      const screen = await send("/probe-nav cancel", (value) =>
-        value.includes("probe navigation cancelled=true"),
-      );
-      assert.ok(showsV2(screen), screen);
-    });
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* withTerminal(t, {}, (_terminal, send) =>
+          Effect.gen(function* () {
+            yield* send("TL1", showsV1);
+            yield* send("TL2", showsV2);
+            const screen = yield* send("/probe-nav cancel", (value) =>
+              value.includes("probe navigation cancelled=true"),
+            );
+            assert.ok(showsV2(screen), screen);
+          }),
+        );
+      }),
+    ),
 );
 
 test(
   "the Task list survives Automatic compaction and a later reload",
   { timeout: 120_000 },
-  async (t) => {
-    await withTerminal(
-      t,
-      { contextTokens: 90_000, autoCompaction: true },
-      async (_terminal, send, fixture) => {
-        await send("TL1", showsV1);
-        await send(
-          "TL2",
-          (screen) =>
-            showsV2(screen) &&
-            screen.includes("Compacted from") &&
-            !screen.includes("Compacting context"),
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* withTerminal(
+          t,
+          { contextTokens: 90_000, autoCompaction: true },
+          (_terminal, send, fixture) =>
+            Effect.gen(function* () {
+              yield* send("TL1", showsV1);
+              yield* send(
+                "TL2",
+                (screen) =>
+                  showsV2(screen) &&
+                  screen.includes("Compacted from") &&
+                  !screen.includes("Compacting context"),
+              );
+              const entries = SessionManager.open(fixture.session).getEntries();
+              assert.ok(
+                entries.some((entry) => entry.type === "compaction"),
+                "Automatic compaction must have run",
+              );
+              const screen = yield* send(
+                "/probe-reload",
+                (value) =>
+                  value.includes("Reloaded keybindings") && showsV2(value),
+              );
+              assert.ok(showsV2(screen), screen);
+            }),
         );
-        const entries = SessionManager.open(fixture.session).getEntries();
-        assert.ok(
-          entries.some((entry) => entry.type === "compaction"),
-          "Automatic compaction must have run",
-        );
-        const screen = await send(
-          "/probe-reload",
-          (value) => value.includes("Reloaded keybindings") && showsV2(value),
-        );
-        assert.ok(showsV2(screen), screen);
-      },
-    );
-  },
+      }),
+    ),
 );
 
 test(
   "a Handoff starts the Linked session without the source Task list",
   { timeout: 120_000 },
-  async (t) => {
-    await withTerminal(t, {}, async (_terminal, send) => {
-      await send("TL2", showsV2);
-      const screen = await send("/handoff Continue the fix", (value) =>
-        value.includes("Handoff ready in a new session"),
-      );
-      assert.ok(!screen.includes("Task list"), screen);
-    });
-  },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* withTerminal(t, {}, (_terminal, send) =>
+          Effect.gen(function* () {
+            yield* send("TL2", showsV2);
+            const screen = yield* send("/handoff Continue the fix", (value) =>
+              value.includes("Handoff ready in a new session"),
+            );
+            assert.ok(!screen.includes("Task list"), screen);
+          }),
+        );
+      }),
+    ),
 );
 
 test(
   "an invalid Task list is rejected to the model and keeps the saved list",
   { timeout: 120_000 },
-  async (t) => {
-    await withTerminal(t, {}, async (_terminal, send, fixture) => {
-      await send("TL1", showsV1);
-      await send("TLBAD", (screen) =>
-        screen.includes("at most one step may be running"),
-      );
-      const results = SessionManager.open(fixture.session)
-        .getBranch()
-        .flatMap((entry) =>
-          entry.type === "message" &&
-          entry.message.role === "toolResult" &&
-          entry.message.toolName === "killeros_task_list"
-            ? [entry.message]
-            : [],
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* withTerminal(t, {}, (_terminal, send, fixture) =>
+          Effect.gen(function* () {
+            yield* send("TL1", showsV1);
+            yield* send("TLBAD", (screen) =>
+              screen.includes("at most one step may be running"),
+            );
+            const results = SessionManager.open(fixture.session)
+              .getBranch()
+              .flatMap((entry) =>
+                entry.type === "message" &&
+                entry.message.role === "toolResult" &&
+                entry.message.toolName === "killeros_task_list"
+                  ? [entry.message]
+                  : [],
+              );
+            assert.equal(results.length, 2);
+            assert.equal(results[1]?.isError, true);
+            assert.match(
+              messageText(results[1]),
+              /at most one step may be running/u,
+            );
+            const screen = yield* send(
+              "/probe-reload",
+              (value) =>
+                value.includes("Reloaded keybindings") && showsV1(value),
+            );
+            assert.ok(showsV1(screen), screen);
+          }),
         );
-      assert.equal(results.length, 2);
-      assert.equal(results[1]?.isError, true);
-      assert.match(messageText(results[1]), /at most one step may be running/u);
-      const screen = await send(
-        "/probe-reload",
-        (value) => value.includes("Reloaded keybindings") && showsV1(value),
-      );
-      assert.ok(showsV1(screen), screen);
-    });
-  },
+      }),
+    ),
 );
 
 test(
   "RPC hosts receive the Task list in tool events without a widget",
   { timeout: 120_000 },
-  async (t) => {
-    await withFixture(t, {}, async (fixture) => {
-      const rpc = new PiRpcProcess({
-        cliPath: cli,
-        cwd: fixture.project,
-        env: fixture.env,
-        args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
-      });
-      try {
-        const after = rpc.currentSequence;
-        await rpc.command("prompt", { message: "TL2" }, { signal: t.signal });
-        let widgets = 0;
-        let end: PiRpcRecord | undefined;
-        await rpc.waitFor(
-          (event) => {
-            if (
-              event.type === "extension_ui_request" &&
-              event.method === "setWidget"
-            )
-              widgets++;
-            if (
-              event.type === "tool_execution_end" &&
-              event.toolName === "killeros_task_list"
-            )
-              end = event;
-            return event.type === "agent_settled";
-          },
-          { after, signal: t.signal, timeoutMs: 30_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* withFixture(t, {}, (fixture) =>
+          Effect.gen(function* () {
+            const rpc = new PiRpcProcess({
+              cliPath: cli,
+              cwd: fixture.project,
+              env: fixture.env,
+              args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
+            });
+            yield* Effect.gen(function* () {
+              const after = rpc.currentSequence;
+              yield* Effect.promise(() =>
+                rpc.command("prompt", { message: "TL2" }, { signal: t.signal }),
+              );
+              let widgets = 0;
+              let end: PiRpcRecord | undefined;
+              yield* Effect.promise(() =>
+                rpc.waitFor(
+                  (event) => {
+                    if (
+                      event.type === "extension_ui_request" &&
+                      event.method === "setWidget"
+                    )
+                      widgets++;
+                    if (
+                      event.type === "tool_execution_end" &&
+                      event.toolName === "killeros_task_list"
+                    )
+                      end = event;
+                    return event.type === "agent_settled";
+                  },
+                  { after, signal: t.signal, timeoutMs: 30_000 },
+                ),
+              );
+              assert.ok(end);
+              assert.equal(end.isError, false);
+              assert.ok(isRecord(end.result));
+              assert.deepEqual(end.result.details, {
+                steps: lists.TL2?.map((step, index) => ({
+                  id: `step-${index + 1}`,
+                  ...step,
+                })),
+              });
+              assert.equal(
+                widgets,
+                0,
+                "RPC mode must not send a Task list widget",
+              );
+            }).pipe(Effect.ensuring(Effect.promise(() => rpc.close())));
+          }),
         );
-        assert.ok(end);
-        assert.equal(end.isError, false);
-        assert.ok(isRecord(end.result));
-        assert.deepEqual(end.result.details, {
-          steps: lists.TL2?.map((step, index) => ({
-            id: `step-${index + 1}`,
-            ...step,
-          })),
-        });
-        assert.equal(widgets, 0, "RPC mode must not send a Task list widget");
-      } finally {
-        await rpc.close();
-      }
-    });
-  },
+      }),
+    ),
 );
 
-const taskListEnd = async (
+const taskListEnd = (
   rpc: PiRpcProcess,
   message: string,
   signal: AbortSignal,
-): Promise<PiRpcRecord> => {
-  const after = rpc.currentSequence;
-  await rpc.command("prompt", { message }, { signal });
-  let end: PiRpcRecord | undefined;
-  await rpc.waitFor(
-    (event) => {
-      if (
-        event.type === "tool_execution_end" &&
-        event.toolName === "killeros_task_list"
-      )
-        end = event;
-      return event.type === "agent_settled";
-    },
-    { after, signal, timeoutMs: 30_000 },
-  );
-  assert.ok(end);
-  assert.equal(end.isError, false);
-  return end;
-};
+): Effect.Effect<PiRpcRecord, never, never> =>
+  Effect.gen(function* () {
+    const after = rpc.currentSequence;
+    yield* Effect.promise(() => rpc.command("prompt", { message }, { signal }));
+    let end: PiRpcRecord | undefined;
+    yield* Effect.promise(() =>
+      rpc.waitFor(
+        (event) => {
+          if (
+            event.type === "tool_execution_end" &&
+            event.toolName === "killeros_task_list"
+          )
+            end = event;
+          return event.type === "agent_settled";
+        },
+        { after, signal, timeoutMs: 30_000 },
+      ),
+    );
+    assert.ok(end);
+    assert.equal(end.isError, false);
+    return end;
+  });
 
 test(
   "RPC tool result text names the running Task list step",
@@ -722,26 +765,22 @@ test(
   (t: TestContext) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          withFixture(t, {}, (fixture) => {
+        yield* withFixture(t, {}, (fixture) =>
+          Effect.gen(function* () {
             const rpc = new PiRpcProcess({
               cliPath: cli,
               cwd: fixture.project,
               env: fixture.env,
               args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
             });
-            return Effect.runPromise(
-              Effect.gen(function* () {
-                const end = yield* Effect.promise(() =>
-                  taskListEnd(rpc, "TL2", t.signal),
-                );
-                assert.ok(isRecord(end.result));
-                assert.match(
-                  messageText(end.result),
-                  /Task list updated: 1\/3 completed\. Running: "Build the fix"\./u,
-                );
-              }).pipe(Effect.ensuring(Effect.promise(() => rpc.close()))),
-            );
+            yield* Effect.gen(function* () {
+              const end = yield* taskListEnd(rpc, "TL2", t.signal);
+              assert.ok(isRecord(end.result));
+              assert.match(
+                messageText(end.result),
+                /Task list updated: 1\/3 completed\. Running: "Build the fix"\./u,
+              );
+            }).pipe(Effect.ensuring(Effect.promise(() => rpc.close())));
           }),
         );
       }),
@@ -751,65 +790,70 @@ test(
 test(
   "the model receives value-based Task list guidance and may group completions",
   { timeout: 120_000 },
-  async (t) => {
-    const requests: JsonObject[] = [];
-    await withFixture(t, { requests }, async (fixture) => {
-      const rpc = new PiRpcProcess({
-        cliPath: cli,
-        cwd: fixture.project,
-        env: fixture.env,
-        args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
-      });
-      try {
-        await taskListEnd(
-          rpc,
-          "TLPAIR Fix the typo in README.md and give me a Task list.",
-          t.signal,
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const requests: JsonObject[] = [];
+        yield* withFixture(t, { requests }, (fixture) =>
+          Effect.gen(function* () {
+            const rpc = new PiRpcProcess({
+              cliPath: cli,
+              cwd: fixture.project,
+              env: fixture.env,
+              args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
+            });
+            yield* Effect.gen(function* () {
+              yield* taskListEnd(
+                rpc,
+                "TLPAIR Fix the typo in README.md and give me a Task list.",
+                t.signal,
+              );
+              const end = yield* taskListEnd(
+                rpc,
+                "TLBOTH Both checks passed together.",
+                t.signal,
+              );
+              assert.ok(isRecord(end.result));
+              const details = end.result.details;
+              assert.ok(isRecord(details) && Array.isArray(details.steps));
+              assert.deepEqual(
+                details.steps.map((step) =>
+                  isRecord(step) ? step.status : "",
+                ),
+                ["completed", "completed"],
+              );
+            }).pipe(Effect.ensuring(Effect.promise(() => rpc.close())));
+          }),
         );
-        const end = await taskListEnd(
-          rpc,
-          "TLBOTH Both checks passed together.",
-          t.signal,
+        const request = requests.find((body) => Array.isArray(body.tools));
+        assert.ok(request && Array.isArray(request.messages));
+        const instructions = request.messages
+          .filter((m) => isRecord(m) && m.role !== "user")
+          .map(messageText)
+          .join("\n");
+        const tool = (request.tools as unknown[]).find(
+          (entry) =>
+            isRecord(entry) &&
+            isRecord(entry.function) &&
+            entry.function.name === "killeros_task_list",
         );
-        assert.ok(isRecord(end.result));
-        const details = end.result.details;
-        assert.ok(isRecord(details) && Array.isArray(details.steps));
-        assert.deepEqual(
-          details.steps.map((step) => (isRecord(step) ? step.status : "")),
-          ["completed", "completed"],
-        );
-      } finally {
-        await rpc.close();
-      }
-    });
-    const request = requests.find((body) => Array.isArray(body.tools));
-    assert.ok(request && Array.isArray(request.messages));
-    const instructions = request.messages
-      .filter((m) => isRecord(m) && m.role !== "user")
-      .map(messageText)
-      .join("\n");
-    const tool = (request.tools as unknown[]).find(
-      (entry) =>
-        isRecord(entry) &&
-        isRecord(entry.function) &&
-        entry.function.name === "killeros_task_list",
-    );
-    assert.ok(isRecord(tool) && isRecord(tool.function));
-    const guidance = `${instructions}\n${String(tool.function.description)}`;
-    for (const policy of [
-      /killeros_task_list when visible progress helps the user follow longer work or work with dependent phases/u,
-      /Skip it for routine work, however many steps/u,
-      /When the user asks for a Task list, use killeros_task_list even for short or simple work/u,
-      /One update may mark several finished steps completed/u,
-      /revise the remaining steps in killeros_task_list/u,
-      /Mark a step completed only when it is finished; a failed check is not completed/u,
-    ])
-      assert.match(guidance, policy);
-    for (const rejected of [
-      /task.list[^\n]*\b(?:\d+|three|two|four) or more\b/iu,
-      /as soon as it is done/iu,
-      /instead of batching/iu,
-    ])
-      assert.doesNotMatch(guidance, rejected);
-  },
+        assert.ok(isRecord(tool) && isRecord(tool.function));
+        const guidance = `${instructions}\n${String(tool.function.description)}`;
+        for (const policy of [
+          /killeros_task_list when visible progress helps the user follow longer work or work with dependent phases/u,
+          /Skip it for routine work, however many steps/u,
+          /When the user asks for a Task list, use killeros_task_list even for short or simple work/u,
+          /One update may mark several finished steps completed/u,
+          /revise the remaining steps in killeros_task_list/u,
+          /Mark a step completed only when it is finished; a failed check is not completed/u,
+        ])
+          assert.match(guidance, policy);
+        for (const rejected of [
+          /task.list[^\n]*\b(?:\d+|three|two|four) or more\b/iu,
+          /as soon as it is done/iu,
+          /instead of batching/iu,
+        ])
+          assert.doesNotMatch(guidance, rejected);
+      }),
+    ),
 );

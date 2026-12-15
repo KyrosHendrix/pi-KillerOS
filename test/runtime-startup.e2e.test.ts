@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const scenarioId = "runtime.startup-trust";
@@ -73,11 +74,11 @@ function goalState(
   return record(record(entry.data).state);
 }
 
-async function runHistory(
+const runHistory = Effect.fnUntraced(function* (
   scenario: StartupKind,
   trusted: boolean,
   signal: AbortSignal,
-): Promise<StartupHistory> {
+) {
   const directory = mkdtempSync(
     path.join(repositoryRoot, "node_modules", ".killeros-startup-trust-"),
   );
@@ -99,106 +100,110 @@ async function runHistory(
   const cleanupFailures: unknown[] = [];
 
   const server = createServer((request, response) => {
-    void (async () => {
-      assert.equal(request.method, "POST");
-      assert.equal(request.url, "/v1/chat/completions");
-      assert.equal(request.headers.authorization, "Bearer local-startup-key");
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of request) {
-        assert.ok(chunk instanceof Uint8Array);
-        size += chunk.length;
-        assert.ok(size <= 1_048_576);
-        chunks.push(Buffer.from(chunk));
-      }
-      const body = record(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      const messages = records(body.messages);
-      const text = JSON.stringify(messages);
-      const step = requests.length;
-      const personalCount = text.split(personalMarker).length - 1;
-      requests.push({
-        ordinary,
-        roles: messages.map((message) => message.role),
-        personalCount,
-      });
-      assert.equal(
-        personalCount,
-        trusted ? 1 : 0,
-        "Personal instructions must appear once in trusted projects and never in untrusted projects, including after tool calls",
-      );
-      assert.equal(
-        text.split(setupMarker).length - 1,
-        1,
-        "Custom-run system setup must survive tool follow-ups",
-      );
-      if (step === 0 && scenario === "continuation")
-        assert.ok(
-          text.includes(queuedMarker),
-          "The custom run must receive pending nextTurn messages",
+    void Effect.runPromise(
+      Effect.gen(function* () {
+        assert.equal(request.method, "POST");
+        assert.equal(request.url, "/v1/chat/completions");
+        assert.equal(request.headers.authorization, "Bearer local-startup-key");
+        const chunks: Buffer[] = [];
+        let size = 0;
+        yield* Effect.promise(async () => {
+          for await (const chunk of request) {
+            assert.ok(chunk instanceof Uint8Array);
+            size += chunk.length;
+            assert.ok(size <= 1_048_576);
+            chunks.push(Buffer.from(chunk));
+          }
+        });
+        const body = record(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        const messages = records(body.messages);
+        const text = JSON.stringify(messages);
+        const step = requests.length;
+        const personalCount = text.split(personalMarker).length - 1;
+        requests.push({
+          ordinary,
+          roles: messages.map((message) => message.role),
+          personalCount,
+        });
+        assert.equal(
+          personalCount,
+          trusted ? 1 : 0,
+          "Personal instructions must appear once in trusted projects and never in untrusted projects, including after tool calls",
         );
-      assert.ok(rpc);
-      if (ordinary || step % 2 === 0) finalTurnAfter = rpc.currentSequence;
-      const continued = scenario === "continuation" && step === 0;
-      const tools =
-        body.tools === undefined
-          ? []
-          : records(body.tools).map((tool) => record(tool.function).name);
-      let delta: Record<string, unknown>;
-      let finishReason = "stop";
-      if (ordinary) {
-        assert.equal(tools.includes("killeros_goal_update"), false);
-        ordinaryRequestCount++;
-        assert.ok(
-          ordinaryRequestCount <= (scenario === "continuation" ? 2 : 1),
-          "Compaction may recover ordinary work only once",
+        assert.equal(
+          text.split(setupMarker).length - 1,
+          1,
+          "Custom-run system setup must survive tool follow-ups",
         );
-        if (ordinaryRequestCount === 2)
-          assert.ok(text.includes("Startup ordinary-task summary"));
-        delta = {
-          content:
-            ordinaryRequestCount === 2
-              ? "Ordinary startup request resumed"
-              : "Ordinary startup request finished",
-        };
-      } else if (step % 2 === 0) {
-        assert.ok(
-          step < (scenario === "continuation" ? 4 : 2),
-          "No extra goal turn may start",
-        );
-        assert.ok(tools.includes("killeros_goal_update"));
-        const decision = continued
-          ? {
-              status: "continue",
-              evidence: "First startup request verified",
-              nextAction: "Verify the second request",
-            }
-          : { status: "complete", evidence: "All startup requests verified" };
-        delta = {
-          tool_calls: [
-            {
-              index: 0,
-              id: `startup-${step}`,
-              type: "function",
-              function: {
-                name: "killeros_goal_update",
-                arguments: JSON.stringify(decision),
+        if (step === 0 && scenario === "continuation")
+          assert.ok(
+            text.includes(queuedMarker),
+            "The custom run must receive pending nextTurn messages",
+          );
+        assert.ok(rpc);
+        if (ordinary || step % 2 === 0) finalTurnAfter = rpc.currentSequence;
+        const continued = scenario === "continuation" && step === 0;
+        const tools =
+          body.tools === undefined
+            ? []
+            : records(body.tools).map((tool) => record(tool.function).name);
+        let delta: Record<string, unknown>;
+        let finishReason = "stop";
+        if (ordinary) {
+          assert.equal(tools.includes("killeros_goal_update"), false);
+          ordinaryRequestCount++;
+          assert.ok(
+            ordinaryRequestCount <= (scenario === "continuation" ? 2 : 1),
+            "Compaction may recover ordinary work only once",
+          );
+          if (ordinaryRequestCount === 2)
+            assert.ok(text.includes("Startup ordinary-task summary"));
+          delta = {
+            content:
+              ordinaryRequestCount === 2
+                ? "Ordinary startup request resumed"
+                : "Ordinary startup request finished",
+          };
+        } else if (step % 2 === 0) {
+          assert.ok(
+            step < (scenario === "continuation" ? 4 : 2),
+            "No extra goal turn may start",
+          );
+          assert.ok(tools.includes("killeros_goal_update"));
+          const decision = continued
+            ? {
+                status: "continue",
+                evidence: "First startup request verified",
+                nextAction: "Verify the second request",
+              }
+            : { status: "complete", evidence: "All startup requests verified" };
+          delta = {
+            tool_calls: [
+              {
+                index: 0,
+                id: `startup-${step}`,
+                type: "function",
+                function: {
+                  name: "killeros_goal_update",
+                  arguments: JSON.stringify(decision),
+                },
               },
-            },
-          ],
-        };
-        finishReason = "tool_calls";
-      } else {
-        assert.ok(messages.some((message) => message.role === "tool"));
-        delta = { content: "Goal startup response finished" };
-      }
-      response.writeHead(200, {
-        "content-type": "text/event-stream",
-        connection: "close",
-      });
-      response.end(
-        `data: ${JSON.stringify({ id: `startup-${step}`, model: "local", choices: [{ index: 0, delta, finish_reason: finishReason }], usage: { prompt_tokens: 2_000, completion_tokens: 20, total_tokens: 2_020 } })}\n\ndata: [DONE]\n\n`,
-      );
-    })().catch((error: unknown) => {
+            ],
+          };
+          finishReason = "tool_calls";
+        } else {
+          assert.ok(messages.some((message) => message.role === "tool"));
+          delta = { content: "Goal startup response finished" };
+        }
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          connection: "close",
+        });
+        response.end(
+          `data: ${JSON.stringify({ id: `startup-${step}`, model: "local", choices: [{ index: 0, delta, finish_reason: finishReason }], usage: { prompt_tokens: 2_000, completion_tokens: 20, total_tokens: 2_020 } })}\n\ndata: [DONE]\n\n`,
+        );
+      }),
+    ).catch((error: unknown) => {
       faults.push(error instanceof Error ? error.message : String(error));
       if (!response.destroyed) {
         response.writeHead(500, { connection: "close" });
@@ -207,7 +212,7 @@ async function runHistory(
     });
   });
 
-  try {
+  const body = Effect.gen(function* () {
     mkdirSync(cwd);
     mkdirSync(agentDir);
     const env: NodeJS.ProcessEnv = {
@@ -284,13 +289,16 @@ export default function (pi) {
 `,
     );
 
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
-      });
-    });
+    yield* Effect.promise(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", () => {
+            server.off("error", reject);
+            resolve();
+          });
+        }),
+    );
     const address = server.address();
     assert.ok(address && typeof address !== "string");
     writeFileSync(
@@ -351,31 +359,47 @@ export default function (pi) {
     piLaunches++;
     const data = (response: PiRpcRecord): Record<string, unknown> =>
       record(response.data);
-    const entries = async (): Promise<Record<string, unknown>[]> =>
-      records(data(await owner.command("get_entries", {}, { signal })).entries);
-    const currentState = async (): Promise<Record<string, unknown>> =>
-      data(await owner.command("get_state", {}, { signal }));
-    const assertSettled = async (): Promise<Record<string, unknown>> => {
-      const state = await currentState();
+    const entries = Effect.fnUntraced(function* () {
+      return records(
+        data(
+          yield* Effect.promise(() =>
+            owner.command("get_entries", {}, { signal }),
+          ),
+        ).entries,
+      );
+    });
+    const currentState = Effect.fnUntraced(function* () {
+      return data(
+        yield* Effect.promise(() => owner.command("get_state", {}, { signal })),
+      );
+    });
+    const assertSettled = Effect.fnUntraced(function* () {
+      const state = yield* currentState();
       assert.equal(state.isStreaming, false);
       assert.equal(state.isCompacting, false);
       return state;
-    };
-    const initialState = await currentState();
+    });
+    const initialState = yield* currentState();
     assert.equal(initialState.isStreaming, false);
     assert.equal(initialState.isCompacting, false);
     assert.equal(initialState.pendingMessageCount, 0);
-    await owner.command("prompt", { message: "/prime-startup" }, { signal });
+    yield* Effect.promise(() =>
+      owner.command("prompt", { message: "/prime-startup" }, { signal }),
+    );
     const startedAfter = owner.currentSequence;
-    await owner.command(
-      "prompt",
-      { message: "/goal Verify startup lifecycle" },
-      { signal },
+    yield* Effect.promise(() =>
+      owner.command(
+        "prompt",
+        { message: "/goal Verify startup lifecycle" },
+        { signal },
+      ),
     );
     if (scenario === "startup abort") {
-      const settled = await owner.waitFor(
-        (event) => event.type === "agent_settled",
-        { after: startedAfter, signal },
+      const settled = yield* Effect.promise(() =>
+        owner.waitFor((event) => event.type === "agent_settled", {
+          after: startedAfter,
+          signal,
+        }),
       );
       assert.equal(settled.aborted, true);
       assert.equal(
@@ -383,27 +407,33 @@ export default function (pi) {
         0,
         "Aborting during setup must prevent provider work",
       );
-      assert.equal(goalState(await entries()).status, "paused");
-      await assertSettled();
-      await owner.command("prompt", { message: "/goal resume" }, { signal });
+      assert.equal(goalState(yield* entries()).status, "paused");
+      yield* assertSettled();
+      yield* Effect.promise(() =>
+        owner.command("prompt", { message: "/goal resume" }, { signal }),
+      );
     }
-    await owner.waitFor(
-      (event) => {
-        if (event.type !== "entry_appended") return false;
-        const entry = record(event.entry);
-        return (
-          entry.type === "custom" &&
-          entry.customType === "killeros-goal" &&
-          record(entry.data).event === "complete"
-        );
-      },
-      { after: startedAfter, signal },
+    yield* Effect.promise(() =>
+      owner.waitFor(
+        (event) => {
+          if (event.type !== "entry_appended") return false;
+          const entry = record(event.entry);
+          return (
+            entry.type === "custom" &&
+            entry.customType === "killeros-goal" &&
+            record(entry.data).event === "complete"
+          );
+        },
+        { after: startedAfter, signal },
+      ),
     );
-    await owner.waitFor((event) => event.type === "agent_settled", {
-      after: finalTurnAfter,
-      signal,
-    });
-    const completed = await entries();
+    yield* Effect.promise(() =>
+      owner.waitFor((event) => event.type === "agent_settled", {
+        after: finalTurnAfter,
+        signal,
+      }),
+    );
+    const completed = yield* entries();
     assert.equal(goalState(completed).status, "complete");
     assert.equal(
       goalState(completed).turns,
@@ -413,10 +443,12 @@ export default function (pi) {
     assert.equal(requests.length, scenario === "continuation" ? 4 : 2);
     goalRequestCount = requests.length;
     assert.deepEqual(faults, []);
-    assert.equal((await assertSettled()).pendingMessageCount, 0);
-    await owner.command("prompt", { message: "/startup-reload" }, { signal });
-    assert.equal(goalState(await entries()).status, "complete");
-    assert.equal((await assertSettled()).pendingMessageCount, 0);
+    assert.equal((yield* assertSettled()).pendingMessageCount, 0);
+    yield* Effect.promise(() =>
+      owner.command("prompt", { message: "/startup-reload" }, { signal }),
+    );
+    assert.equal(goalState(yield* entries()).status, "complete");
+    assert.equal((yield* assertSettled()).pendingMessageCount, 0);
     const beforeOrdinary = requests.length;
     ordinary = true;
     if (scenario === "continuation") {
@@ -426,41 +458,49 @@ export default function (pi) {
           autoCompaction: { enabled: true, percentRemaining: 100 },
         }),
       );
-      await owner.command("set_auto_compaction", { enabled: true }, { signal });
+      yield* Effect.promise(() =>
+        owner.command("set_auto_compaction", { enabled: true }, { signal }),
+      );
     }
     const ordinaryAfter = owner.currentSequence;
-    await owner.command(
-      "prompt",
-      { message: "Verify an ordinary request after reload" },
-      { signal },
+    yield* Effect.promise(() =>
+      owner.command(
+        "prompt",
+        { message: "Verify an ordinary request after reload" },
+        { signal },
+      ),
     );
     const finalText =
       scenario === "continuation"
         ? "Ordinary startup request resumed"
         : "Ordinary startup request finished";
-    await owner.waitFor(
-      (event) =>
-        event.type === "agent_end" &&
-        records(event.messages).some(
-          (message) =>
-            message.role === "assistant" &&
-            records(message.content).some(
-              (part) => part.type === "text" && part.text === finalText,
-            ),
-        ),
-      { after: ordinaryAfter, signal },
+    yield* Effect.promise(() =>
+      owner.waitFor(
+        (event) =>
+          event.type === "agent_end" &&
+          records(event.messages).some(
+            (message) =>
+              message.role === "assistant" &&
+              records(message.content).some(
+                (part) => part.type === "text" && part.text === finalText,
+              ),
+          ),
+        { after: ordinaryAfter, signal },
+      ),
     );
-    await owner.waitFor((event) => event.type === "agent_settled", {
-      after: finalTurnAfter,
-      signal,
-    });
+    yield* Effect.promise(() =>
+      owner.waitFor((event) => event.type === "agent_settled", {
+        after: finalTurnAfter,
+        signal,
+      }),
+    );
     assert.equal(
       requests.length,
       beforeOrdinary + (scenario === "continuation" ? 2 : 1),
     );
     assert.equal(ordinaryRequestCount, scenario === "continuation" ? 2 : 1);
-    assert.equal((await assertSettled()).pendingMessageCount, 0);
-    const finalEntries = await entries();
+    assert.equal((yield* assertSettled()).pendingMessageCount, 0);
+    const finalEntries = yield* entries();
     assert.equal(goalState(finalEntries).turns, 2);
     const probes = finalEntries
       .filter(
@@ -486,52 +526,65 @@ export default function (pi) {
       "Pi must remain busy throughout startup handlers",
     );
     assert.deepEqual(faults, []);
-  } catch (error) {
-    failure = error;
-  } finally {
-    if (rpc) {
-      try {
-        const closed = await rpc.close();
+  });
+  const outcome = yield* Effect.exit(body);
+  if (Exit.isFailure(outcome)) failure = Cause.squash(outcome.cause);
+  if (rpc) {
+    const closing = rpc;
+    const closeOutcome = yield* Effect.exit(
+      Effect.gen(function* () {
+        const closed = yield* Effect.promise(() => closing.close());
         assert.equal(closed.exit.code, 0);
         assert.equal(closed.forced, false);
         assert.equal(closed.treeCleanupError, undefined);
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
+      }),
+    );
+    if (Exit.isFailure(closeOutcome)) {
+      cleanupFailures.push(Cause.squash(closeOutcome.cause));
     }
-    server.closeAllConnections();
-    if (server.listening) {
-      try {
-        await new Promise<void>((resolve, reject) => {
-          server.close((error) => (error ? reject(error) : resolve()));
-        });
-      } catch (error) {
-        cleanupFailures.push(error);
-      }
+  }
+  server.closeAllConnections();
+  if (server.listening) {
+    const serverCloseOutcome = yield* Effect.exit(
+      Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            server.close((error) => (error ? reject(error) : resolve()));
+          }),
+      ),
+    );
+    if (Exit.isFailure(serverCloseOutcome)) {
+      cleanupFailures.push(Cause.squash(serverCloseOutcome.cause));
     }
-    try {
-      await removeDirectoryEventually(directory);
+  }
+  const removeOutcome = yield* Effect.exit(
+    Effect.gen(function* () {
+      yield* Effect.promise(() => removeDirectoryEventually(directory));
       assert.equal(
         existsSync(directory),
         false,
         "All startup fixture files must be removed",
       );
-    } catch (error) {
-      cleanupFailures.push(error);
-    }
+    }),
+  );
+  if (Exit.isFailure(removeOutcome)) {
+    cleanupFailures.push(Cause.squash(removeOutcome.cause));
   }
 
   if (failure !== undefined || cleanupFailures.length > 0) {
     if (existsSync(directory)) {
-      try {
-        await removeDirectoryEventually(directory);
-        assert.equal(
-          existsSync(directory),
-          false,
-          "Startup fixture cleanup must finish after failure evidence is captured",
-        );
-      } catch (error) {
-        cleanupFailures.push(error);
+      const retryOutcome = yield* Effect.exit(
+        Effect.gen(function* () {
+          yield* Effect.promise(() => removeDirectoryEventually(directory));
+          assert.equal(
+            existsSync(directory),
+            false,
+            "Startup fixture cleanup must finish after failure evidence is captured",
+          );
+        }),
+      );
+      if (Exit.isFailure(retryOutcome)) {
+        cleanupFailures.push(Cause.squash(retryOutcome.cause));
       }
     }
     const diagnostics = JSON.stringify(
@@ -583,11 +636,12 @@ export default function (pi) {
       });
     } catch (error) {
       if (!existsSync(path.join(failureDirectory, "failure.txt"))) {
-        try {
-          await removeDirectoryEventually(failureDirectory);
-        } catch (cleanupError) {
+        const reportCleanupOutcome = yield* Effect.exit(
+          Effect.promise(() => removeDirectoryEventually(failureDirectory)),
+        );
+        if (Exit.isFailure(reportCleanupOutcome)) {
           throw new AggregateError(
-            [error, cleanupError],
+            [error, Cause.squash(reportCleanupOutcome.cause)],
             `${scenarioId} failed and failure evidence cleanup failed`,
           );
         }
@@ -604,67 +658,70 @@ export default function (pi) {
     requests,
     processCounts: { pi: piLaunches, git: gitLaunches, other: 0 },
   };
-}
+});
 
 test(
   "installed Pi preserves continuation, startup-abort, trust, and reload",
   {
     timeout: 240_000,
   },
-  async (t) => {
-    const histories: StartupHistory[] = [];
-    for (const [scenario, trusted] of [
-      ["continuation", true],
-      ["startup abort", true],
-      ["continuation", false],
-      ["startup abort", false],
-    ] as const) {
-      const history = await runHistory(scenario, trusted, t.signal);
-      histories.push(history);
-      t.diagnostic(JSON.stringify({ scenarioId, ...history }));
-    }
-    assert.deepEqual(
-      histories.map(({ scenario, trusted }) => [scenario, trusted]),
-      [
-        ["continuation", true],
-        ["startup abort", true],
-        ["continuation", false],
-        ["startup abort", false],
-      ],
-    );
-    assert.deepEqual(
-      histories.map(({ goalRequests, ordinaryRequests }) => [
-        goalRequests,
-        ordinaryRequests,
-      ]),
-      [
-        [4, 2],
-        [2, 1],
-        [4, 2],
-        [2, 1],
-      ],
-    );
-    assert.deepEqual(
-      histories.reduce(
-        (counts, history) => ({
-          pi: counts.pi + history.processCounts.pi,
-          git: counts.git + history.processCounts.git,
-          other: counts.other + history.processCounts.other,
-        }),
-        { pi: 0, git: 0, other: 0 },
-      ),
-      { pi: 4, git: 4, other: 0 },
-    );
-    t.diagnostic(
-      JSON.stringify({
-        scenarioId,
-        histories: histories.length,
-        providerRequests: histories.reduce(
-          (count, history) => count + history.requests.length,
-          0,
-        ),
-        processCounts: { pi: 4, fixtureGit: 4, other: 0 },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const histories: StartupHistory[] = [];
+        for (const [scenario, trusted] of [
+          ["continuation", true],
+          ["startup abort", true],
+          ["continuation", false],
+          ["startup abort", false],
+        ] as const) {
+          const history = yield* runHistory(scenario, trusted, t.signal);
+          histories.push(history);
+          t.diagnostic(JSON.stringify({ scenarioId, ...history }));
+        }
+        assert.deepEqual(
+          histories.map(({ scenario, trusted }) => [scenario, trusted]),
+          [
+            ["continuation", true],
+            ["startup abort", true],
+            ["continuation", false],
+            ["startup abort", false],
+          ],
+        );
+        assert.deepEqual(
+          histories.map(({ goalRequests, ordinaryRequests }) => [
+            goalRequests,
+            ordinaryRequests,
+          ]),
+          [
+            [4, 2],
+            [2, 1],
+            [4, 2],
+            [2, 1],
+          ],
+        );
+        assert.deepEqual(
+          histories.reduce(
+            (counts, history) => ({
+              pi: counts.pi + history.processCounts.pi,
+              git: counts.git + history.processCounts.git,
+              other: counts.other + history.processCounts.other,
+            }),
+            { pi: 0, git: 0, other: 0 },
+          ),
+          { pi: 4, git: 4, other: 0 },
+        );
+        t.diagnostic(
+          JSON.stringify({
+            scenarioId,
+            histories: histories.length,
+            providerRequests: histories.reduce(
+              (count, history) => count + history.requests.length,
+              0,
+            ),
+            processCounts: { pi: 4, fixtureGit: 4, other: 0 },
+          }),
+        );
       }),
-    );
-  },
+    ),
 );
