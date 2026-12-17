@@ -44,7 +44,7 @@ const GoalUpdateParams = Type.Object({
     minLength: 1,
     maxLength: GOAL_EVIDENCE_LIMIT,
     description:
-      "Concrete current-turn evidence for completion, progress, or the repeated blocker",
+      "Concrete current-turn evidence for completion, progress, or the repeated blocker. For a blocker, name what the user must provide or do to remove it",
   }),
   nextAction: Type.Optional(
     Type.String({
@@ -63,6 +63,13 @@ const GoalUpdateParams = Type.Object({
     }),
   ),
 });
+
+const COMPLETE_NEXT_STEP =
+  "Next: do not call killeros_goal_update again. End this request with a brief summary for the user: what changed, which checks ran and their results, and what remains. Report only what tool results in this session show.";
+const CONTINUE_NEXT_STEP =
+  "Next: do not call killeros_goal_update again in this request. End your response with a short status; KillerOS starts the next goal turn after this request settles.";
+const BLOCKED_NEXT_STEP =
+  "Next: automatic goal turns have stopped; do not call killeros_goal_update again. End this request by telling the user what blocks the goal and exactly what they must provide or do, then that /goal resume continues it.";
 
 interface GoalUpdateDetails {
   status: "complete" | "continue" | "blocked" | "blocker-audit";
@@ -242,9 +249,11 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
     );
     if (state.status === "blocked")
       runtime.blockedCompletion = { kind: "accepted", generation };
-    const text = state.verification
-      ? `Goal verified complete at ${safeTerminalText(state.verification.path)}: ${evidence}`
-      : `Goal marked complete (model-reported): ${evidence}`;
+    const text = `${
+      state.verification
+        ? `Goal verified complete at ${safeTerminalText(state.verification.path)}: ${evidence}`
+        : `Goal marked complete (model-reported): ${evidence}`
+    }\n${COMPLETE_NEXT_STEP}`;
     return {
       content: [{ type: "text", text }],
       details: { status: "complete", evidence, verification },
@@ -309,7 +318,7 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
       content: [
         {
           type: "text",
-          text: `Model-reported progress recorded; the goal remains active: ${evidence}`,
+          text: `Model-reported progress recorded; the goal remains active: ${evidence}\n${CONTINUE_NEXT_STEP}`,
         },
       ],
       details: { status: "continue", evidence, nextAction },
@@ -366,7 +375,7 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
       content: [
         {
           type: "text",
-          text: `Blocker audit ${streak}/3 recorded; the goal remains active: ${evidence}`,
+          text: `Blocker audit ${streak}/3 recorded; the goal remains active: ${evidence}\n${CONTINUE_NEXT_STEP}`,
         },
       ],
       details: { status: "blocker-audit", evidence, blockerKey, streak },
@@ -390,7 +399,12 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
     }),
   );
   return {
-    content: [{ type: "text", text: `Goal marked blocked: ${evidence}` }],
+    content: [
+      {
+        type: "text",
+        text: `Goal marked blocked: ${evidence}\n${BLOCKED_NEXT_STEP}`,
+      },
+    ],
     details: { status: "blocked", evidence, blockerKey, streak },
   };
 });

@@ -3930,7 +3930,7 @@ test(
                     "the retry must succeed",
                   );
                   assert.equal(
-                    toolResultText(retryResult),
+                    toolResultText(retryResult).split("\n")[0],
                     "Goal verified complete at " +
                       target +
                       ": Completed on the retry after cancellation",
@@ -4547,7 +4547,7 @@ test(
               assert.ok(result);
               assert.equal(
                 toolResultText(result),
-                `Goal verified complete at ${required}: ${complete.evidence}`,
+                `Goal verified complete at ${required}: ${complete.evidence}\nNext: do not call killeros_goal_update again. End this request with a brief summary for the user: what changed, which checks ran and their results, and what remains. Report only what tool results in this session show.`,
               );
               const saved = savedGoalEntries(entries);
               assert.equal(

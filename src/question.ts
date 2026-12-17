@@ -74,6 +74,9 @@ const QuestionParams = Type.Object({
   ),
 });
 
+const CHAT_QUESTION_FALLBACK =
+  "Interactive questions are unavailable in this mode. Ask the user only when a decision truly requires their input: end your reply with one short question that lists the concrete options. Otherwise proceed and state any assumption you made.";
+
 type QuestionParamsValue = Static<typeof QuestionParams>;
 
 type NormalizedQuestionSelection =
@@ -310,6 +313,7 @@ export function registerQuestionTool(pi: ExtensionAPI): void {
     };
   });
 
+  let interactive = true;
   const questionTool: ToolDefinition<typeof QuestionParams, QuestionDetails> = {
     name: "question",
     label: "Question",
@@ -323,6 +327,8 @@ export function registerQuestionTool(pi: ExtensionAPI): void {
     parameters: QuestionParams,
     exposure: "model-only",
     executionMode: "sequential",
+    prepareLoadout: () =>
+      interactive ? undefined : { hiddenDeclarations: ["question"] },
 
     execute(_toolCallId, params, signal, _onUpdate, ctx) {
       return Effect.runPromise(
@@ -435,4 +441,14 @@ export function registerQuestionTool(pi: ExtensionAPI): void {
     },
   };
   pi.registerTool(questionTool);
+  pi.on("session_start", (_event, ctx) => {
+    if (interactive === (ctx.mode === "tui")) return;
+    interactive = ctx.mode === "tui";
+    pi.setActiveTools(pi.getActiveTools());
+  });
+  pi.on("before_agent_start", (event) =>
+    !interactive && pi.getActiveTools().includes(questionTool.name)
+      ? { systemPrompt: `${event.systemPrompt}\n\n${CHAT_QUESTION_FALLBACK}` }
+      : undefined,
+  );
 }

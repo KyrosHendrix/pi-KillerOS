@@ -283,7 +283,7 @@ const runHistory = Effect.fnUntraced(function* (
           });
           assert.deepEqual(
             toolNames,
-            ["question", "killeros_task_list"],
+            ["killeros_task_list"],
             "No goal tool may activate in print or JSON mode",
           );
           const last = body.messages.at(-1);

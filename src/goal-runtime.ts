@@ -830,10 +830,10 @@ function goalInstructions(state: GoalState, heading: string): string {
     "Continue making concrete progress toward this unchanged objective. Re-check repository state and prior results instead of repeating work.",
     ...(state.turnDecision === undefined
       ? [
-          "Before ending this turn, choose exactly one accepted goal decision.",
+          "Before ending this turn, choose exactly one accepted goal decision unless a killeros_goal_update result in this request already accepted one. After an accepted decision, never call killeros_goal_update again in this request; follow the next step its result gives, even though this prompt still describes the turn as active.",
           "After auditing and verifying the whole objective, call killeros_goal_update with status complete and concise evidence.",
           "If useful work remains, call killeros_goal_update with status continue, concrete evidence from this turn, and one concrete nextAction toward the unchanged objective.",
-          "If one external impasse persists, call killeros_goal_update with status blocked, the same lowercase blockerKey, and current evidence; attempts one and two record audits and attempt three marks the goal blocked.",
+          "If one external impasse persists, call killeros_goal_update with status blocked, the same lowercase blockerKey, and current evidence that names the impasse and what the user must provide or do to remove it; attempts one and two record audits and attempt three marks the goal blocked.",
         ]
       : [
           "This logical turn already has one accepted decision. Do not call killeros_goal_update again; finish the interrupted request, then let KillerOS start the authorized next turn after settlement.",

@@ -135,7 +135,11 @@ test(
                 .map((tool) => String(record(tool.function).name))
                 .sort();
               requestTools.push(names);
-              assert.deepEqual(names, [...expectedTools].sort());
+              assert.deepEqual(
+                names,
+                expectedTools.filter((name) => name !== "question").sort(),
+                "RPC keeps question active but leaves out its declaration",
+              );
               const last = records(body.messages).at(-1);
               assert.ok(last);
               const lastText =

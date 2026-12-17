@@ -178,8 +178,8 @@ Put up to 32 KiB of text in `AGENTS.local.md` in the project folder. KillerOS ad
 | Mode       | Questions | Goals | Automatic compaction | Task list        |
 | ---------- | --------- | ----- | -------------------- | ---------------- |
 | TUI        | Yes       | Yes   | Yes                  | Above the editor |
-| RPC        | No        | Yes   | Yes                  | In tool events   |
-| Print/JSON | No        | No    | No                   | Saved, not shown |
+| RPC        | In chat   | Yes   | Yes                  | Status and chat  |
+| Print/JSON | In chat   | No    | No                   | Saved, not shown |
 
 <details>
 <summary><b>Scrollback, keybindings, tools, and models</b></summary>
@@ -187,6 +187,7 @@ Put up to 32 KiB of text in `AGENTS.local.md` in the project folder. KillerOS ad
 KillerOS leaves Pi's `tuiMode` and `quietStartup` preferences unchanged. Pi defaults to fullscreen. For terminal-owned scrollback, use `--tui-mode regular` or `"tuiMode": "regular"`. Your keybindings still apply.
 
 - **Tools:** Pi's native `--tools` and `--exclude-tools` support `*` patterns. Quote patterns like `"killeros_*"` so the shell does not expand them. Use `--exclude-tools` instead of `-name` modifiers. See [tool selection](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md#tools).
+- **Questions outside the TUI:** In RPC, print, and JSON modes, KillerOS keeps `question` selected but leaves it out of the model's tools and asks the agent to put any needed question in its reply instead.
 - **Allowlists:** Your allowlist must include `question` for questions and `killeros_task_list` for the task list. It must also permit `killeros_goal_update` for goals. Excluding the goal tool pauses goals.
 - **Images:** In Pi codemode, `tools.read()` returns an image block for images. Pass it to `image()` to display it. See [calling tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md#call-tools).
 - **Models:** Use `/thinking` and `samplingParamsByThinkingLevel` for [native sampling](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md#configure-sampling-by-thinking-level).
@@ -197,7 +198,7 @@ KillerOS leaves Pi's `tuiMode` and `quietStartup` preferences unchanged. Pi defa
 <details>
 <summary><b>Use goals in T3 Code or build a Pi RPC host</b></summary>
 
-In T3 Code, enable KillerOS in the Pi provider and enter `/goal` commands in the composer of a saved session. T3 Code can show the live goal above the composer. Task list updates appear as tool calls rather than a checklist.
+In T3 Code, enable KillerOS in the Pi provider and enter `/goal` commands in the composer of a saved session. T3 Code can show the live goal above the composer. Task list progress arrives as a separate status label, each update posts the full Task list in the chat, and agent questions arrive as chat replies.
 
 **Send a command**
 
@@ -226,6 +227,10 @@ Cache entries by session ID. When using a `since` cursor, merge the returned ent
 Watch `extension_ui_request` events with `method: "setStatus"` and `statusKey: "killeros-goal"`. Keep one label for that key in the current session. Replace it with `statusText`, such as `Goal paused · Review the release notes`. Remove the label if Pi omits `statusText`. No reply is needed.
 
 The label follows goal updates, session opens, reloads, and branch changes. A failed write can leave the live goal different from the saved goal. Display the label as text and use versioned entries for saved state.
+
+**Display Task list progress**
+
+Treat `statusKey: "killeros-task-list"` the same way, as a separate label beside the goal. Its `statusText` reads like `Task list 1/3 · Running: Build the fix`. KillerOS clears it when the list is emptied, and once a request settles with every step completed. It follows session opens, reloads, branch changes, and compaction. After each accepted update, KillerOS also sends the full Task list as an `extension_ui_request` with `method: "notify"`. Its first line is a summary followed by U+3000 spaces, so a single-line view shows only the summary. Each following line is one step in a `├─`/`└─` tree, marked `✓`, `●`, or `○`. KillerOS sends no Task list widget in RPC mode.
 
 </details>
 
@@ -260,7 +265,7 @@ node --test --test-force-exit --experimental-strip-types test/RepositoryContract
 | `src/worked-for.ts`      | Receipts, with check recognition in `src/checks.ts`.         |
 | `src/footer.ts`          | Session and goal status.                                     |
 | `src/shell-ui.ts`        | Header, editor, theme, and working indicator.                |
-| `src/task-list.ts`       | Task list tool and widget.                                   |
+| `src/task-list.ts`       | Task list tool, widget, and RPC status and notice.           |
 | `src/settings.ts`        | Locked updates to `killeros.json`.                           |
 | `themes/killeros.json`   | Terminal colors.                                             |
 
