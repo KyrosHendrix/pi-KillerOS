@@ -11,6 +11,15 @@
 - Leave thinking, sampling, MCP and codemode settings to Pi. Never migrate credentials.
 - Keep `question` and `killeros_goal_update` sequential and `model-only`, visible to the model but inaccessible to codemode scripts.
 
+## T3 Code features
+
+T3 Code runs Pi in RPC mode. Keep these features in step with [the RPC host docs](README.md#pi-modes-and-settings), and recheck them in the T3 Code desktop app when you change them:
+
+- Goal label: `setStatus` with `statusKey: "killeros-goal"`, owned by `src/goal-runtime.ts`.
+- Task list label: `setStatus` with `statusKey: "killeros-task-list"`, owned by `src/task-list.ts`.
+- Task list chat notice: `notify` after each accepted update, owned by `src/task-list.ts`. It keeps the summary line, U+3000 padding and `├─`/`└─` tree, so T3 Code's closed row shows only the summary. Use `notify`, not `pi.sendMessage`, to keep it out of model context.
+- Questions: outside the TUI, `src/question.ts` hides `question` from the model and asks it to put questions in its reply.
+
 ## Requests and goals
 
 - Finalize receipts and completion sounds at `agent_settled`, not on provider results.

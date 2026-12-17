@@ -7,11 +7,15 @@ import { Text } from "@earendil-works/pi-tui";
 import { Effect, Option, Schema } from "effect";
 import { Type, type Static } from "typebox";
 import { BoundedText } from "./bounded-text.ts";
+import { isAutomationMode } from "./pi-context.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export const TASK_LIST_TOOL = "killeros_task_list";
 const WIDGET_KEY = "killeros-task-list";
+const STATUS_KEY = "killeros-task-list";
 const MAX_TASK_LIST_ROWS = 9;
+const CLOSED_ROW_PADDING = "\u3000".repeat(120);
+const STEP_MARKS = { completed: "✓", running: "●", pending: "○" } as const;
 
 const TaskListDetails = Schema.Struct({
   steps: Schema.Array(
@@ -73,17 +77,27 @@ function displayText(value: string): string {
   return safeTerminalText(value).replace(/\s+/gu, " ").trim();
 }
 
+function hasVisibleText(value: string): boolean {
+  return /[^\s\p{Default_Ignorable_Code_Point}]/u.test(displayText(value));
+}
+
 function allStepsCompleted(steps: readonly TaskListStep[]): boolean {
   return steps.length > 0 && steps.every((step) => step.status === "completed");
+}
+
+function taskListSummary(steps: readonly TaskListStep[]): string {
+  const done = steps.filter((step) => step.status === "completed").length;
+  const running = steps.find((step) => step.status === "running");
+  return `Task list ${done}/${steps.length}${running === undefined ? "" : ` · Running: ${displayText(running.text)}`}`;
 }
 
 function taskListStepLine(step: TaskListStep, theme: Theme): string {
   const text = displayText(step.text);
   if (step.status === "completed")
-    return `${theme.fg("success", "✓")} ${theme.fg("dim", text)}`;
+    return `${theme.fg("success", STEP_MARKS.completed)} ${theme.fg("dim", text)}`;
   if (step.status === "running")
-    return `${theme.fg("accent", "●")} ${theme.fg("text", text)}`;
-  return `${theme.fg("dim", "○")} ${theme.fg("muted", text)}`;
+    return `${theme.fg("accent", STEP_MARKS.running)} ${theme.fg("text", text)}`;
+  return `${theme.fg("dim", STEP_MARKS.pending)} ${theme.fg("muted", text)}`;
 }
 
 function selectTaskListRows(
@@ -121,6 +135,13 @@ function selectTaskListRows(
 }
 
 let runningStep: string | undefined;
+let lastRpcStatus: string | undefined | null = null;
+
+function setRpcStatus(ctx: ExtensionContext, status: string | undefined): void {
+  if (ctx.mode !== "rpc" || status === lastRpcStatus) return;
+  ctx.ui.setStatus(STATUS_KEY, status);
+  lastRpcStatus = status;
+}
 
 export function runningTaskListStep(): string | undefined {
   return runningStep;
@@ -135,14 +156,15 @@ const showTaskList = (
       ? list.value.steps.find((step) => step.status === "running")
       : undefined;
     runningStep = running ? displayText(running.text) : undefined;
+    const steps = Option.isSome(list) ? list.value.steps : [];
+    const done = steps.filter((step) => step.status === "completed").length;
+    setRpcStatus(ctx, steps.length === 0 ? undefined : taskListSummary(steps));
     if (ctx.mode !== "tui") return;
-    if (Option.isNone(list) || list.value.steps.length === 0) {
+    if (steps.length === 0) {
       ctx.ui.setWidget(WIDGET_KEY, undefined);
       return;
     }
-    const { steps } = list.value;
     const theme = ctx.ui.theme;
-    const done = steps.filter((step) => step.status === "completed").length;
     ctx.ui.setWidget(
       WIDGET_KEY,
       [
@@ -160,6 +182,7 @@ const showTaskList = (
 const clearTaskList = (ctx: ExtensionContext) =>
   Effect.sync(() => {
     runningStep = undefined;
+    setRpcStatus(ctx, undefined);
     if (ctx.mode === "tui") ctx.ui.setWidget(WIDGET_KEY, undefined);
   });
 
@@ -189,9 +212,9 @@ const updateTaskList = Effect.fnUntraced(function* (
     text: step.text.trim(),
     status: step.status,
   }));
-  if (steps.some((step) => step.text.length === 0))
+  if (!steps.every((step) => hasVisibleText(step.text)))
     return yield* new TaskListError({
-      message: "Task list rejected: every step needs text.",
+      message: "Task list rejected: every step needs visible text.",
     });
   if (steps.filter((step) => step.status === "running").length > 1)
     return yield* new TaskListError({
@@ -205,6 +228,19 @@ const updateTaskList = Effect.fnUntraced(function* (
   yield* showTaskList(ctx, Option.some(details));
   const done = steps.filter((step) => step.status === "completed").length;
   const running = steps.find((step) => step.status === "running");
+  if (ctx.mode === "rpc" && steps.length > 0) {
+    ctx.ui.notify(
+      [
+        `${taskListSummary(steps)}${allStepsCompleted(steps) ? " · All steps completed" : ""}${CLOSED_ROW_PADDING}`,
+        ...(explanation ? [displayText(explanation)] : []),
+        ...steps.map(
+          (step, index) =>
+            `${index === steps.length - 1 ? "└─" : "├─"} ${STEP_MARKS[step.status]} ${displayText(step.text)}`,
+        ),
+      ].join("\n"),
+      "info",
+    );
+  }
   return {
     content: [
       {
@@ -222,13 +258,15 @@ const updateTaskList = Effect.fnUntraced(function* (
 });
 
 export function registerTaskList(pi: ExtensionAPI): void {
-  const restore = (_event: unknown, ctx: ExtensionContext) =>
+  const restore = (_event: unknown, ctx: ExtensionContext) => {
+    lastRpcStatus = null;
     Effect.runSync(restoreTaskList(ctx));
+  };
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
   pi.on("session_compact", restore);
   pi.on("agent_settled", (_event, ctx) => {
-    if (ctx.mode !== "tui" || !ctx.isIdle?.() || ctx.hasPendingMessages?.())
+    if (!isAutomationMode(ctx) || !ctx.isIdle?.() || ctx.hasPendingMessages?.())
       return;
     Effect.runSync(hideCompletedTaskList(ctx));
   });

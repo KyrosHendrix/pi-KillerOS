@@ -1346,7 +1346,7 @@ export default function runtimeToolsProbe(pi) {
 }
 
 function assertDeclarations(
-  provider: LocalToolProvider,
+  family: PiFamily,
   start: number,
   options: {
     codemode: CodemodeMode;
@@ -1358,9 +1358,9 @@ function assertDeclarations(
     read?: boolean;
     write?: boolean;
   },
-  end = provider.requests.length,
+  end = family.provider.requests.length,
 ): void {
-  const requests = provider.requests.slice(start, end);
+  const requests = family.provider.requests.slice(start, end);
   assert.ok(
     requests.length > 0,
     "the provider must receive at least one request for this state",
@@ -1381,7 +1381,7 @@ function assertDeclarations(
     const systemPrompt = systemMessages
       .map((message) => textContent(message.content))
       .join("\n");
-    const question = options.question ?? true;
+    const question = options.question ?? family.mode === "tui";
     const goalTool = options.goalTool ?? options.activeGoal;
     const exposureProbe = options.exposureProbe ?? true;
     const unrelated = options.unrelated ?? options.codemode !== "only";
@@ -1422,13 +1422,13 @@ function assertDeclarations(
         options.write,
         `request ${start + offset + 1}: write selection`,
       );
-    if (question)
-      assert.ok(
-        systemPrompt.includes(
-          "Use question only when user input is required to choose between concrete alternatives",
-        ),
-        `request ${start + offset + 1}: declared question guidance reaches the provider`,
-      );
+    assert.equal(
+      systemPrompt.includes(
+        "Use question only when user input is required to choose between concrete alternatives",
+      ),
+      question,
+      `request ${start + offset + 1}: question guidance follows its declaration`,
+    );
     assert.equal(
       prompt.includes("Active KillerOS goal"),
       options.activeGoal,
@@ -1437,7 +1437,7 @@ function assertDeclarations(
     if (options.activeGoal) {
       assert.match(
         prompt,
-        /Before ending this turn, choose exactly one accepted goal decision/u,
+        /Before ending this turn, choose exactly one accepted goal decision unless a killeros_goal_update result in this request already accepted one\. After an accepted decision, never call killeros_goal_update again in this request; follow the next step its result gives/u,
       );
       assert.match(prompt, /call killeros_goal_update with status complete/u);
     }
@@ -1699,7 +1699,7 @@ function runMatrixFamily(
         "Inspect the declarations without a goal",
         `NO_GOAL_${name}`,
       );
-      assertDeclarations(family.provider, noGoalStart, {
+      assertDeclarations(family, noGoalStart, {
         codemode,
         activeGoal: false,
         read: codemode === "only" ? false : undefined,
@@ -1821,7 +1821,7 @@ function runMatrixFamily(
 
       assert.equal(family.provider.requests.length, activeRequestStart + 4);
       assertDeclarations(
-        family.provider,
+        family,
         activeRequestStart,
         {
           codemode,
@@ -1838,7 +1838,7 @@ function runMatrixFamily(
           activeRequestStart + 1,
         );
       // Pi keeps the run's system prompt while completion removes the tool before its follow-up.
-      assertDeclarations(family.provider, activeRequestStart + 3, {
+      assertDeclarations(family, activeRequestStart + 3, {
         codemode,
         activeGoal: true,
         goalTool: false,
@@ -1922,7 +1922,7 @@ function runMatrixFamily(
           `RELOAD_DEFAULTS_${name}`,
         );
         assertDeclarations(
-          family.provider,
+          family,
           reloadGoalStart,
           {
             codemode,
@@ -1933,7 +1933,7 @@ function runMatrixFamily(
           },
           reloadGoalStart + 1,
         );
-        assertDeclarations(family.provider, reloadGoalStart + 1, {
+        assertDeclarations(family, reloadGoalStart + 1, {
           codemode,
           activeGoal: true,
           goalTool: false,
@@ -1958,7 +1958,7 @@ function runMatrixFamily(
           "Inspect completed goal after reload",
           `AFTER_RELOAD_${name}`,
         );
-        assertDeclarations(family.provider, requestStart, {
+        assertDeclarations(family, requestStart, {
           codemode,
           activeGoal: false,
           read: codemode === "only" ? false : undefined,
@@ -2011,7 +2011,7 @@ function runMatrixFamily(
       assert.equal(family.provider.requests.length, blockedRequestStart + 6);
       for (let index = 0; index < 6; index++) {
         assertDeclarations(
-          family.provider,
+          family,
           blockedRequestStart + index,
           {
             codemode,
@@ -2114,7 +2114,7 @@ function runMatrixFamily(
           1,
         );
       assertDeclarations(
-        family.provider,
+        family,
         completionStart,
         {
           codemode,
@@ -2125,7 +2125,7 @@ function runMatrixFamily(
         },
         family.provider.requests.length - 1,
       );
-      assertDeclarations(family.provider, family.provider.requests.length - 1, {
+      assertDeclarations(family, family.provider.requests.length - 1, {
         codemode,
         activeGoal: false,
         goalTool: false,
@@ -2199,7 +2199,7 @@ function runMatrixFamily(
         "Inspect declarations after clearing the goal",
         `CLEARED_${name}`,
       );
-      assertDeclarations(family.provider, clearedStart, {
+      assertDeclarations(family, clearedStart, {
         codemode,
         activeGoal: false,
         read: codemode === "only" ? false : undefined,
@@ -2229,7 +2229,7 @@ function runMatrixFamily(
         `PAUSED_GOAL_TURN_${name}`,
       );
       assert.equal(family.provider.requests.length, pausedGoalStart + 1);
-      assertDeclarations(family.provider, pausedGoalStart, {
+      assertDeclarations(family, pausedGoalStart, {
         codemode,
         activeGoal: true,
         read: codemode === "only" ? false : undefined,
@@ -2256,7 +2256,7 @@ function runMatrixFamily(
         "Inspect paused-goal declarations",
         `PAUSED_ORDINARY_${name}`,
       );
-      assertDeclarations(family.provider, pausedOrdinaryStart, {
+      assertDeclarations(family, pausedOrdinaryStart, {
         codemode,
         activeGoal: false,
         read: codemode === "only" ? false : undefined,
@@ -2279,7 +2279,7 @@ function runMatrixFamily(
         );
       assert.equal(family.provider.requests.length - resumeStart, 2);
       assertDeclarations(
-        family.provider,
+        family,
         resumeStart,
         {
           codemode,
@@ -2289,7 +2289,7 @@ function runMatrixFamily(
         },
         resumeStart + 1,
       );
-      assertDeclarations(family.provider, resumeStart + 1, {
+      assertDeclarations(family, resumeStart + 1, {
         codemode,
         activeGoal: true,
         goalTool: false,
@@ -2348,7 +2348,7 @@ function runMatrixFamily(
         "restoring saved active work must start exactly one decision and its follow-up",
       );
       assertDeclarations(
-        family.provider,
+        family,
         restoreStart,
         {
           codemode,
@@ -2358,7 +2358,7 @@ function runMatrixFamily(
         },
         restoreStart + 1,
       );
-      assertDeclarations(family.provider, restoreStart + 1, {
+      assertDeclarations(family, restoreStart + 1, {
         codemode,
         activeGoal: true,
         goalTool: false,
@@ -2517,7 +2517,7 @@ function runExclusionFamily(
         `EXCLUSION_DONE_${name}`,
       );
       assert.equal(family.provider.requests.length - requestStart, 2);
-      assertDeclarations(family.provider, requestStart, {
+      assertDeclarations(family, requestStart, {
         codemode: "only",
         activeGoal: !goalToolExcluded,
         question: excluded !== "question",
@@ -2583,7 +2583,7 @@ function runExclusionFamily(
         blockedStart + 2,
         "exclusions must not abort ordinary blocked-goal work",
       );
-      assertDeclarations(family.provider, blockedStart, {
+      assertDeclarations(family, blockedStart, {
         codemode: "only",
         activeGoal: false,
         question: excluded !== "question",

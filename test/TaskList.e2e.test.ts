@@ -48,6 +48,9 @@ const lists: Record<string, { text: string; status: string }[]> = {
     { text: "First line\n\n\nLast line", status: "running" },
     { text: "Following step", status: "pending" },
   ],
+  TLANSI: [{ text: "\u001b[31m \u001b[0m", status: "running" }],
+  TLZW: [{ text: "\u200b\u2060\ufeff", status: "running" }],
+  TLEMOJI: [{ text: "\u{1F9D1}\u200d\u{1F4BB} Ship", status: "running" }],
   TLEXPLAIN: [
     { text: "Inspect the parser", status: "completed" },
     { text: "Build the fix", status: "running" },
@@ -97,7 +100,7 @@ function reply(body: JsonObject, contextTokens: number | undefined): string {
   let finish = "stop";
   let usage: JsonObject | undefined;
   const token =
-    /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE|TLEXPLAIN)\b/u.exec(
+    /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE|TLANSI|TLZW|TLEMOJI|TLEXPLAIN)\b/u.exec(
       lastText,
     )?.[1];
   if (!Array.isArray(body.tools) || body.tools.length === 0)
@@ -673,7 +676,7 @@ test(
 );
 
 test(
-  "RPC hosts receive the Task list in tool events without a widget",
+  "RPC hosts receive Task list progress as a status and a full chat notice without a widget",
   { timeout: 120_000 },
   (t: TestContext) =>
     Effect.runPromise(
@@ -686,32 +689,55 @@ test(
               env: fixture.env,
               args: piArgs(fixture, ["--mode", "rpc"]).slice(1),
             });
+            const statuses: unknown[] = [];
+            const notices: unknown[] = [];
+            let widgets = 0;
+            const run = (
+              message: string,
+              done: (event: PiRpcRecord) => boolean,
+            ) =>
+              Effect.gen(function* () {
+                const after = rpc.currentSequence;
+                yield* Effect.promise(() =>
+                  rpc.command("prompt", { message }, { signal: t.signal }),
+                );
+                let end: PiRpcRecord | undefined;
+                yield* Effect.promise(() =>
+                  rpc.waitFor(
+                    (event) => {
+                      if (
+                        event.type === "extension_ui_request" &&
+                        event.method === "setWidget"
+                      )
+                        widgets++;
+                      if (
+                        event.type === "extension_ui_request" &&
+                        event.method === "notify"
+                      )
+                        notices.push(event.message);
+                      if (
+                        event.type === "extension_ui_request" &&
+                        event.method === "setStatus" &&
+                        event.statusKey === "killeros-task-list"
+                      )
+                        statuses.push(event.statusText);
+                      if (
+                        event.type === "tool_execution_end" &&
+                        event.toolName === "killeros_task_list"
+                      )
+                        end = event;
+                      return done(event);
+                    },
+                    { after, signal: t.signal, timeoutMs: 30_000 },
+                  ),
+                );
+                assert.ok(end);
+                return end;
+              });
+            const settled = (event: PiRpcRecord) =>
+              event.type === "agent_settled";
             yield* Effect.gen(function* () {
-              const after = rpc.currentSequence;
-              yield* Effect.promise(() =>
-                rpc.command("prompt", { message: "TL2" }, { signal: t.signal }),
-              );
-              let widgets = 0;
-              let end: PiRpcRecord | undefined;
-              yield* Effect.promise(() =>
-                rpc.waitFor(
-                  (event) => {
-                    if (
-                      event.type === "extension_ui_request" &&
-                      event.method === "setWidget"
-                    )
-                      widgets++;
-                    if (
-                      event.type === "tool_execution_end" &&
-                      event.toolName === "killeros_task_list"
-                    )
-                      end = event;
-                    return event.type === "agent_settled";
-                  },
-                  { after, signal: t.signal, timeoutMs: 30_000 },
-                ),
-              );
-              assert.ok(end);
+              const end = yield* run("TL2", settled);
               assert.equal(end.isError, false);
               assert.ok(isRecord(end.result));
               assert.deepEqual(end.result.details, {
@@ -720,6 +746,53 @@ test(
                   ...step,
                 })),
               });
+              assert.equal(
+                statuses.at(-1),
+                "Task list 1/3 · Running: Build the fix",
+              );
+              assert.deepEqual(notices, [
+                `Task list 1/3 · Running: Build the fix${"\u3000".repeat(120)}\n├─ ✓ Inspect the parser\n├─ ● Build the fix\n└─ ○ Verify the release`,
+              ]);
+
+              for (const invisible of ["TLANSI", "TLZW"]) {
+                const before = statuses.length;
+                const blank = yield* run(invisible, settled);
+                assert.equal(blank.isError, true, invisible);
+                assert.match(
+                  messageText(blank.result),
+                  /every step needs visible text/u,
+                );
+                assert.equal(
+                  statuses.length,
+                  before,
+                  `a rejected ${invisible} Task list must keep the current status`,
+                );
+                assert.equal(notices.length, 1, invisible);
+              }
+
+              const emoji = yield* run("TLEMOJI", settled);
+              assert.equal(emoji.isError, false);
+              assert.equal(
+                statuses.at(-1),
+                "Task list 0/1 · Running: \u{1F9D1}\u200d\u{1F4BB} Ship",
+              );
+
+              yield* run(
+                "TLBOTH",
+                (event) =>
+                  event.type === "extension_ui_request" &&
+                  event.method === "setStatus" &&
+                  event.statusKey === "killeros-task-list" &&
+                  event.statusText === undefined,
+              );
+              assert.deepEqual(statuses.slice(-2), [
+                "Task list 2/2",
+                undefined,
+              ]);
+              assert.equal(
+                notices.at(-1),
+                `Task list 2/2 · All steps completed${"\u3000".repeat(120)}\n├─ ✓ Run the unit check\n└─ ✓ Run the lint check`,
+              );
               assert.equal(
                 widgets,
                 0,

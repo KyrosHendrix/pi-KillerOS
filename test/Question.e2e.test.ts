@@ -1523,7 +1523,7 @@ test(
 );
 
 test(
-  "Question RPC model-only exposure and non-TUI rejection",
+  "Question RPC hides the question tool and asks in chat",
   { timeout: 300_000 },
   (t: TestContext) =>
     Effect.runPromise(
@@ -1630,23 +1630,6 @@ test(
             scriptRequest,
             "model-only: the script turn must reach the provider",
           );
-          const rpcDeclaration = providerToolDeclaration(
-            scriptRequest,
-            "model-only",
-          );
-          assert.deepEqual(
-            record(
-              record(rpcDeclaration.parameters, "model-only schema").properties,
-              "model-only schema properties",
-            ).mode,
-            {
-              type: "string",
-              enum: ["single", "multiple"],
-              description:
-                "Choose one answer or multiple answers; defaults to single",
-            },
-            "model-only: the question tool keeps its exact schema beside codemode",
-          );
           const rpcToolNames = (
             Array.isArray(scriptRequest.tools) ? scriptRequest.tools : []
           ).map((tool) =>
@@ -1656,7 +1639,22 @@ test(
           );
           assert.ok(
             rpcToolNames.includes("codemode"),
-            "model-only: the codemode tool is declared in the same request",
+            "rpc: the codemode tool stays declared",
+          );
+          assert.ok(
+            !rpcToolNames.includes("question"),
+            "rpc: the unavailable question tool is not declared",
+          );
+          const rpcInstructions = messageText(scriptRequest);
+          assert.doesNotMatch(
+            rpcInstructions,
+            /Use question only when user input is required/u,
+            "rpc: the hidden question tool leaves no question guidance",
+          );
+          assert.match(
+            rpcInstructions,
+            /Interactive questions are unavailable in this mode\. Ask the user only when a decision truly requires their input/u,
+            "rpc: the model is told to ask in chat instead",
           );
           const scriptFollowUp = rpcProvider.requests[1];
           assert.ok(
@@ -1666,12 +1664,12 @@ test(
           assert.match(
             messageText(scriptFollowUp),
             /\\"callable\\":false/u,
-            "model-only: a codemode script cannot reach the question tool",
+            "rpc: a codemode script cannot reach the question tool",
           );
           assert.doesNotMatch(
             messageText(scriptFollowUp),
             /\\"callable\\":true/u,
-            "model-only: no script path may call the question tool",
+            "rpc: no script path may call the question tool",
           );
 
           cursor = liveRpc.currentSequence;
@@ -1697,7 +1695,7 @@ test(
           assert.match(
             messageText(rejectionFollowUp),
             /The question tool requires interactive TUI mode/u,
-            "rpc: a model-issued question call is rejected with the interactive-mode requirement",
+            "rpc: a forced question call is rejected with the interactive-mode requirement",
           );
           uiObserverController.abort(new Error("UI observation finished"));
           assert.equal(
@@ -1844,10 +1842,23 @@ const runOneShotQuestionBoundary = Effect.fnUntraced(function* (
     followUp,
     `${mode}: the rejected call must reach the provider follow-up`,
   );
+  const declared = (
+    Array.isArray(oneShotProvider.requests[0]?.tools)
+      ? oneShotProvider.requests[0].tools
+      : []
+  ).map((tool) =>
+    isRecordValue(tool) && isRecordValue(tool.function)
+      ? String(tool.function.name)
+      : "",
+  );
+  assert.ok(
+    !declared.includes("question"),
+    `${mode}: the unavailable question tool is not declared`,
+  );
   assert.match(
     messageText(followUp),
     /The question tool requires interactive TUI mode/u,
-    `${mode}: a model-issued question call is rejected with the interactive-mode requirement`,
+    `${mode}: a forced question call is rejected with the interactive-mode requirement`,
   );
   const results = readQuestionResults(session);
   assert.equal(
@@ -1874,7 +1885,7 @@ const runOneShotQuestionBoundary = Effect.fnUntraced(function* (
 });
 
 test(
-  "Question print mode rejects question calls without a TUI",
+  "Question print mode hides the question tool",
   { timeout: 300_000 },
   (t: TestContext) =>
     Effect.runPromise(
@@ -1936,7 +1947,7 @@ test(
 );
 
 test(
-  "Question JSON mode rejects question calls without a TUI",
+  "Question JSON mode hides the question tool",
   { timeout: 300_000 },
   (t: TestContext) =>
     Effect.runPromise(
