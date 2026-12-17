@@ -198,7 +198,7 @@ KillerOS leaves Pi's `tuiMode` and `quietStartup` preferences unchanged. Pi defa
 <details>
 <summary><b>Use goals in T3 Code or build a Pi RPC host</b></summary>
 
-In T3 Code, enable KillerOS in the Pi provider and enter `/goal` commands in the composer of a saved session. T3 Code can show the live goal above the composer. Task list progress arrives as a separate status label, each update posts the full Task list in the chat, and agent questions arrive as chat replies.
+In T3 Code, enable KillerOS in the Pi provider and enter `/goal` commands in the composer of a saved session. T3 Code can show the live goal above the composer. Task list progress arrives as a separate status label, each nonempty update posts the full Task list in the chat, and agent questions arrive as chat replies.
 
 **Send a command**
 
