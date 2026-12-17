@@ -4,6 +4,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+## [4.2.3] - 2026-12-18
+
 ### Added
 
 - RPC hosts such as T3 Code receive Task list progress as a status label with the key `killeros-task-list`, such as `Task list 1/3 · Running: Build the fix`. It clears when the list empties or a request settles with every step completed.
