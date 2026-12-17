@@ -67,7 +67,7 @@ const GoalUpdateParams = Type.Object({
 const COMPLETE_NEXT_STEP =
   "Next: do not call killeros_goal_update again. End this request with a brief summary for the user: what changed, which checks ran and their results, and what remains. Report only what tool results in this session show.";
 const CONTINUE_NEXT_STEP =
-  "Next: do not call killeros_goal_update again in this request. End your response with a short status; KillerOS starts the next goal turn after this request settles.";
+  "Next: do not call killeros_goal_update again in this request. End your response with a short status; if turns remain, KillerOS starts the next goal turn after this request settles.";
 const BLOCKED_NEXT_STEP =
   "Next: automatic goal turns have stopped; do not call killeros_goal_update again. End this request by telling the user what blocks the goal and exactly what they must provide or do, then that /goal resume continues it.";
 
