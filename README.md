@@ -198,7 +198,7 @@ KillerOS leaves Pi's `tuiMode` and `quietStartup` preferences unchanged. Pi defa
 <details>
 <summary><b>Use goals in T3 Code or build a Pi RPC host</b></summary>
 
-In T3 Code, enable KillerOS in the Pi provider and enter `/goal` commands in the composer of a saved session. T3 Code can show the live goal above the composer. Task list progress arrives as a separate status label, each update posts the full Task list in the chat, and agent questions arrive as chat replies.
+In T3 Code, enable KillerOS in the Pi provider and enter `/goal` commands in the composer of a saved session. T3 Code can show the live goal above the composer. Task list progress arrives as a separate status label, each nonempty update posts the full Task list in the chat, and agent questions arrive as chat replies.
 
 **Send a command**
 
@@ -230,7 +230,7 @@ The label follows goal updates, session opens, reloads, and branch changes. A fa
 
 **Display Task list progress**
 
-Treat `statusKey: "killeros-task-list"` the same way, as a separate label beside the goal. Its `statusText` reads like `Task list 1/3 · Running: Build the fix`. KillerOS clears it when the list is emptied, and once a request settles with every step completed. It follows session opens, reloads, branch changes, and compaction. After each accepted update, KillerOS also sends the full Task list as an `extension_ui_request` with `method: "notify"`. Its first line is a summary followed by U+3000 spaces, so a single-line view shows only the summary. Each following line is one step in a `├─`/`└─` tree, marked `✓`, `●`, or `○`. KillerOS sends no Task list widget in RPC mode.
+Treat `statusKey: "killeros-task-list"` the same way, as a separate label beside the goal. Its `statusText` reads like `Task list 1/3 · Running: Build the fix`. KillerOS clears it when the list is emptied, and once a request settles with every step completed. It follows session opens, reloads, branch changes, and compaction. After each accepted update that leaves steps in the list, KillerOS also sends the full Task list as an `extension_ui_request` with `method: "notify"`. Its first line is a summary followed by U+3000 spaces, so a single-line view shows only the summary. Each following line is one step in a `├─`/`└─` tree, marked `✓`, `●`, or `○`. KillerOS sends no Task list widget in RPC mode.
 
 </details>
 

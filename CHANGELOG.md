@@ -7,7 +7,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 ### Added
 
 - RPC hosts such as T3 Code receive Task list progress as a status label with the key `killeros-task-list`, such as `Task list 1/3 · Running: Build the fix`. It clears when the list empties or a request settles with every step completed.
-- RPC hosts such as T3 Code also receive the full Task list as a chat notice after each update. In T3 Code, the closed row shows a one-line summary such as `Task list 1/3 · Running: Build the fix`. Open it to see every step as a tree marked `✓` completed, `●` running, or `○` pending. The notice stays out of the model's context.
+- RPC hosts such as T3 Code also receive the full Task list as a chat notice after each update that leaves steps in the list. In T3 Code, the closed row shows a one-line summary such as `Task list 1/3 · Running: Build the fix`. Open it to see every step as a tree marked `✓` completed, `●` running, or `○` pending. The notice stays out of the model's context.
 - After each turn decision on a goal, the agent is told what to do next. A completed goal ends with a short summary of what changed, which checks ran, and what remains. A blocked goal ends by telling you what blocks it and what you need to provide or do before `/goal resume`.
 
 ### Fixed

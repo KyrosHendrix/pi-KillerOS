@@ -505,7 +505,7 @@ test(
               assert.equal(
                 records(body.messages).at(-1)?.content,
                 audits < 3
-                  ? `Blocker audit ${audits}/3 recorded; the goal remains active: ${evidence}\nNext: do not call killeros_goal_update again in this request. End your response with a short status; KillerOS starts the next goal turn after this request settles.`
+                  ? `Blocker audit ${audits}/3 recorded; the goal remains active: ${evidence}\nNext: do not call killeros_goal_update again in this request. End your response with a short status; if turns remain, KillerOS starts the next goal turn after this request settles.`
                   : `Goal marked blocked: ${evidence}\nNext: automatic goal turns have stopped; do not call killeros_goal_update again. End this request by telling the user what blocks the goal and exactly what they must provide or do, then that /goal resume continues it.`,
               );
             }
