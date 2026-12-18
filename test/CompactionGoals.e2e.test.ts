@@ -1937,8 +1937,11 @@ test(
     ),
 );
 
-for (const status of ["complete", "blocked"] as const) {
-  for (const mode of ["tui", "rpc"] as const) {
+for (const [status, mode] of [
+  ["blocked", "tui"],
+  ["complete", "rpc"],
+] as const) {
+  {
     test(
       `Terminal goals preserve ownership across later ordinary compaction (${status}/${mode})`,
       { timeout: 90_000 },

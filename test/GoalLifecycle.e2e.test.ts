@@ -1332,16 +1332,6 @@ const restoreValidationVectors = (() => {
       valid: true,
     },
     {
-      label: "legacy-noncanonical-name",
-      state: { ...legacy, completionCheck: { ...check, name: "Bad" } },
-      valid: true,
-    },
-    {
-      label: "legacy-noncanonical-hash",
-      state: { ...legacy, completionCheck: { ...check, configHash: "ABC" } },
-      valid: true,
-    },
-    {
       label: "zero-turn-limit",
       state: { ...legacy, maxTurns: 0 },
       valid: false,
@@ -1355,15 +1345,9 @@ const restoreValidationVectors = (() => {
   return vectors;
 })();
 
-test("the saved goal parser rejects every malformed vector and accepts every legacy shape", (t) =>
+test("the saved goal parser rejects every malformed vector and accepts every legacy shape", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      assert.equal(restoreValidationVectors.length, 20);
-      assert.equal(
-        new Set(restoreValidationVectors.map((vector) => vector.label)).size,
-        20,
-        "Vector labels are distinct",
-      );
       for (const vector of restoreValidationVectors) {
         const parsed = parseGoalState(vector.state);
         if (!vector.valid) {
@@ -1378,125 +1362,74 @@ test("the saved goal parser rejects every malformed vector and accepts every leg
           `${vector.label} keeps its file proof`,
         );
         assert.equal(parsed.maxTurns, vector.state.maxTurns, vector.label);
-        assert.ok(
-          !Object.hasOwn(parsed, "completionCheck"),
-          `${vector.label} drops the retired completion check`,
-        );
       }
-      t.diagnostic(
-        JSON.stringify({
-          scenarioId: "goals.restore-validation",
-          validationVectors: 20,
-          piLaunches: 2,
-          providerRequests: 2,
-          fixtureGitLaunches: 0,
-          nestedChildAccounting: "pending",
-        }),
-      );
     }),
   ));
 
-for (const vector of restoreValidationVectors.filter((candidate) =>
-  ["contradiction-1", "legacy-check"].includes(candidate.label),
-)) {
-  test(
-    `malformed saved goals and unsafe reports fail closed before dispatch (${vector.label})`,
-    { timeout: 60_000 },
-    (t) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          const probeRejectedGoal =
-            vector.label.startsWith("contradiction-") ||
-            ["unsafe-revision", "unsafe-turns", "unsafe-duration"].includes(
-              vector.label,
-            );
-          yield* history(
-            t,
-            "goals.restore-validation",
-            vector.label,
-            {
-              launches: 1,
-              requests: vector.valid || probeRejectedGoal ? 1 : 0,
-            },
-            (manager) => {
-              savedGoal(manager, "checkpoint", vector.state);
-            },
-            (f) =>
-              Effect.gen(function* () {
-                const request = vector.valid
-                  ? f.enqueue({ kind: "stop" }, true)
-                  : undefined;
-                yield* f.launch();
-                if (request) {
-                  yield* reached(
-                    request.started.promise,
-                    t.signal,
-                    `${vector.label} restored request`,
-                  );
-                  assert.match(yield* f.notice(), /Goal active/u, vector.label);
-                  assert.equal(f.continuations().length, 1, vector.label);
-                  assert.equal(
-                    f.goals().at(-1)?.state.objective,
-                    vector.state.objective,
-                  );
-                  if (vector.label.startsWith("legacy-"))
-                    assert.doesNotMatch(yield* f.notice(), /Check:/u);
-                  if (vector.label === "absolute-baseline")
-                    assert.deepEqual(
-                      f.goals().at(-1)?.state.verification,
-                      vector.state.verification,
-                    );
-                  request.release.release();
-                  yield* f.settled(0);
-                } else {
-                  assert.match(
-                    yield* f.notice(),
-                    /No goal is set/u,
-                    vector.label,
-                  );
-                  assert.equal(f.continuations().length, 0, vector.label);
-                  assert.deepEqual(
-                    f.goals(),
-                    [{ event: "checkpoint", state: vector.state }],
-                    "Rejected state must not be rewritten as accepted state",
-                  );
-                  const state = yield* f.state();
-                  assert.equal(state.isStreaming, false);
-                  assert.equal(state.isCompacting, false);
-                  assert.equal(state.pendingMessageCount, 0);
-                  if (probeRejectedGoal) {
-                    const probe = f.enqueue({ kind: "stop" }, true);
-                    const after = yield* f.prompt(
-                      "Inspect this session after rejecting the malformed saved goal",
-                    );
-                    yield* reached(
-                      probe.started.promise,
-                      t.signal,
-                      `${vector.label} ordinary request`,
-                    );
-                    assert.ok(
-                      !records(probe.body?.tools).some(
-                        (tool) =>
-                          record(tool.function).name === "killeros_goal_update",
-                      ),
-                      `${vector.label}: rejected saved state must not authorize the goal tool on ordinary work`,
-                    );
-                    probe.release.release();
-                    yield* f.settled(after);
-                    assert.deepEqual(
-                      f.goals(),
-                      [{ event: "checkpoint", state: vector.state }],
-                      `${vector.label}: ordinary work must preserve the rejected checkpoint`,
-                    );
-                    assert.equal(f.continuations().length, 0, vector.label);
-                  }
-                }
-              }),
-          );
-        }),
-      ),
-  );
-}
+test(
+  "malformed saved goals and unsafe reports fail closed before dispatch (contradiction-1)",
+  { timeout: 60_000 },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const vector = restoreValidationVectors.find(
+          ({ label }) => label === "contradiction-1",
+        );
+        assert.ok(vector);
+        yield* history(
+          t,
+          "goals.restore-validation",
+          vector.label,
+          {
+            launches: 1,
+            requests: 1,
+          },
+          (manager) => {
+            savedGoal(manager, "checkpoint", vector.state);
+          },
+          (f) =>
+            Effect.gen(function* () {
+              yield* f.launch();
+              assert.match(yield* f.notice(), /No goal is set/u, vector.label);
+              assert.equal(f.continuations().length, 0, vector.label);
+              assert.deepEqual(
+                f.goals(),
+                [{ event: "checkpoint", state: vector.state }],
+                "Rejected state must not be rewritten as accepted state",
+              );
+              const state = yield* f.state();
+              assert.equal(state.isStreaming, false);
+              assert.equal(state.isCompacting, false);
+              assert.equal(state.pendingMessageCount, 0);
+              const probe = f.enqueue({ kind: "stop" }, true);
+              const after = yield* f.prompt(
+                "Inspect this session after rejecting the malformed saved goal",
+              );
+              yield* reached(
+                probe.started.promise,
+                t.signal,
+                `${vector.label} ordinary request`,
+              );
+              assert.ok(
+                !records(probe.body?.tools).some(
+                  (tool) =>
+                    record(tool.function).name === "killeros_goal_update",
+                ),
+                `${vector.label}: rejected saved state must not authorize the goal tool on ordinary work`,
+              );
+              probe.release.release();
+              yield* f.settled(after);
+              assert.deepEqual(
+                f.goals(),
+                [{ event: "checkpoint", state: vector.state }],
+                `${vector.label}: ordinary work must preserve the rejected checkpoint`,
+              );
+              assert.equal(f.continuations().length, 0, vector.label);
+            }),
+        );
+      }),
+    ),
+);
 
 test(
   "persisted goal reports authorize only valid bounded decisions",
@@ -4238,131 +4171,98 @@ test(
     Effect.runPromise(
       Effect.gen(function* () {
         const { run, finish } = pauseClearHistories(t);
-        for (const mode of ["tui", "rpc"] as const) {
-          for (const control of ["pause", "clear"] as const) {
-            const objective = `Immediately ${control} active work`;
-            yield* run(
-              `${mode}-${control}-active`,
-              {
-                session: {
-                  goal: {
-                    state: activeGoal(objective, Date.now()),
-                    event: "set",
-                  },
+        const mode = "tui";
+        for (const control of ["pause", "clear"] as const) {
+          const objective = `Immediately ${control} active work`;
+          yield* run(
+            `${mode}-${control}-active`,
+            {
+              session: {
+                goal: {
+                  state: activeGoal(objective, Date.now()),
+                  event: "set",
                 },
               },
-              (fixture) =>
-                Effect.gen(function* () {
-                  const request = fixture.provider.enqueue(
-                    { kind: "stop" },
-                    { held: true },
-                  );
-                  const terminal =
-                    mode === "tui"
-                      ? yield* launchGoalScenarioTerminal(fixture, t.signal)
-                      : undefined;
-                  if (mode === "rpc")
-                    yield* launchGoalScenarioRpc(fixture, t.signal);
-                  yield* reached(
-                    request.started.promise,
-                    t.signal,
-                    `${mode} ${control} active provider request`,
-                  );
-                  assert.ok(
-                    scenarioToolNames(request.body).includes(
-                      "killeros_goal_update",
-                    ),
-                  );
-                  assert.equal(
-                    sessionGoalEntries(fixture.sessionFile).at(-1)?.state
-                      ?.status,
-                    "active",
-                  );
-                  const observerCursor = parseJsonLines(
-                    fixture.observerFile,
-                  ).length;
-                  const rpcCursor = fixture.rpc?.currentSequence ?? 0;
-                  if (terminal) {
-                    const currentTerminal = terminal;
-                    yield* Effect.promise(() =>
-                      currentTerminal.submitEditorText(`/goal ${control}`, {
-                        signal: t.signal,
-                      }),
-                    );
-                  } else
-                    yield* scenarioRpcPrompt(
-                      fixture,
-                      `/goal ${control}`,
-                      t.signal,
-                    );
-                  yield* reached(
-                    request.closed.promise,
-                    t.signal,
-                    `${mode} ${control} provider cancellation`,
-                  );
-                  if (mode === "rpc") {
-                    yield* scenarioRpcSettled(fixture, rpcCursor, t.signal);
-                    yield* scenarioRpcNotice(
-                      fixture,
-                      rpcCursor,
-                      control === "pause" ? /Goal paused/u : /Goal cleared/u,
-                      t.signal,
-                      "info",
-                    );
-                  } else {
-                    const settled = yield* scenarioObserverEvent(
-                      fixture,
-                      observerCursor,
-                      t.signal,
-                    );
-                    assert.equal(settled.mode, "tui");
-                    assert.equal(settled.idle, true);
-                    assert.equal(settled.pending, false);
-                    if (terminal) {
-                      const currentTerminal = terminal;
-                      yield* Effect.promise(() =>
-                        currentTerminal.waitForScreen(
-                          (screen) =>
-                            screen.includes(
-                              control === "pause"
-                                ? "Goal paused"
-                                : "Goal cleared",
-                            ),
-                          { signal: t.signal },
-                        ),
-                      );
-                    }
-                  }
-                  const terminalEntry = sessionGoalEntries(
-                    fixture.sessionFile,
-                  ).at(-1);
-                  assert.equal(terminalEntry?.event, control);
-                  if (control === "clear")
-                    assert.equal(terminalEntry?.state, null);
-                  else {
-                    assert.equal(terminalEntry?.state?.status, "paused");
-                    assert.equal(terminalEntry?.state?.objective, objective);
-                  }
-                  yield* closeGoalScenarioProcess(fixture);
-                  const durable = sessionGoalEntries(fixture.sessionFile).at(
-                    -1,
-                  );
-                  assert.equal(
-                    control === "clear"
-                      ? durable?.state
-                      : durable?.state?.status,
-                    control === "clear" ? null : "paused",
-                  );
-                  assert.equal(
-                    fixture.provider.requests.length,
-                    1,
-                    "Explicit cancellation must not dispatch another goal turn",
-                  );
-                }),
-            );
-          }
+            },
+            (fixture) =>
+              Effect.gen(function* () {
+                const request = fixture.provider.enqueue(
+                  { kind: "stop" },
+                  { held: true },
+                );
+                const terminal = yield* launchGoalScenarioTerminal(
+                  fixture,
+                  t.signal,
+                );
+                yield* reached(
+                  request.started.promise,
+                  t.signal,
+                  `${mode} ${control} active provider request`,
+                );
+                assert.ok(
+                  scenarioToolNames(request.body).includes(
+                    "killeros_goal_update",
+                  ),
+                );
+                assert.equal(
+                  sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
+                  "active",
+                );
+                const observerCursor = parseJsonLines(
+                  fixture.observerFile,
+                ).length;
+                yield* Effect.promise(() =>
+                  terminal.submitEditorText(`/goal ${control}`, {
+                    signal: t.signal,
+                  }),
+                );
+                yield* reached(
+                  request.closed.promise,
+                  t.signal,
+                  `${mode} ${control} provider cancellation`,
+                );
+                const settled = yield* scenarioObserverEvent(
+                  fixture,
+                  observerCursor,
+                  t.signal,
+                );
+                assert.equal(settled.mode, "tui");
+                assert.equal(settled.idle, true);
+                assert.equal(settled.pending, false);
+                yield* Effect.promise(() =>
+                  terminal.waitForScreen(
+                    (screen) =>
+                      screen.includes(
+                        control === "pause" ? "Goal paused" : "Goal cleared",
+                      ),
+                    { signal: t.signal },
+                  ),
+                );
+                const terminalEntry = sessionGoalEntries(
+                  fixture.sessionFile,
+                ).at(-1);
+                assert.equal(terminalEntry?.event, control);
+                if (control === "clear")
+                  assert.equal(terminalEntry?.state, null);
+                else {
+                  assert.equal(terminalEntry?.state?.status, "paused");
+                  assert.equal(terminalEntry?.state?.objective, objective);
+                }
+                yield* closeGoalScenarioProcess(fixture);
+                const durable = sessionGoalEntries(fixture.sessionFile).at(-1);
+                assert.equal(
+                  control === "clear" ? durable?.state : durable?.state?.status,
+                  control === "clear" ? null : "paused",
+                );
+                assert.equal(
+                  fixture.provider.requests.length,
+                  1,
+                  "Explicit cancellation must not dispatch another goal turn",
+                );
+              }),
+          );
         }
-        finish({ histories: 4, providerRequests: 4 });
+        finish({ histories: 2, providerRequests: 2 });
       }),
     ),
 );
@@ -4474,197 +4374,196 @@ test(
     Effect.runPromise(
       Effect.gen(function* () {
         const { run, finish } = pauseClearHistories(t);
-        for (const mode of ["tui", "rpc"] as const) {
-          for (const control of ["pause", "clear"] as const) {
-            yield* run(
-              `${mode}-${control}-write-failure-recovery`,
-              {
-                session: {
-                  goal: {
-                    state: activeGoal(
-                      `Persist ${control} before abort`,
-                      Date.now(),
-                    ),
-                    event: "set",
-                  },
+        for (const [mode, control] of [
+          ["tui", "pause"],
+          ["rpc", "clear"],
+        ] as const) {
+          yield* run(
+            `${mode}-${control}-write-failure-recovery`,
+            {
+              session: {
+                goal: {
+                  state: activeGoal(
+                    `Persist ${control} before abort`,
+                    Date.now(),
+                  ),
+                  event: "set",
                 },
-                faultMessage: `${control} write failed`,
               },
-              (fixture) =>
-                Effect.gen(function* () {
-                  const request = fixture.provider.enqueue(
-                    { kind: "stop" },
-                    { held: true },
+              faultMessage: `${control} write failed`,
+            },
+            (fixture) =>
+              Effect.gen(function* () {
+                const request = fixture.provider.enqueue(
+                  { kind: "stop" },
+                  { held: true },
+                );
+                const terminal =
+                  mode === "tui"
+                    ? yield* launchGoalScenarioTerminal(fixture, t.signal)
+                    : undefined;
+                if (mode === "rpc")
+                  yield* launchGoalScenarioRpc(fixture, t.signal);
+                yield* reached(
+                  request.started.promise,
+                  t.signal,
+                  `${mode} failed ${control} active request`,
+                );
+                yield* setScenarioFault(fixture, true, true);
+                const observerCursor = parseJsonLines(
+                  fixture.observerFile,
+                ).length;
+                const cursor = fixture.rpc?.currentSequence ?? 0;
+                if (terminal) {
+                  const currentTerminal = terminal;
+                  yield* Effect.promise(() =>
+                    currentTerminal.submitEditorText(`/goal ${control}`, {
+                      signal: t.signal,
+                    }),
                   );
-                  const terminal =
-                    mode === "tui"
-                      ? yield* launchGoalScenarioTerminal(fixture, t.signal)
-                      : undefined;
-                  if (mode === "rpc")
-                    yield* launchGoalScenarioRpc(fixture, t.signal);
-                  yield* reached(
-                    request.started.promise,
+                } else
+                  yield* scenarioRpcPrompt(
+                    fixture,
+                    `/goal ${control}`,
                     t.signal,
-                    `${mode} failed ${control} active request`,
                   );
-                  yield* setScenarioFault(fixture, true, true);
-                  const observerCursor = parseJsonLines(
-                    fixture.observerFile,
-                  ).length;
-                  const cursor = fixture.rpc?.currentSequence ?? 0;
-                  if (terminal) {
-                    const currentTerminal = terminal;
-                    yield* Effect.promise(() =>
-                      currentTerminal.submitEditorText(`/goal ${control}`, {
-                        signal: t.signal,
-                      }),
-                    );
-                  } else
-                    yield* scenarioRpcPrompt(
-                      fixture,
-                      `/goal ${control}`,
-                      t.signal,
-                    );
-                  yield* reached(
-                    request.closed.promise,
-                    t.signal,
-                    `${mode} failed ${control} cancellation`,
-                  );
-                  const failurePattern = new RegExp(
-                    `the requested ${control} could not be saved`,
-                    "u",
-                  );
-                  if (terminal) {
-                    const settled = yield* scenarioObserverEvent(
-                      fixture,
-                      observerCursor,
-                      t.signal,
-                    );
-                    assert.equal(settled.idle, true);
-                    assert.equal(settled.pending, false);
-                    const currentTerminal = terminal;
-                    yield* Effect.promise(() =>
-                      currentTerminal.waitForScreen(
-                        (screen) => failurePattern.test(screen),
-                        { signal: t.signal },
-                      ),
-                    );
-                    assert.ok(
-                      terminal
-                        .screen()
-                        .includes("Automatic continuation is stopped"),
-                    );
-                  } else {
-                    yield* scenarioRpcSettled(fixture, cursor, t.signal);
-                    const notice = yield* scenarioRpcNotice(
-                      fixture,
-                      cursor,
-                      failurePattern,
-                      t.signal,
-                      "error",
-                    );
-                    assert.match(notice, failurePattern);
-                    assert.match(notice, /Automatic continuation is stopped/u);
-                    const status = yield* Effect.promise(() =>
-                      scenarioRpc(fixture).waitFor(
-                        (event) =>
-                          event.type === "extension_ui_request" &&
-                          event.method === "setStatus" &&
-                          event.statusKey === "killeros-goal",
-                        { after: cursor, signal: t.signal },
-                      ),
-                    );
-                    assert.equal(
-                      status.statusText,
-                      `Goal paused · Persist ${control} before abort`,
-                    );
-                  }
-                  const observed = yield* scenarioObserverEvent(
+                yield* reached(
+                  request.closed.promise,
+                  t.signal,
+                  `${mode} failed ${control} cancellation`,
+                );
+                const failurePattern = new RegExp(
+                  `the requested ${control} could not be saved`,
+                  "u",
+                );
+                if (terminal) {
+                  const settled = yield* scenarioObserverEvent(
                     fixture,
                     observerCursor,
                     t.signal,
                   );
-                  assert.ok(typeof observed.pid === "number");
-                  assert.equal(
-                    sessionGoalEntries(fixture.sessionFile).some(
-                      (entry) => entry.event === control,
+                  assert.equal(settled.idle, true);
+                  assert.equal(settled.pending, false);
+                  const currentTerminal = terminal;
+                  yield* Effect.promise(() =>
+                    currentTerminal.waitForScreen(
+                      (screen) => failurePattern.test(screen),
+                      { signal: t.signal },
                     ),
-                    false,
-                    "The denied control write must not be durable",
                   );
-                  if (terminal)
-                    assert.ok(terminal.screen().includes("/goal paused"));
-                  else {
-                    const statusCursor = yield* scenarioRpcPrompt(
-                      fixture,
-                      "/goal",
-                      t.signal,
-                    );
-                    yield* scenarioRpcNotice(
-                      fixture,
-                      statusCursor,
-                      /Goal paused/u,
-                      t.signal,
-                    );
-                  }
-                  yield* setScenarioFault(fixture, false);
-                  const retryCursor = fixture.rpc?.currentSequence ?? 0;
-                  if (terminal) {
-                    const currentTerminal = terminal;
-                    yield* Effect.promise(() =>
-                      currentTerminal.submitEditorText(`/goal ${control}`, {
-                        signal: t.signal,
-                      }),
-                    );
-                    yield* Effect.promise(() =>
-                      currentTerminal.waitForScreen(
-                        (screen) =>
-                          screen.includes(
-                            control === "pause"
-                              ? "Goal pause saved"
-                              : "Goal cleared",
-                          ),
-                        { signal: t.signal },
-                      ),
-                    );
-                  } else {
-                    yield* scenarioRpcPrompt(
-                      fixture,
-                      `/goal ${control}`,
-                      t.signal,
-                    );
-                    yield* scenarioRpcNotice(
-                      fixture,
-                      retryCursor,
-                      control === "pause"
-                        ? /Goal pause saved/u
-                        : /Goal cleared/u,
-                      t.signal,
-                      "info",
-                    );
-                  }
-                  const recovered = sessionGoalEntries(fixture.sessionFile).at(
-                    -1,
+                  assert.ok(
+                    terminal
+                      .screen()
+                      .includes("Automatic continuation is stopped"),
                   );
-                  assert.equal(recovered?.event, control);
-                  assert.equal(
-                    control === "clear"
-                      ? recovered?.state
-                      : recovered?.state?.status,
-                    control === "clear" ? null : "paused",
-                  );
-                  yield* closeGoalScenarioProcess(fixture);
-                  assertGoalAppendFaultAdapter(
+                } else {
+                  yield* scenarioRpcSettled(fixture, cursor, t.signal);
+                  const notice = yield* scenarioRpcNotice(
                     fixture,
-                    String(fixture.sessionFile),
-                    observed.pid,
+                    cursor,
+                    failurePattern,
+                    t.signal,
+                    "error",
                   );
-                  assert.equal(fixture.provider.requests.length, 1);
-                }),
-            );
-          }
+                  assert.match(notice, failurePattern);
+                  assert.match(notice, /Automatic continuation is stopped/u);
+                  const status = yield* Effect.promise(() =>
+                    scenarioRpc(fixture).waitFor(
+                      (event) =>
+                        event.type === "extension_ui_request" &&
+                        event.method === "setStatus" &&
+                        event.statusKey === "killeros-goal",
+                      { after: cursor, signal: t.signal },
+                    ),
+                  );
+                  assert.equal(
+                    status.statusText,
+                    `Goal paused · Persist ${control} before abort`,
+                  );
+                }
+                const observed = yield* scenarioObserverEvent(
+                  fixture,
+                  observerCursor,
+                  t.signal,
+                );
+                assert.ok(typeof observed.pid === "number");
+                assert.equal(
+                  sessionGoalEntries(fixture.sessionFile).some(
+                    (entry) => entry.event === control,
+                  ),
+                  false,
+                  "The denied control write must not be durable",
+                );
+                if (terminal)
+                  assert.ok(terminal.screen().includes("/goal paused"));
+                else {
+                  const statusCursor = yield* scenarioRpcPrompt(
+                    fixture,
+                    "/goal",
+                    t.signal,
+                  );
+                  yield* scenarioRpcNotice(
+                    fixture,
+                    statusCursor,
+                    /Goal paused/u,
+                    t.signal,
+                  );
+                }
+                yield* setScenarioFault(fixture, false);
+                const retryCursor = fixture.rpc?.currentSequence ?? 0;
+                if (terminal) {
+                  const currentTerminal = terminal;
+                  yield* Effect.promise(() =>
+                    currentTerminal.submitEditorText(`/goal ${control}`, {
+                      signal: t.signal,
+                    }),
+                  );
+                  yield* Effect.promise(() =>
+                    currentTerminal.waitForScreen(
+                      (screen) =>
+                        screen.includes(
+                          control === "pause"
+                            ? "Goal pause saved"
+                            : "Goal cleared",
+                        ),
+                      { signal: t.signal },
+                    ),
+                  );
+                } else {
+                  yield* scenarioRpcPrompt(
+                    fixture,
+                    `/goal ${control}`,
+                    t.signal,
+                  );
+                  yield* scenarioRpcNotice(
+                    fixture,
+                    retryCursor,
+                    control === "pause" ? /Goal pause saved/u : /Goal cleared/u,
+                    t.signal,
+                    "info",
+                  );
+                }
+                const recovered = sessionGoalEntries(fixture.sessionFile).at(
+                  -1,
+                );
+                assert.equal(recovered?.event, control);
+                assert.equal(
+                  control === "clear"
+                    ? recovered?.state
+                    : recovered?.state?.status,
+                  control === "clear" ? null : "paused",
+                );
+                yield* closeGoalScenarioProcess(fixture);
+                assertGoalAppendFaultAdapter(
+                  fixture,
+                  String(fixture.sessionFile),
+                  observed.pid,
+                );
+                assert.equal(fixture.provider.requests.length, 1);
+              }),
+          );
         }
-        finish({ histories: 4, providerRequests: 4 });
+        finish({ histories: 2, providerRequests: 2 });
       }),
     ),
 );

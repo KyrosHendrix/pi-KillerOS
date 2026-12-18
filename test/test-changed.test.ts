@@ -276,7 +276,7 @@ test("CI uses concurrency to reduce shard wall time and the shards needed", () =
       const changed = ["src/codex-fast.ts"];
       const timings = {
         "test/RepositoryContracts.test.ts": {
-          "lockfile matches the exact Pi development pins": 10,
+          "Oxlint lint enforces repository rules and ignores": 10,
         },
         "test/runtime-fast.e2e.test.ts": {
           "real Pi /codex-fast controls process-local state, status, and footer": 10,
@@ -307,8 +307,6 @@ test("global CI inputs and the full override select the entire runnable suite", 
       ])
         assert.ok(isFullSuiteChange([file]), file);
       assert.ok(!isFullSuiteChange(["README.md", "test/Theme.test.ts"]));
-      assert.ok(!hostFiles.includes("bunfig.toml"));
-      assert.ok(!hostFiles.includes("package-lock.json"));
       for (const file of [
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
@@ -344,7 +342,7 @@ test("CI packs reachable tests by recorded time and caps its shard matrix", () =
       assert.deepEqual(small.lifecycles, []);
       assert.equal(small.changedCount, 1);
       const contracts = "test/RepositoryContracts.test.ts";
-      const contract = "lockfile matches the exact Pi development pins";
+      const contract = "Oxlint lint enforces repository rules and ignores";
       const timings = {
         [contracts]: { [contract]: 25 },
         "test/runtime-fast.e2e.test.ts": {

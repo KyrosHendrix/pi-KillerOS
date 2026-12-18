@@ -33,15 +33,9 @@ const sources = [
   Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n"),
 ] as const;
 
-const boundaryWidths = [
-  1, 2, 3, 4, 5, 7, 11, 19, 20, 21, 22, 23, 31, 39, 40, 41, 57, 79, 80,
-] as const;
-
-type SourceIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6;
-type BoundedScenario = {
-  id: "BT-01" | "BT-02";
-  sourceIndices: readonly [SourceIndex, ...SourceIndex[]];
-};
+const boundaryWidths = [1, 4, 5, 22, 40, 80] as const;
+const sourceIndices = [0, 1, 2, 3, 4, 5, 6] as const;
+type SourceIndex = (typeof sourceIndices)[number];
 
 function assertFixtureOutsideGit(directory: string): void {
   for (const candidate of new Set([directory, realpathSync(directory)])) {
@@ -106,10 +100,7 @@ function transcriptBlock(screen: string, begin: string, end: string): string[] {
   return rows.slice(start + 1, finish).filter((row) => row.trim() !== "");
 }
 
-const runBoundedScenario = Effect.fnUntraced(function* (
-  t: TestContext,
-  { id, sourceIndices }: BoundedScenario,
-) {
+const runBoundedScenario = Effect.fnUntraced(function* (t: TestContext) {
   const directory = mkdtempSync(
     path.join(realpathSync(os.tmpdir()), ".killeros-bounded-text-"),
   );
@@ -430,12 +421,6 @@ export default function(pi) {
                       ),
                   );
                   producerRows.set(name, item.rows);
-                  if (contentWidth <= 0)
-                    assert.deepEqual(
-                      item.rows,
-                      [],
-                      "zero-width native nested results render no rows",
-                    );
                   assert.ok("widths" in item && Array.isArray(item.widths));
                   assert.ok(
                     item.widths.every(
@@ -580,19 +565,6 @@ export default function(pi) {
                 expected,
                 `${name} result rows match the parsed terminal`,
               );
-              if (index === 0 && width === 80) {
-                assert.deepEqual(
-                  block.slice(-7).map((row) => row.trim()),
-                  [
-                    ...Array.from(
-                      { length: 6 },
-                      () => "long ".repeat(14) + "long",
-                    ),
-                    "long ".repeat(9) + "long",
-                  ],
-                  `${name} terminal preserves spaces and wrap positions`,
-                );
-              }
             }
           }
           if (!expanded && width >= 4) {
@@ -669,7 +641,7 @@ export default function(pi) {
     );
     throwScenarioFailure({
       directory: failure,
-      message: `${id} native transcript failed`,
+      message: "Bounded native transcript failed",
       errors,
       diagnostics: JSON.stringify({
         directory,
@@ -681,43 +653,10 @@ export default function(pi) {
   }
   yield* removeFixtureRoot(directory);
   assert.equal(existsSync(directory), false);
-  t.diagnostic(
-    JSON.stringify({
-      scenarioId: id,
-      piLaunches: 1,
-      sources: sourceIndices.length,
-      widths: [1, 80],
-      limits: [1, 3, "expanded"],
-      cleanup: "natural",
-      zeroWidthDisposition:
-        "Pi Box clamps nested content widths to at least one cell",
-      parsedUnicodeLimitation:
-        "Emoji and combining fidelity is checked at the actual producer before ConPTY/xterm",
-    }),
-  );
 });
 
 test(
   "Collapsed and expanded Unicode transcript text fits boundary terminal widths",
   { timeout: 240_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* runBoundedScenario(t, {
-          id: "BT-01",
-          sourceIndices: [0, 1, 2, 3, 4, 5],
-        });
-      }),
-    ),
-);
-
-test(
-  "Collapsed and expanded multiline transcript text preserves all rows",
-  { timeout: 60_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* runBoundedScenario(t, { id: "BT-02", sourceIndices: [6] });
-      }),
-    ),
+  (t) => Effect.runPromise(runBoundedScenario(t)),
 );

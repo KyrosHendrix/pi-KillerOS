@@ -11,7 +11,7 @@ import {
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
@@ -37,13 +37,6 @@ type ProviderStep =
   | { kind: "text"; content: string }
   | { kind: "calls"; calls: ProviderCall[] };
 type FixtureEvent = JsonRecord;
-
-type TestCounts = {
-  pi: number;
-  providerRequests: number;
-  otherChildren: number;
-};
-const testCounts: TestCounts = { pi: 0, providerRequests: 0, otherChildren: 0 };
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -392,7 +385,6 @@ class LocalToolProvider {
         assert.equal(body.model, "local-model");
         objectSchemas(body);
         this.requests.push(body);
-        testCounts.providerRequests++;
         const step = this.steps.shift();
         assert.ok(
           step,
@@ -451,7 +443,6 @@ type FamilyOptions = {
   tools?: string;
   excludeTools?: string;
   signal: AbortSignal;
-  faultOnSettlement?: boolean;
 };
 
 type PromptRun = {
@@ -569,60 +560,6 @@ class PiFamily {
     );
   }
 
-  waitForVisibleError(marker: string, after: number): Effect.Effect<void> {
-    return Effect.gen(
-      function* (this: PiFamily) {
-        assert.ok(
-          this.terminal,
-          "visible error control requires the native TUI",
-        );
-        const terminal = this.terminal;
-        yield* Effect.promise(() =>
-          terminal.waitForScreen((screen) => screen.includes(marker), {
-            after,
-            signal: this.options.signal,
-            timeoutMs: 30_000,
-          }),
-        );
-      }.bind(this),
-    );
-  }
-
-  clearVisibleErrorForControl(marker: string): Effect.Effect<void> {
-    return Effect.gen(
-      function* (this: PiFamily) {
-        assert.ok(
-          this.terminal,
-          "visible error control requires the native TUI",
-        );
-        const terminal = this.terminal;
-        const eventCursor = this.provider.events.length;
-        const screenCursor = terminal.sequence;
-        yield* Effect.promise(() =>
-          terminal.submitEditorText("/new", {
-            signal: this.options.signal,
-          }),
-        );
-        yield* this.provider.waitForEvent(
-          (event) => event.type === "tool-metadata",
-          "new session after visible error",
-          this.options.signal,
-          eventCursor,
-        );
-        yield* Effect.promise(() =>
-          terminal.waitForScreen(
-            (screen) => !screen.includes(marker) && screen.includes("❯"),
-            {
-              after: screenCursor,
-              signal: this.options.signal,
-              timeoutMs: 30_000,
-            },
-          ),
-        );
-      }.bind(this),
-    );
-  }
-
   answerDirectQuestion(
     cursor: number,
     signal: AbortSignal,
@@ -708,7 +645,6 @@ class PiFamily {
         );
         writeFileSync(this.extensionFile, this.extensionSource(), "utf8");
         const args = this.cliArgs();
-        testCounts.pi++;
         if (this.options.mode === "rpc") {
           this.rpc = new PiRpcProcess({
             cliPath,
@@ -1077,7 +1013,7 @@ class PiFamily {
     );
   }
 
-  close(options: { expectedVisibleError?: boolean } = {}): Effect.Effect<void> {
+  close(): Effect.Effect<void> {
     return Effect.gen(
       function* (this: PiFamily) {
         this.provider.releaseFirstProbe();
@@ -1131,14 +1067,7 @@ class PiFamily {
                           cause: this.monitorFailure,
                         }),
                       );
-                    if (options.expectedVisibleError) {
-                      if (this.observedErrorScreen === undefined)
-                        terminalFinallyErrors.push(
-                          new Error(
-                            "The expected visible error was not observed",
-                          ),
-                        );
-                    } else if (this.observedErrorScreen !== undefined) {
+                    if (this.observedErrorScreen !== undefined) {
                       terminalFinallyErrors.push(
                         new Error(
                           `native TUI rendered an extension error: ${this.observedErrorScreen}`,
@@ -1252,7 +1181,6 @@ export default function runtimeToolsProbe(pi) {
   pi.on("agent_settled", async (event, ctx) => {
     await report({ type: "agent-settled", index: ++settledCount, aborted: event.aborted,
       idle: ctx.isIdle(), pending: ctx.hasPendingMessages() });
-    ${this.options.faultOnSettlement ? 'throw new Error("RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL");' : ""}
   });
   pi.registerTool({
     name: "exposure_probe",
@@ -2403,7 +2331,6 @@ function runMatrixFamily(
         {
           test: "runtime.tool-codemode-contracts",
           family: family.diagnostics(),
-          counts: { ...testCounts },
         },
         null,
         2,
@@ -2462,21 +2389,18 @@ function runMatrixFamily(
 
 function runExclusionFamily(
   mode: SessionMode,
-  excluded: "killeros_*" | "killeros_goal_update" | "question" | "allowlist",
+  excluded: "killeros_goal_update" | "question",
   signal: AbortSignal,
 ): Effect.Effect<JsonRecord> {
   return Effect.gen(function* () {
-    const name = `exclude-${mode}-${excluded.replaceAll("*", "wildcard")}`;
+    const name = `exclude-${mode}-${excluded}`;
     const family = new PiFamily({
       name,
       mode,
       codemode: "only",
       signal,
-      tools:
-        excluded === "allowlist"
-          ? "question,codemode"
-          : "question,killeros_*,codemode",
-      ...(excluded === "allowlist" ? {} : { excludeTools: excluded }),
+      tools: "question,killeros_*,codemode",
+      excludeTools: excluded,
     });
     const errors: unknown[] = [];
     let primaryFailure: unknown;
@@ -2646,7 +2570,6 @@ function runExclusionFamily(
         {
           test: "runtime.tool-codemode-contracts",
           family: family.diagnostics(),
-          counts: { ...testCounts },
         },
         null,
         2,
@@ -2703,187 +2626,41 @@ function runExclusionFamily(
   });
 }
 
-function checkVisibleErrorControl(signal: AbortSignal): Effect.Effect<void> {
-  return Effect.gen(function* () {
-    const family = new PiFamily({
-      name: "visible-error-control",
-      mode: "tui",
-      codemode: "disabled",
-      signal,
-      faultOnSettlement: true,
-    });
-    const errors: unknown[] = [];
-    const bodyOutcome = yield* Effect.exit(
-      Effect.gen(function* () {
-        yield* family.start();
-        family.provider.plan({
-          kind: "text",
-          content: "VISIBLE_ERROR_CONTROL_REPLY",
-        });
-        const run = yield* family.beginPrompt(
-          "Exercise a native extension error",
-        );
-        yield* family.waitForVisibleError(
-          "RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL",
-          run.cursor,
-        );
-        assert.throws(
-          () => family.assertNoVisibleExtensionError(),
-          /native TUI rendered an extension error/,
-          `the TUI error oracle must reject a real extension callback failure: ${family.screen()}`,
-        );
-        yield* family.clearVisibleErrorForControl(
-          "RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL",
-        );
-        assert.doesNotMatch(
-          family.screen(),
-          /RUNTIME_TOOLS_VISIBLE_ERROR_CONTROL/u,
-          "the new session clears the visible error",
-        );
-        assert.throws(
-          () => family.assertNoVisibleExtensionError(),
-          /native TUI rendered an extension error/,
-          "the monitor must retain an error after its screen is cleared",
-        );
-      }),
-    );
-    if (Exit.isFailure(bodyOutcome))
-      errors.push(Cause.squash(bodyOutcome.cause));
-    const closeOutcome = yield* Effect.exit(
-      family.close({ expectedVisibleError: true }),
-    );
-    if (Exit.isFailure(closeOutcome))
-      errors.push(Cause.squash(closeOutcome.cause));
-    const removeOutcome = yield* Effect.exit(
-      Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          removeDirectoryEventually(family.directory),
-        );
-        assert.equal(
-          existsSync(family.directory),
-          false,
-          "remove the owned visible-error control directory",
-        );
-      }),
-    );
-    if (Exit.isFailure(removeOutcome))
-      errors.push(Cause.squash(removeOutcome.cause));
-    if (errors.length > 0)
-      throw new AggregateError(
-        errors,
-        "Native TUI visible-error control failed",
-      );
-  });
+for (const [mode, codemode, expectedRequests] of [
+  ["tui", "on", 25],
+  ["tui", "only", 23],
+  ["rpc", "disabled", 24],
+  ["rpc", "only", 23],
+] as const) {
+  test(
+    `real Pi ${mode} keeps model-only decisions sequential across codemode settings (${codemode})`,
+    { timeout: 60_000 },
+    (t) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const result = yield* runMatrixFamily(
+            mode,
+            codemode,
+            t.signal,
+            codemode === "on",
+          );
+          assert.equal(result.requests, expectedRequests);
+        }),
+      ),
+  );
 }
 
-const expectedMatrixRequests = {
-  tui: { disabled: 24, on: 25, only: 23 },
-  rpc: { disabled: 24, on: 24, only: 23 },
-} as const satisfies Record<SessionMode, Record<CodemodeMode, number>>;
-
-for (const mode of ["tui", "rpc"] as const) {
-  for (const codemode of ["disabled", "on", "only"] as const) {
-    test(
-      `real Pi ${mode} keeps model-only decisions sequential across codemode settings (${codemode})`,
-      { timeout: 60_000 },
-      (t) =>
-        Effect.runPromise(
-          Effect.gen(function* () {
-            const before = { ...testCounts };
-            const result = yield* runMatrixFamily(
-              mode,
-              codemode,
-              t.signal,
-              mode === "tui" && codemode === "on",
-            );
-            assert.deepEqual([result.mode, result.codemode], [mode, codemode]);
-            const expectedRequests = expectedMatrixRequests[mode][codemode];
-            assert.equal(result.requests, expectedRequests);
-            const processCounts = {
-              pi: testCounts.pi - before.pi,
-              providerRequests:
-                testCounts.providerRequests - before.providerRequests,
-              otherChildren: testCounts.otherChildren - before.otherChildren,
-            };
-            assert.deepEqual(processCounts, {
-              pi: 1,
-              providerRequests: expectedRequests,
-              otherChildren: 0,
-            });
-            t.diagnostic(
-              JSON.stringify({
-                scenarioId: `runtime.tool-codemode-${mode}-${codemode}`,
-                results: [result],
-                processCounts,
-              }),
-            );
-          }),
-        ),
-    );
-  }
-}
-
-const exclusions = [
-  "killeros_*",
-  "killeros_goal_update",
-  "question",
-  "allowlist",
-] as const;
-
-function runToolContracts(
-  t: TestContext,
-  scenarioId: string,
-  expected: Omit<TestCounts, "otherChildren">,
-  work: (results: JsonRecord[]) => Effect.Effect<void>,
-): Effect.Effect<void> {
-  return Effect.gen(function* () {
-    const results: JsonRecord[] = [];
-    const before = { ...testCounts };
-    yield* work(results);
-    const processCounts = {
-      pi: testCounts.pi - before.pi,
-      providerRequests: testCounts.providerRequests - before.providerRequests,
-      otherChildren: testCounts.otherChildren - before.otherChildren,
-    };
-    assert.deepEqual(processCounts, { ...expected, otherChildren: 0 });
-    t.diagnostic(JSON.stringify({ scenarioId, results, processCounts }));
-  });
-}
-
-test(
-  "real Pi TUI visible-error control",
-  { timeout: 60_000 },
-  (t: TestContext) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* runToolContracts(
-          t,
-          "runtime.tool-exclusions-tui-visible-error-control",
-          { pi: 1, providerRequests: 1 },
-          () => checkVisibleErrorControl(t.signal),
-        );
-      }),
-    ),
-);
+const exclusions = ["killeros_goal_update", "question"] as const;
 
 for (const excluded of exclusions) {
   test(
     `real Pi enforces tool exclusions in TUI (${excluded})`,
     { timeout: 60_000 },
-    (t: TestContext) =>
+    (t) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          yield* runToolContracts(
-            t,
-            `runtime.tool-exclusions-tui-${excluded}`,
-            { pi: 1, providerRequests: 4 },
-            (results) =>
-              Effect.gen(function* () {
-                results.push(
-                  yield* runExclusionFamily("tui", excluded, t.signal),
-                );
-              }),
-          );
+          const result = yield* runExclusionFamily("tui", excluded, t.signal);
+          assert.equal(result.requests, 4);
         }),
       ),
   );

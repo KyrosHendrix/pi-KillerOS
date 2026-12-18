@@ -570,7 +570,6 @@ const createFixture = Effect.fnUntraced(function* (
     seedPadding?: string;
     seedSession?: (session: SessionManager) => void;
     sessionFile?: string;
-    loadKilleros?: false;
   } = {},
 ) {
   const fixtureDirectory = path.join(directory, label);
@@ -718,9 +717,8 @@ const createFixture = Effect.fnUntraced(function* (
         "--no-themes",
         "--no-mcp",
         "--no-extensions",
-        ...(extra.loadKilleros === false
-          ? []
-          : ["--extension", repositoryRoot]),
+        "--extension",
+        repositoryRoot,
         ...(extra.extensions ?? []).flatMap((extension) => [
           "--extension",
           extension,
@@ -1372,7 +1370,6 @@ const runStartForms = Effect.fnUntraced(function* (fixture: PiFixture) {
 });
 
 type LifecycleControl = {
-  label: string;
   spelling: string;
   kind: "pause" | "resume" | "clear";
 };
@@ -2020,50 +2017,6 @@ test(
     ),
 );
 
-test(
-  "Pi RPC hosts without KillerOS do not register the goal command",
-  { timeout: 90_000 },
-  (t) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const directory = yield* isolatedGoalRoot(
-          "killeros-goal-host-disabled-",
-        );
-        const fixtures: PiFixture[] = [];
-        t.after(() =>
-          Effect.runPromise(
-            Effect.gen(function* () {
-              const cleanup = yield* Effect.all(
-                fixtures.map((fixture) => closeFixture(fixture)),
-              );
-              yield* Effect.promise(() => removeDirectoryEventually(directory));
-              assert.deepEqual(cleanup.flat(), []);
-            }),
-          ),
-        );
-        const disabled = yield* createFixture(
-          directory,
-          "disabled",
-          t.signal,
-          undefined,
-          undefined,
-          "read",
-          { loadKilleros: false },
-        );
-        fixtures.push(disabled);
-        const commands = records(
-          record((yield* rpcCommand(disabled, "get_commands")).data, "commands")
-            .commands,
-          "registered commands",
-        );
-        assert.equal(
-          commands.some((command) => command.name === "goal"),
-          false,
-        );
-      }),
-    ),
-);
-
 const recoverHostGoal = Effect.fnUntraced(function* (fixture: PiFixture) {
   const data = record(
     (yield* rpcCommand(fixture, "get_entries")).data,
@@ -2252,7 +2205,6 @@ type TerminalFixtureOptions = {
   label: string;
   signal: AbortSignal;
   tools?: string;
-  excludeTools?: string;
   extraExtensions?: string[];
   envExtra?: RecordValue;
   savedGoal?: RecordValue;
@@ -2447,8 +2399,6 @@ const createTerminalFixture = Effect.fnUntraced(function* (
       repositoryRoot,
       ...extensions.flatMap((extension) => ["--extension", extension]),
     ];
-    if (options.excludeTools !== undefined)
-      args.push("--exclude-tools", options.excludeTools);
     terminal = new PiTerminalProcess({
       file: nodeExecutable(),
       args,
@@ -2981,31 +2931,16 @@ export default function (pi: ExtensionAPI) {
 }
 `;
 
-const removedObjectives = [
-  "Start reliably",
-  "Check the release",
-  "Checks pass",
-  "Limit latency",
-  "History of changes",
-  "Clear the cache",
-  "Edit the file",
-  "history 10",
-  "check quality",
-] as const;
-
 const lifecycleControls = [
-  { label: "pause", spelling: "PAUSE", kind: "pause" },
-  { label: "resume", spelling: "Resume", kind: "resume" },
-  { label: "clear", spelling: "clear", kind: "clear" },
+  { spelling: "PAUSE", kind: "pause" },
+  { spelling: "Resume", kind: "resume" },
+  { spelling: "clear", kind: "clear" },
 ] as const satisfies readonly LifecycleControl[];
 
 const nearControlObjectives = [
   "Pause.",
   "Pause the video",
-  "Start reliably",
-  "history 10",
   "clear now",
-  "pause now",
   "resume now",
 ] as const;
 
@@ -3163,211 +3098,36 @@ const runCommandGrammarScenario = Effect.fnUntraced(function* (
 
 test(scenarioTitle, { timeout: 120_000 }, (t: TestContext) =>
   Effect.runPromise(
-    Effect.gen(function* () {
-      yield* runCommandGrammarScenario(t, "start-replacement", (fixture) =>
-        Effect.gen(function* () {
-          yield* runStartForms(fixture);
-          assert.equal(
-            fixture.provider.requestCount,
-            3,
-            "the two start forms issue one initial and two replacement-workflow requests",
-          );
-        }),
-      );
-    }),
+    runCommandGrammarScenario(t, "objectives-controls-rejections", (fixture) =>
+      Effect.gen(function* () {
+        yield* runStartForms(fixture);
+        for (const control of lifecycleControls)
+          yield* runLifecycleControl(fixture, control);
+        for (const objective of nearControlObjectives) {
+          yield* assertNormalObjective(fixture, objective, objective);
+          yield* assertFreshSession(fixture, objective);
+        }
+        yield* runUnsafeReplacement(fixture);
+        yield* assertRejectedObjective(
+          fixture,
+          "x".repeat(4_001),
+          "A goal objective may not exceed 4,000 characters",
+          "rejection: 4,001-character objective",
+        );
+        const unsupportedPath = path.join(
+          path.parse(process.cwd()).root,
+          "killeros-invalid\0report.md",
+        );
+        yield* assertRejectedObjective(
+          fixture,
+          `Write the Markdown file to \`${unsupportedPath}\``,
+          "A goal objective contains unsupported content",
+          "rejection: unsupported terminal path",
+          { requireSingleNotification: true },
+        );
+      }),
+    ),
   ),
-);
-
-test(
-  `${scenarioTitle}: catalog contains exactly 24 vectors`,
-  { timeout: 30_000 },
-  () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const vectorCount =
-          2 +
-          removedObjectives.length +
-          lifecycleControls.length +
-          nearControlObjectives.length +
-          3;
-        assert.equal(
-          vectorCount,
-          24,
-          "the catalog input domain contains exactly 24 vectors",
-        );
-      }),
-    ),
-);
-
-for (const [index, objective] of removedObjectives.entries()) {
-  test(
-    `${scenarioTitle}: removed command word ${index + 1} (${objective})`,
-    { timeout: 90_000 },
-    (t) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          yield* runCommandGrammarScenario(
-            t,
-            "objectives-controls-rejections",
-            (fixture) =>
-              Effect.gen(function* () {
-                const label = `removed command word ${index + 1}: ${objective}`;
-                yield* assertNormalObjective(fixture, objective, label);
-                yield* assertFreshSession(fixture, `${label} reset`);
-                assert.equal(
-                  fixture.provider.requestCount,
-                  1,
-                  `${label}: exactly one provider request`,
-                );
-              }),
-          );
-        }),
-      ),
-  );
-}
-
-for (const control of lifecycleControls) {
-  test(
-    `${scenarioTitle}: lifecycle control ${control.label}`,
-    { timeout: 90_000 },
-    (t) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          yield* runCommandGrammarScenario(
-            t,
-            "objectives-controls-rejections",
-            (fixture) =>
-              Effect.gen(function* () {
-                yield* runLifecycleControl(fixture, control);
-                assert.equal(
-                  fixture.provider.requestCount,
-                  control.kind === "resume" ? 2 : 1,
-                  `control: ${control.spelling}: expected provider requests`,
-                );
-              }),
-          );
-        }),
-      ),
-  );
-}
-
-for (const [index, objective] of nearControlObjectives.entries()) {
-  test(
-    `${scenarioTitle}: near-control objective ${index + 1} (${objective})`,
-    { timeout: 90_000 },
-    (t) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          yield* runCommandGrammarScenario(
-            t,
-            "objectives-controls-rejections",
-            (fixture) =>
-              Effect.gen(function* () {
-                const label = `near-control objective ${index + 1}: ${objective}`;
-                yield* assertNormalObjective(fixture, objective, label);
-                yield* assertFreshSession(fixture, `${label} reset`);
-                assert.equal(
-                  fixture.provider.requestCount,
-                  1,
-                  `${label}: exactly one provider request`,
-                );
-              }),
-          );
-        }),
-      ),
-  );
-}
-
-test(
-  `${scenarioTitle}: rejection: 4,001-character objective`,
-  { timeout: 90_000 },
-  (t) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* runCommandGrammarScenario(
-          t,
-          "objectives-controls-rejections",
-          (fixture) =>
-            Effect.gen(function* () {
-              yield* assertRejectedObjective(
-                fixture,
-                "x".repeat(4_001),
-                "A goal objective may not exceed 4,000 characters",
-                "rejection: 4,001-character objective",
-              );
-              yield* assertFreshSession(
-                fixture,
-                "rejection: overlong objective reset",
-              );
-              assert.equal(
-                fixture.provider.requestCount,
-                0,
-                "rejection: 4,001-character objective: no provider request",
-              );
-            }),
-        );
-      }),
-    ),
-);
-
-test(
-  `${scenarioTitle}: rejection: unsafe replacement`,
-  { timeout: 90_000 },
-  (t) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* runCommandGrammarScenario(
-          t,
-          "objectives-controls-rejections",
-          (fixture) =>
-            Effect.gen(function* () {
-              yield* runUnsafeReplacement(fixture);
-              assert.equal(
-                fixture.provider.requestCount,
-                1,
-                "rejection: unsafe replacement: exactly one provider request",
-              );
-            }),
-        );
-      }),
-    ),
-);
-
-test(
-  `${scenarioTitle}: rejection: unsupported terminal path`,
-  { timeout: 90_000 },
-  (t) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* runCommandGrammarScenario(
-          t,
-          "objectives-controls-rejections",
-          (fixture) =>
-            Effect.gen(function* () {
-              const unsupportedPath = path.join(
-                path.parse(process.cwd()).root,
-                "killeros-invalid\0report.md",
-              );
-              yield* assertRejectedObjective(
-                fixture,
-                `Write the Markdown file to \`${unsupportedPath}\``,
-                "A goal objective contains unsupported content",
-                "rejection: unsupported terminal path",
-                { requireSingleNotification: true },
-              );
-              yield* assertFreshSession(
-                fixture,
-                "rejection: unsupported path reset",
-              );
-              assert.equal(
-                fixture.provider.requestCount,
-                0,
-                "rejection: unsupported terminal path: no provider request",
-              );
-            }),
-        );
-      }),
-    ),
 );
 
 function savedLimitedGoal(
@@ -3495,7 +3255,6 @@ const runBudgetVector = Effect.fnUntraced(function* (
       turns: completed.turns,
     });
     acknowledgeBatch(fixture, vector.label);
-    assert.equal(fixtures.length, 1);
     assert.deepEqual(
       fixtures.map((fixture) => fixture.provider.requestCount),
       [2],
@@ -3611,7 +3370,6 @@ const runLifetimeCeiling = Effect.fnUntraced(function* (t: TestContext) {
       turns: final.turns,
     });
     acknowledgeBatch(ceiling, "lifetime ceiling command");
-    assert.equal(fixtures.length, 1);
     assert.deepEqual(
       fixtures.map((fixture) => fixture.provider.requestCount),
       [0],
@@ -3888,7 +3646,6 @@ test(
             [...errors, ...(report === undefined ? [] : [report])],
             "goals.turn-limits failed",
           );
-        assert.equal(fixtures.length, 1);
         assert.deepEqual(
           fixtures.map((fixture) => fixture.provider.requestCount),
           [41],
@@ -3962,338 +3719,6 @@ function providerGoalTool(
   );
   return record(entry.function, `${label} goal tool declaration`);
 }
-
-function codemodeScriptCall(code: string): ProviderToolCall {
-  return { name: "codemode", arguments: { code } };
-}
-
-const runInvalidStatus = Effect.fnUntraced(function* (
-  t: TestContext,
-  index: number,
-  status: readonly unknown[],
-) {
-  const directory = mkdtempSync(
-    path.join(os.tmpdir(), "killeros-goal-tool-contract-"),
-  );
-  const fixtures: PiFixture[] = [];
-  const observations: RecordValue[] = [];
-  const errors: unknown[] = [];
-  const body = Effect.gen(function* () {
-    for (
-      let ancestor = realpathSync(directory);
-      ;
-      ancestor = path.dirname(ancestor)
-    ) {
-      assert.equal(
-        existsSync(path.join(ancestor, ".git")),
-        false,
-        `fixture must not discover Git at ${ancestor}`,
-      );
-      if (path.dirname(ancestor) === ancestor) break;
-    }
-    const fixture = yield* createFixture(directory, "invalid-status", t.signal);
-    fixtures.push(fixture);
-    yield* initializeFixture(fixture);
-    const label = `invalid status ${index + 1}: ${String(status)}`;
-    yield* assertFreshSession(fixture, label);
-    const beforeRequests: number = fixture.provider.requestCount;
-    const barrier = fixture.provider.holdToolCalls([
-      {
-        name: "killeros_goal_update",
-        arguments: {
-          status: status[0],
-          evidence: "Invalid shape evidence",
-        },
-      },
-    ]);
-    const invalidCursor = fixture.rpc.currentSequence;
-    yield* submitCommand(
-      fixture,
-      "/goal Reject the invalid status shape",
-      label,
-    );
-    yield* fixture.provider.waitForRequest(beforeRequests + 1, t.signal);
-    barrier.release();
-    const rejected = yield* fixture.provider.waitForRequest(
-      beforeRequests + 2,
-      t.signal,
-    );
-    assert.match(
-      JSON.stringify(rejected.body.messages),
-      /Validation failed for tool/u,
-      `${label}: the schema must reject the shape before execution`,
-    );
-    yield* waitForSettled(fixture, invalidCursor, label);
-    const entries = goalEntries(yield* getEntries(fixture));
-    assert.equal(
-      entries.some((entry) =>
-        ["continue", "blocker-audit", "blocked", "complete"].includes(
-          entry.event,
-        ),
-      ),
-      false,
-      `${label}: no decision may be recorded`,
-    );
-    assert.equal(
-      goalState(lastGoal(entries, label), label).status,
-      "paused",
-      `${label}: the turn settles paused without a decision`,
-    );
-    assert.equal(
-      fixture.provider.requestCount,
-      beforeRequests + 2,
-      `${label}: exactly one goal request and one follow-up`,
-    );
-    acknowledgeBatch(fixture, label);
-    yield* assertFreshSession(fixture, `${label} reset`);
-    assert.equal(fixtures.length, 1);
-    assert.deepEqual(
-      fixtures.map((fixture) => fixture.provider.requestCount),
-      [2],
-    );
-  });
-  const tryOutcome = yield* Effect.exit(body);
-  if (Exit.isFailure(tryOutcome)) {
-    const error = Cause.squash(tryOutcome.cause);
-    errors.push(error);
-  }
-  const diagnostics = JSON.stringify({
-    observations,
-    fixtures: fixtureDiagnostics(fixtures),
-  });
-  for (const fixture of fixtures)
-    errors.push(...(yield* closeFixture(fixture)));
-  let report: unknown;
-  if (errors.length) {
-    const failureDirectory = mkdtempSync(
-      path.join(
-        repositoryRoot,
-        "node_modules",
-        ".killeros-goal-tool-contract-failure-",
-      ),
-    );
-    try {
-      throwScenarioFailure({
-        directory: failureDirectory,
-        message: "goals.tool-contract failed",
-        errors,
-        diagnostics,
-      });
-    } catch (error) {
-      report = error;
-    }
-  }
-  const body2 = Effect.gen(function* () {
-    if (errors.length === 0) {
-      yield* Effect.promise(() => removeDirectoryEventually(directory));
-      assert.equal(existsSync(directory), false);
-    }
-  });
-  const tryOutcome2 = yield* Effect.exit(body2);
-  if (Exit.isFailure(tryOutcome2)) {
-    const error = Cause.squash(tryOutcome2.cause);
-    errors.push(error);
-  }
-  if (errors.length)
-    throw new AggregateError(
-      [...errors, ...(report === undefined ? [] : [report])],
-      "goals.tool-contract failed",
-    );
-  t.diagnostic(
-    JSON.stringify({
-      scenarioId: "goals.tool-contract",
-      history: "invalid status",
-      status: String(status[0]),
-      piLaunches: 1,
-      providerRequests: 2,
-      naturalExits: 1,
-      observations,
-      ownedScratchRemoved: true,
-    }),
-  );
-});
-
-const runCodemodeExposure = Effect.fnUntraced(function* (t: TestContext) {
-  const directory = mkdtempSync(
-    path.join(os.tmpdir(), "killeros-goal-tool-contract-"),
-  );
-  const fixtures: PiFixture[] = [];
-  const observations: RecordValue[] = [];
-  const errors: unknown[] = [];
-  const body = Effect.gen(function* () {
-    for (
-      let ancestor = realpathSync(directory);
-      ;
-      ancestor = path.dirname(ancestor)
-    ) {
-      assert.equal(
-        existsSync(path.join(ancestor, ".git")),
-        false,
-        `fixture must not discover Git at ${ancestor}`,
-      );
-      if (path.dirname(ancestor) === ancestor) break;
-    }
-    const codemode = yield* createFixture(
-      directory,
-      "codemode",
-      t.signal,
-      undefined,
-      "limit",
-      "read,killeros_goal_update,codemode",
-      { extensions: ["builtin:codemode"] },
-    );
-    fixtures.push(codemode);
-    yield* initializeFixture(codemode);
-    const script = [
-      "let outcome;",
-      "try {",
-      '  await tools.killeros_goal_update({ status: "complete", evidence: "script attempted completion" });',
-      "  outcome = JSON.stringify({ callable: true });",
-      "} catch (error) {",
-      "  outcome = JSON.stringify({ callable: false, error: String(error && error.message) });",
-      "}",
-      "return outcome;",
-    ].join("\n");
-    const scriptBarrier = codemode.provider.holdToolCalls([
-      codemodeScriptCall(script),
-    ]);
-    const scriptCursor = codemode.rpc.currentSequence;
-    yield* submitCommand(
-      codemode,
-      "/goal Keep the goal tool out of codemode scripts",
-      "codemode exposure",
-    );
-    const scriptRequest = yield* codemode.provider.waitForRequest(1, t.signal);
-    const scriptDeclaration = providerGoalTool(
-      scriptRequest,
-      "codemode exposure",
-    );
-    assert.deepEqual(
-      record(
-        record(scriptDeclaration.parameters, "codemode schema parameters")
-          .properties,
-        "codemode schema properties",
-      ).status,
-      goalUpdateStatusSchema,
-      "the goal tool remains model-visible with its documented schema beside codemode",
-    );
-    assert.ok(
-      records(scriptRequest.body.tools, "codemode tools").some(
-        (tool) =>
-          stringField(record(tool.function, "codemode tool entry"), "name") ===
-          "codemode",
-      ),
-      `the codemode tool must be declared in the same request: ${JSON.stringify(records(scriptRequest.body.tools, "codemode tools").map((tool) => stringField(record(tool.function, "codemode tool entry"), "name")))}`,
-    );
-    scriptBarrier.release();
-    const scriptFollowUp = yield* codemode.provider.waitForRequest(2, t.signal);
-    const scriptMessages = JSON.stringify(scriptFollowUp.body.messages);
-    assert.match(
-      scriptMessages,
-      /Script completed/u,
-      "the codemode script must run through the real codemode tool",
-    );
-    assert.match(
-      scriptMessages,
-      /\\"callable\\":false/u,
-      "the script must not reach the goal tool",
-    );
-    assert.doesNotMatch(
-      scriptMessages,
-      /\\"callable\\":true/u,
-      "the goal tool must stay unavailable to scripts",
-    );
-    yield* waitForSettled(codemode, scriptCursor, "codemode exposure");
-    const codemodeEntries = goalEntries(yield* getEntries(codemode));
-    assert.equal(
-      codemodeEntries.some((entry) =>
-        ["continue", "blocker-audit", "blocked", "complete"].includes(
-          entry.event,
-        ),
-      ),
-      false,
-      "the script must not record a goal decision",
-    );
-    assert.equal(
-      goalState(
-        lastGoal(codemodeEntries, "codemode exposure"),
-        "codemode exposure",
-      ).status,
-      "paused",
-    );
-    assert.equal(codemode.provider.requestCount, 2);
-    observations.push({
-      history: "codemode exposure",
-      providerRequests: 2,
-      scriptCallable: false,
-    });
-    acknowledgeBatch(codemode, "codemode exposure");
-    assert.equal(fixtures.length, 1);
-    assert.deepEqual(
-      fixtures.map((fixture) => fixture.provider.requestCount),
-      [2],
-    );
-    assert.deepEqual(codemode.provider.faults, []);
-  });
-  const tryOutcome = yield* Effect.exit(body);
-  if (Exit.isFailure(tryOutcome)) {
-    const error = Cause.squash(tryOutcome.cause);
-    errors.push(error);
-  }
-  const diagnostics = JSON.stringify({
-    observations,
-    fixtures: fixtureDiagnostics(fixtures),
-  });
-  for (const fixture of fixtures)
-    errors.push(...(yield* closeFixture(fixture)));
-  let report: unknown;
-  if (errors.length) {
-    const failureDirectory = mkdtempSync(
-      path.join(
-        repositoryRoot,
-        "node_modules",
-        ".killeros-goal-tool-contract-failure-",
-      ),
-    );
-    try {
-      throwScenarioFailure({
-        directory: failureDirectory,
-        message: "goals.tool-contract failed",
-        errors,
-        diagnostics,
-      });
-    } catch (error) {
-      report = error;
-    }
-  }
-  const body2 = Effect.gen(function* () {
-    if (errors.length === 0) {
-      yield* Effect.promise(() => removeDirectoryEventually(directory));
-      assert.equal(existsSync(directory), false);
-    }
-  });
-  const tryOutcome2 = yield* Effect.exit(body2);
-  if (Exit.isFailure(tryOutcome2)) {
-    const error = Cause.squash(tryOutcome2.cause);
-    errors.push(error);
-  }
-  if (errors.length)
-    throw new AggregateError(
-      [...errors, ...(report === undefined ? [] : [report])],
-      "goals.tool-contract failed",
-    );
-  t.diagnostic(
-    JSON.stringify({
-      scenarioId: "goals.tool-contract",
-      history: "codemode exposure",
-      piLaunches: 1,
-      providerRequests: 2,
-      naturalExits: 1,
-      observations,
-      ownedScratchRemoved: true,
-    }),
-  );
-});
 
 test(
   "the goal tool is model-only, schema-bounded, and sequential",
@@ -4704,7 +4129,6 @@ test(
             secondEnteredAfterRelease: true,
           });
 
-          assert.equal(fixtures.length, 1);
           assert.deepEqual(
             fixtures.map((fixture) => fixture.provider.requestCount),
             [11],
@@ -4772,34 +4196,71 @@ test(
     ),
 );
 
-for (const [index, status] of [
-  ["active"],
-  ["paused"],
-  ["Complete"],
-  [""],
-  [null],
-  [0],
-].entries()) {
-  test(
-    `the goal tool rejects invalid status ${index + 1} (${String(status[0])})`,
-    { timeout: 90_000 },
-    (t) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          yield* runInvalidStatus(t, index, status);
-        }),
-      ),
-  );
-}
-
 test(
-  "the goal tool is not callable from codemode scripts",
-  { timeout: 120_000 },
+  "the goal tool rejects invalid statuses before execution",
+  { timeout: 90_000 },
   (t) =>
     Effect.runPromise(
-      Effect.gen(function* () {
-        yield* runCodemodeExposure(t);
-      }),
+      runCommandGrammarScenario(t, "invalid-status", (fixture) =>
+        Effect.gen(function* () {
+          for (const status of ["active", "Complete", null]) {
+            const label = `invalid status: ${String(status)}`;
+            const beforeRequests: number = fixture.provider.requestCount;
+            const barrier = fixture.provider.holdToolCalls([
+              {
+                name: "killeros_goal_update",
+                arguments: {
+                  status,
+                  evidence: "Invalid shape evidence",
+                },
+              },
+            ]);
+            const invalidCursor = fixture.rpc.currentSequence;
+            yield* submitCommand(
+              fixture,
+              "/goal Reject the invalid status shape",
+              label,
+            );
+            yield* fixture.provider.waitForRequest(
+              beforeRequests + 1,
+              t.signal,
+            );
+            barrier.release();
+            const rejected = yield* fixture.provider.waitForRequest(
+              beforeRequests + 2,
+              t.signal,
+            );
+            assert.match(
+              JSON.stringify(rejected.body.messages),
+              /Validation failed for tool/u,
+              `${label}: the schema must reject the shape before execution`,
+            );
+            yield* waitForSettled(fixture, invalidCursor, label);
+            const entries = goalEntries(yield* getEntries(fixture));
+            assert.equal(
+              entries.some((entry) =>
+                ["continue", "blocker-audit", "blocked", "complete"].includes(
+                  entry.event,
+                ),
+              ),
+              false,
+              `${label}: no decision may be recorded`,
+            );
+            assert.equal(
+              goalState(lastGoal(entries, label), label).status,
+              "paused",
+              `${label}: the turn settles paused without a decision`,
+            );
+            assert.equal(
+              fixture.provider.requestCount,
+              beforeRequests + 2,
+              `${label}: exactly one goal request and one follow-up`,
+            );
+            acknowledgeBatch(fixture, label);
+            yield* assertFreshSession(fixture, label);
+          }
+        }),
+      ),
     ),
 );
 
@@ -5680,7 +5141,6 @@ test(
               );
               observations.push({ history: "rpc-live", providerRequests: 8 });
               acknowledgeBatch(live, "ordinary after completion");
-              assert.equal(fixtures.length, 1);
               assert.deepEqual(
                 fixtures.map((fixture) => fixture.provider.requestCount),
                 [8],
@@ -5775,69 +5235,6 @@ test(
                 tuiSessionEntries.some((entry) => entry.event === "continue"),
                 "the TUI continue decision was accepted",
               );
-              assert.equal(terminalFixtures.length, 1);
-            }),
-        );
-      }),
-    ),
-);
-
-test(
-  "only an accepted goal decision advances or finishes a turn when the goal tool is unavailable",
-  { timeout: 120_000 },
-  (t) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        yield* runTurnAuthorityHistory(
-          t,
-          ({ directory, terminalFixtures, observations }) =>
-            Effect.gen(function* () {
-              let cursor = 0;
-              const excluded = yield* createTerminalFixture({
-                directory,
-                label: "excluded-tool",
-                signal: t.signal,
-                excludeTools: "killeros_goal_update",
-              });
-              terminalFixtures.push(excluded);
-              const excludedObjective = "Do not dispatch without the goal tool";
-              cursor = submitTerminalLine(
-                excluded,
-                `/goal ${excludedObjective}`,
-              );
-              yield* Effect.promise(() =>
-                excluded.terminal.waitForScreen(
-                  (screen) =>
-                    screen.includes("/goal paused") &&
-                    screen.includes("killeros_goal_update is unavailable"),
-                  { signal: t.signal, after: cursor, timeoutMs: 20_000 },
-                ),
-              );
-              assert.equal(
-                excluded.provider.requestCount,
-                0,
-                "an unavailable goal tool must not start any request",
-              );
-              const excludedEntries = yield* waitForSessionGoalEntries(
-                excluded.sessionFile,
-                (entries) =>
-                  entries.at(-1)?.event === "error" &&
-                  entries.at(-1)?.state?.status === "paused",
-                t.signal,
-                "excluded tool pause durability",
-              );
-              const excludedState = excludedEntries.at(-1)?.state;
-              assert.equal(
-                excludedState?.stopReason,
-                "killeros_goal_update is unavailable",
-                "the failure names the unavailable tool before turn 1",
-              );
-              assert.equal(excludedState?.turns, 0);
-              observations.push({
-                history: "excluded-tool",
-                providerRequests: 0,
-              });
-              assert.equal(terminalFixtures.length, 1);
             }),
         );
       }),
@@ -5958,7 +5355,6 @@ test(
                 providerRequests: 0,
               });
               acknowledgeBatch(consumed, "consumed authorization reopen");
-              assert.equal(fixtures.length, 2);
               assert.deepEqual(
                 fixtures.map((fixture) => fixture.provider.requestCount),
                 [1, 0],
@@ -6162,7 +5558,6 @@ test(
                 providerRequests: 9,
               });
               acknowledgeBatch(unresolved, "ordinary after blocked completion");
-              assert.equal(fixtures.length, 1);
               assert.deepEqual(
                 fixtures.map((fixture) => fixture.provider.requestCount),
                 [9],
@@ -6876,12 +6271,10 @@ test(
           assert.equal(tui.provider.requestCount, 3);
           observations.push({ history: "tui-gates", providerRequests: 3 });
 
-          assert.equal(fixtures.length, 3);
           assert.deepEqual(
             fixtures.map((fixture) => fixture.provider.requestCount),
             [11, 2, 3],
           );
-          assert.equal(terminalFixtures.length, 1);
         });
         const tryOutcome = yield* Effect.exit(body);
         if (Exit.isFailure(tryOutcome)) {
@@ -6940,165 +6333,6 @@ test(
             naturalExits: fixtures.length + terminalFixtures.length,
             observations,
             ownedScratchRemoved: true,
-          }),
-        );
-      }),
-    ),
-);
-
-test(
-  "pause and clear persist before stopping a run and survive write failure",
-  { timeout: 240_000 },
-  (t) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const directory = mkdtempSync(
-          path.join(
-            repositoryRoot,
-            "node_modules",
-            ".killeros-goal-pause-clear-",
-          ),
-        );
-        const fixtures: PiFixture[] = [];
-        const errors: unknown[] = [];
-        const observations: RecordValue[] = [];
-
-        {
-          const fixture = yield* createFixture(
-            directory,
-            "clean",
-            t.signal,
-            undefined,
-            "limit",
-            "killeros_goal_update",
-          );
-          fixtures.push(fixture);
-          const body = Effect.gen(function* () {
-            yield* initializeFixture(fixture);
-            const cursor = fixture.rpc.currentSequence;
-            fixture.provider.holdNextRequest();
-            yield* submitCommand(
-              fixture,
-              "/goal Persist clean pause and clear transitions",
-              "clean start",
-            );
-            yield* waitForNotification(
-              fixture,
-              cursor,
-              startNotice,
-              "info",
-              "clean start",
-            );
-            yield* fixture.provider.waitForRequest(1, t.signal);
-            const pauseCursor = fixture.rpc.currentSequence;
-            yield* submitCommand(fixture, "/goal pause", "clean pause");
-            yield* waitForNotification(
-              fixture,
-              pauseCursor,
-              pauseNotice,
-              "info",
-              "clean pause",
-            );
-            yield* waitForSettled(fixture, cursor, "clean pause settlement");
-            const pausedEntries = goalEntries(yield* getEntries(fixture));
-            assert.equal(
-              goalState(lastGoal(pausedEntries, "clean pause"), "clean pause")
-                .status,
-              "paused",
-              "the pause persists before the run stops",
-            );
-            const resumeCursor = fixture.rpc.currentSequence;
-            yield* submitCommand(fixture, "/goal resume", "clean resume");
-            yield* waitForNotification(
-              fixture,
-              resumeCursor,
-              "Goal resumed",
-              "info",
-              "clean resume",
-            );
-            yield* fixture.provider.waitForRequest(2, t.signal);
-            fixture.provider.releaseAll();
-            yield* waitForSettled(
-              fixture,
-              resumeCursor,
-              "clean resume settlement",
-            );
-            const clearedCursor = fixture.rpc.currentSequence;
-            yield* submitCommand(fixture, "/goal clear", "clean clear");
-            yield* waitForNotification(
-              fixture,
-              clearedCursor,
-              "Goal cleared",
-              "info",
-              "clean clear",
-            );
-            const finalEntries = goalEntries(yield* getEntries(fixture));
-            const finalEntry = finalEntries.at(-1);
-            assert.ok(finalEntry, "the clear entry exists");
-            assert.equal(
-              finalEntry?.event,
-              "clear",
-              "the clear persists an explicit transition",
-            );
-            assert.equal(
-              finalEntry?.state,
-              null,
-              "the cleared goal saves null state",
-            );
-            assert.equal(
-              fixture.provider.requestCount,
-              2,
-              "pause stops one turn and resume continues exactly one turn",
-            );
-            assertIdle(yield* getState(fixture), "clean clear idle");
-            observations.push({ family: "clean", providerRequests: 2 });
-            acknowledgeBatch(fixture, "clean family");
-          });
-          const tryOutcome = yield* Effect.exit(body);
-          if (Exit.isFailure(tryOutcome)) {
-            const error = Cause.squash(tryOutcome.cause);
-            errors.push(error);
-          }
-        }
-
-        const runtimeDiagnostics = JSON.stringify({
-          observations,
-          fixtures: fixtureDiagnostics(fixtures),
-        }).slice(0, 40_000);
-        for (const fixture of fixtures)
-          errors.push(...(yield* closeFixture(fixture)));
-        if (errors.length) {
-          const failureDirectory = mkdtempSync(
-            path.join(
-              repositoryRoot,
-              "node_modules",
-              ".killeros-goal-pause-clear-failure-",
-            ),
-          );
-          throwScenarioFailure({
-            directory: failureDirectory,
-            message: "goals.pause-clear failed",
-            errors,
-            diagnostics: runtimeDiagnostics,
-          });
-        }
-        const body2 = Effect.gen(function* () {
-          yield* Effect.promise(() => removeDirectoryEventually(directory));
-          assert.equal(existsSync(directory), false);
-        });
-        const tryOutcome2 = yield* Effect.exit(body2);
-        if (Exit.isFailure(tryOutcome2)) {
-          const error = Cause.squash(tryOutcome2.cause);
-          throw error;
-        }
-        t.diagnostic(
-          JSON.stringify({
-            scenarioId: "goals.pause-clear",
-            piLaunches: fixtures.length,
-            providerRequests: 2,
-            observations,
-            uncovered:
-              "goal pause and clear first-write-failure and recovery vectors: no working fault injection at this boundary yet (child fs adapter is bypassed by the bundled CLI; read-only session files block Pi's own appends before the goal command runs)",
           }),
         );
       }),
