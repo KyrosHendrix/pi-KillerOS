@@ -6,13 +6,11 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
-  realpathSync,
   watch,
   writeFileSync,
   type FSWatcher,
 } from "node:fs";
 import { createServer } from "node:http";
-import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -21,39 +19,13 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { parseGoalState } from "../src/goal-state.ts";
 import { shareLaunchCaches } from "./support/LaunchCaches.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
-import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
+import { sharedPi } from "./support/SharedPi.ts";
 import { Cause, Effect, Exit } from "effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-
-const createIsolatedGoalDirectory = Effect.fnUntraced(function* (
-  prefix: string,
-) {
-  const directory = realpathSync(
-    mkdtempSync(path.join(realpathSync(os.tmpdir()), prefix)),
-  );
-  const checked = yield* Effect.exit(
-    Effect.gen(function* () {
-      for (let ancestor = directory; ; ancestor = path.dirname(ancestor)) {
-        assert.equal(
-          existsSync(path.join(ancestor, ".git")),
-          false,
-          "Goal fixtures must not discover an ancestor Git repository",
-        );
-        if (path.dirname(ancestor) === ancestor) break;
-      }
-      return directory;
-    }),
-  );
-  if (Exit.isFailure(checked)) {
-    yield* Effect.promise(() => removeDirectoryEventually(directory));
-    throw Cause.squash(checked.cause);
-  }
-  return checked.value;
-});
 
 type Json = Record<string, unknown>;
 function isRecord(value: unknown): value is Json {
@@ -157,6 +129,8 @@ function activeGoal(objective: string, now: number) {
   };
 }
 
+const historyPi = sharedPi("killeros-goal-restore-");
+
 const history = Effect.fnUntraced(function* (
   t: TestContext,
   scenarioId:
@@ -185,14 +159,7 @@ const history = Effect.fnUntraced(function* (
     notice(): Effect.Effect<string>;
   }) => Effect.Effect<void>,
 ) {
-  const directory = yield* createIsolatedGoalDirectory(
-    "killeros-goal-restore-",
-  );
-  const agent = path.join(directory, "agent");
-  const project = path.join(directory, "project");
-  const sessions = path.join(directory, "sessions");
-  const temporary = path.join(directory, "tmp");
-  for (const child of [agent, project, sessions, temporary]) mkdirSync(child);
+  const { home, agent, project, sessions, temporary } = historyPi.folders();
   const plans: ReturnType<typeof plan>[] = [];
   const requests: Json[] = [];
   const faults: string[] = [];
@@ -388,10 +355,10 @@ const history = Effect.fnUntraced(function* (
       }),
     );
     const env: NodeJS.ProcessEnv = {
-      HOME: directory,
-      USERPROFILE: directory,
-      APPDATA: directory,
-      LOCALAPPDATA: directory,
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: home,
+      LOCALAPPDATA: home,
       TEMP: temporary,
       TMP: temporary,
       PATH: nodeDirectory(),
@@ -479,34 +446,38 @@ const history = Effect.fnUntraced(function* (
             "A reopen requires the preceding process to exit first",
           );
           launches++;
-          rpc = new PiRpcProcess({
-            cliPath: path.join(
-              root,
-              "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-            ),
-            cwd: project,
-            env,
-            args: [
-              "--mode",
-              "rpc",
-              "--model",
-              "saved-goals/local",
-              "--thinking",
-              "off",
-              "--session",
-              sessionFile,
-              "--offline",
-              "--approve",
-              "--no-context-files",
-              "--no-skills",
-              "--no-prompt-templates",
-              "--no-themes",
-              "--no-mcp",
-              "--no-extensions",
-              "--extension",
-              root,
-            ],
-          });
+          rpc = yield* historyPi.open(
+            {
+              cliPath: path.join(
+                root,
+                "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+              ),
+              cwd: project,
+              env,
+              args: [
+                "--mode",
+                "rpc",
+                "--model",
+                "saved-goals/local",
+                "--thinking",
+                "off",
+                "--session",
+                sessionFile,
+                "--offline",
+                "--approve",
+                "--no-context-files",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-themes",
+                "--no-mcp",
+                "--no-extensions",
+                "--extension",
+                root,
+              ],
+            },
+            sessionFile,
+            t.signal,
+          );
           const started = yield* state();
           const cli = current();
           assert.equal(
@@ -575,7 +546,9 @@ const history = Effect.fnUntraced(function* (
   if (Exit.isFailure(outcome)) failure = Cause.squash(outcome.cause);
   {
     for (const item of plans) item.release.release();
-    const closeOutcome = yield* Effect.exit(closeProcess());
+    const closeOutcome = yield* Effect.exit(
+      rpc ? historyPi.release(rpc) : Effect.void,
+    );
     if (Exit.isFailure(closeOutcome))
       cleanupFailures.push(Cause.squash(closeOutcome.cause));
     server.closeAllConnections();
@@ -595,7 +568,7 @@ const history = Effect.fnUntraced(function* (
         assert.equal(
           launches,
           expected.launches,
-          `${label}: exact fresh process count`,
+          `${label}: exact session open count`,
         );
         assert.equal(
           requests.length,
@@ -646,19 +619,6 @@ const history = Effect.fnUntraced(function* (
       if (Exit.isFailure(reportOutcome))
         failure = Cause.squash(reportOutcome.cause);
     }
-    const removeOutcome = yield* Effect.exit(
-      Effect.promise(() => removeDirectoryEventually(directory)),
-    );
-    if (Exit.isFailure(removeOutcome)) {
-      const error = Cause.squash(removeOutcome.cause);
-      if (failure !== undefined)
-        throw new AggregateError(
-          [failure, error],
-          "Goal restoration and scratch cleanup failed",
-        );
-      throw error;
-    }
-    assert.equal(existsSync(directory), false);
     if (failure !== undefined)
       throw new AggregateError([failure], `Goal restoration ${label} failed`);
     t.diagnostic(
@@ -669,8 +629,6 @@ const history = Effect.fnUntraced(function* (
         providerRequests: requests.length,
         fixtureGitLaunches: 0,
         directOtherChildLaunches: 0,
-        nestedChildAccounting: "pending",
-        cleanup: "natural; scratch removed",
       }),
     );
   }
@@ -746,10 +704,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.restore-valid",
             histories: 1,
-            piLaunches: 1,
             providerRequests: 1,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -825,10 +781,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.restore-valid",
             histories: 1,
-            piLaunches: 1,
             providerRequests: 1,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -888,10 +842,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.restore-valid",
             histories: 1,
-            piLaunches: 1,
             providerRequests: 4,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -956,10 +908,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.restore-valid",
             histories: 1,
-            piLaunches: 2,
             providerRequests: 1,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -999,10 +949,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.restore-valid",
             histories: 1,
-            piLaunches: 1,
             providerRequests: 0,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -1050,10 +998,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.restore-valid",
             histories: 1,
-            piLaunches: 1,
             providerRequests: 0,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -1133,10 +1079,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.restore-valid",
             histories: 1,
-            piLaunches: 2,
             providerRequests: 2,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -1530,10 +1474,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.report-validation",
             histories: 4,
-            piLaunches: 4,
             providerRequests: 1,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -1648,10 +1590,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.duration-overflow",
             durationControls: 2,
-            piLaunches: 2,
             providerRequests: 2,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -2163,10 +2103,8 @@ test(
           JSON.stringify({
             scenarioId: "goals.blockers",
             histories: 4,
-            piLaunches: 6,
             providerRequests: 26,
             fixtureGitLaunches: 0,
-            nestedChildAccounting: "pending",
           }),
         );
       }),
@@ -2176,8 +2114,8 @@ test(
 type GoalScenarioPlan = ProviderPlan & { beforeReply?: (body: Json) => void };
 
 const goalObserverSource = String.raw`import fs from "node:fs";
-const observer = process.env.KILLEROS_GOAL_OBSERVER;
 export default function(pi) {
+  const { observer } = JSON.parse(fs.readFileSync(process.env.KILLEROS_GOAL_FIXTURE, "utf8"));
   pi.on("agent_settled", (event, ctx) => fs.appendFileSync(observer, JSON.stringify({
     type: "agent_settled", aborted: event.aborted === true, idle: ctx.isIdle(),
     pending: ctx.hasPendingMessages(), mode: ctx.mode, pid: process.pid,
@@ -2187,9 +2125,8 @@ export default function(pi) {
 const goalAppendFaultSource = String.raw`import fs from "node:fs";
 import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
-const sessionFile = process.env.KILLEROS_GOAL_FAULT_SESSION ?? "";
-const control = process.env.KILLEROS_GOAL_FAULT_DIR ?? "";
-const message = JSON.parse(process.env.KILLEROS_GOAL_FAULT_MESSAGE_JSON ?? '"session write failed"');
+export default function(pi) {
+const { sessionFile, control, message } = JSON.parse(fs.readFileSync(process.env.KILLEROS_GOAL_FIXTURE, "utf8"));
 const originalAppend = fs.appendFileSync.bind(fs);
 let failed = false;
 let forwarded = 0;
@@ -2217,7 +2154,6 @@ fs.appendFileSync = function(file, data, ...args) {
   return originalAppend(file, data, ...args);
 };
 syncBuiltinESMExports();
-export default function(pi) {
   pi.on("session_start", () => fs.appendFileSync(path.join(control, "forwarded.log"), "forwarded\n", "utf8"));
   pi.on("session_shutdown", () => {
     fs.appendFileSync = originalAppend;
@@ -2242,8 +2178,6 @@ type GoalScenarioFixture = {
   provider: GoalScenarioProvider;
   rpc: PiRpcProcess | undefined;
   terminal: PiTerminalProcess | undefined;
-  piLaunches: number;
-  naturalExits: number;
 };
 
 type GoalScenarioOptions = {
@@ -2507,18 +2441,13 @@ function seedGoalScenarioSession(
   return file;
 }
 
+const scenarioPi = sharedPi("killeros-goal-scenario-");
+
 const createGoalScenarioFixture = Effect.fnUntraced(function* (
-  label: string,
   options: GoalScenarioOptions = {},
 ) {
-  const directory = yield* createIsolatedGoalDirectory(
-    `.killeros-goal-scenario-${label}-`,
-  );
-  const project = path.join(directory, "project");
-  const agent = path.join(directory, "agent");
-  const sessions = path.join(directory, "sessions");
-  const temporary = path.join(directory, "tmp");
-  for (const child of [project, agent, sessions, temporary]) mkdirSync(child);
+  const { home, directory, project, agent, sessions, temporary } =
+    scenarioPi.folders();
   const provider = new GoalScenarioProvider();
   yield* provider.listen();
   writeFileSync(
@@ -2554,28 +2483,35 @@ const createGoalScenarioFixture = Effect.fnUntraced(function* (
     }),
   );
   const observerFile = path.join(directory, "observer.jsonl");
-  const observerExtension = path.join(directory, "observer.ts");
+  const observerExtension = path.join(home, "observer.mjs");
   writeFileSync(observerExtension, goalObserverSource);
   const sessionFile =
     options.session === undefined
       ? undefined
       : seedGoalScenarioSession(project, sessions, options.session.goal);
-  const env = goalScenarioEnvironment(directory, temporary, agent);
-  env.KILLEROS_GOAL_OBSERVER = observerFile;
+  const env = goalScenarioEnvironment(home, temporary, agent);
+  const fixtureFile = path.join(home, "fixture.json");
+  env.KILLEROS_GOAL_FIXTURE = fixtureFile;
+  const control = path.join(directory, "fault");
+  writeFileSync(
+    fixtureFile,
+    JSON.stringify({
+      observer: observerFile,
+      sessionFile,
+      control,
+      message: options.faultMessage,
+    }),
+  );
   let faultPlanFile: string | undefined;
   let faultAttemptFile: string | undefined;
   let faultExtension: string | undefined;
   if (options.faultMessage !== undefined) {
-    const control = path.join(directory, "fault");
     mkdirSync(control);
     faultPlanFile = path.join(control, "plan.json");
     faultAttemptFile = path.join(control, "attempt.json");
-    faultExtension = path.join(directory, "append-fault.ts");
+    faultExtension = path.join(home, "append-fault.mjs");
     writeFileSync(faultPlanFile, JSON.stringify({ deny: false }));
     writeFileSync(faultExtension, goalAppendFaultSource);
-    env.KILLEROS_GOAL_FAULT_SESSION = sessionFile ?? "";
-    env.KILLEROS_GOAL_FAULT_DIR = control;
-    env.KILLEROS_GOAL_FAULT_MESSAGE_JSON = JSON.stringify(options.faultMessage);
   }
   return {
     directory,
@@ -2593,8 +2529,6 @@ const createGoalScenarioFixture = Effect.fnUntraced(function* (
     provider,
     rpc: undefined,
     terminal: undefined,
-    piLaunches: 0,
-    naturalExits: 0,
   };
 });
 
@@ -2651,8 +2585,7 @@ const launchGoalScenarioRpc = Effect.fnUntraced(function* (
   signal: AbortSignal,
 ) {
   assert.equal(fixture.rpc, undefined);
-  fixture.piLaunches++;
-  fixture.rpc = new PiRpcProcess({
+  const launch = {
     cliPath: path.join(
       root,
       "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
@@ -2660,7 +2593,11 @@ const launchGoalScenarioRpc = Effect.fnUntraced(function* (
     cwd: fixture.project,
     env: fixture.env,
     args: ["--mode", "rpc", ...goalScenarioArgs(fixture)],
-  });
+  };
+  fixture.rpc =
+    fixture.sessionFile === undefined
+      ? new PiRpcProcess(launch)
+      : yield* scenarioPi.open(launch, fixture.sessionFile, signal);
   const launchedRpc = scenarioRpc(fixture);
   const state = record(
     (yield* Effect.promise(() =>
@@ -2683,7 +2620,6 @@ const launchGoalScenarioTerminal = Effect.fnUntraced(function* (
   signal: AbortSignal,
 ) {
   assert.equal(fixture.terminal, undefined);
-  fixture.piLaunches++;
   const terminal = new PiTerminalProcess({
     file: nodeExecutable(),
     args: [
@@ -2896,7 +2832,6 @@ const runGoalScenarioOneShot = Effect.fnUntraced(function* (
   prompt: string,
   signal: AbortSignal,
 ) {
-  fixture.piLaunches++;
   const args = [
     path.join(
       root,
@@ -2918,7 +2853,6 @@ const runGoalScenarioOneShot = Effect.fnUntraced(function* (
   const result = yield* Effect.promise(() => invocation);
   assert.equal(invocation.child.exitCode, 0);
   assert.equal(invocation.child.signalCode, null);
-  fixture.naturalExits++;
   return result;
 });
 
@@ -2954,7 +2888,7 @@ const closeGoalScenarioProcess = Effect.fnUntraced(function* (
               `Goal RPC did not exit naturally: ${JSON.stringify(closed)}`,
             ),
           );
-        } else fixture.naturalExits++;
+        }
       }),
     );
     if (Exit.isFailure(rpcOutcome)) errors.push(Cause.squash(rpcOutcome.cause));
@@ -2975,7 +2909,7 @@ const closeGoalScenarioProcess = Effect.fnUntraced(function* (
               `Goal TUI did not exit naturally: ${JSON.stringify(closed)}`,
             ),
           );
-        } else fixture.naturalExits++;
+        }
       }),
     );
     if (Exit.isFailure(terminalOutcome))
@@ -2991,22 +2925,28 @@ const closeGoalScenarioFixture = Effect.fnUntraced(function* (
 ) {
   const errors: unknown[] = [];
   fixture.provider.releaseAll();
+  if (fixture.rpc) {
+    const released = yield* Effect.exit(scenarioPi.release(fixture.rpc));
+    if (Exit.isFailure(released)) errors.push(Cause.squash(released.cause));
+
+    fixture.rpc = undefined;
+  }
   const processOutcome = yield* Effect.exit(closeGoalScenarioProcess(fixture));
   if (Exit.isFailure(processOutcome))
     errors.push(Cause.squash(processOutcome.cause));
   const providerOutcome = yield* Effect.exit(fixture.provider.close());
   if (Exit.isFailure(providerOutcome))
     errors.push(Cause.squash(providerOutcome.cause));
-  const removeOutcome = yield* Effect.exit(
-    Effect.gen(function* () {
-      yield* Effect.promise(() => removeDirectoryEventually(fixture.directory));
-      assert.equal(existsSync(fixture.directory), false);
-    }),
-  );
-  if (Exit.isFailure(removeOutcome))
-    errors.push(Cause.squash(removeOutcome.cause));
   if (errors.length > 0)
     throw new AggregateError(errors, "Goal scenario process cleanup failed");
+});
+
+const leaveGoalScenarioSession = Effect.fnUntraced(function* (
+  fixture: GoalScenarioFixture,
+) {
+  const rpc = scenarioRpc(fixture);
+  const left = yield* Effect.promise(() => rpc.command("new_session"));
+  assert.equal(record(left.data).cancelled, false);
 });
 
 type PromiseOutcome<T> =
@@ -3058,7 +2998,7 @@ const runGoalScenarioHistory = Effect.fnUntraced(function* (
   options: GoalScenarioOptions,
   exercise: (fixture: GoalScenarioFixture) => Effect.Effect<void>,
 ) {
-  const fixture = yield* createGoalScenarioFixture(label, options);
+  const fixture = yield* createGoalScenarioFixture(options);
   let failed = false;
   let failure: unknown;
   const cleanupFailures: unknown[] = [];
@@ -3077,15 +3017,9 @@ const runGoalScenarioHistory = Effect.fnUntraced(function* (
     JSON.stringify({
       scenarioId,
       label,
-      piLaunches: fixture.piLaunches,
       providerRequests: fixture.provider.requests.length,
-      naturalExits: fixture.naturalExits,
-      forcedExits: fixture.piLaunches - fixture.naturalExits,
       fixtureGitLaunches: 0,
-      cleanup:
-        cleanupFailures.length === 0
-          ? "scratch removed"
-          : "cleanup failed; scratch state uncertain",
+      cleanup: cleanupFailures.length === 0 ? "released" : "cleanup failed",
       providerFaults: fixture.provider.faults,
     }),
   );
@@ -3100,9 +3034,7 @@ const runGoalScenarioHistory = Effect.fnUntraced(function* (
       diagnostics: JSON.stringify({
         scenarioId,
         label,
-        piLaunches: fixture.piLaunches,
         providerRequests: fixture.provider.requests.length,
-        naturalExits: fixture.naturalExits,
         providerFaults: fixture.provider.faults,
         cleanupFailures: cleanupFailures.length,
         ...failureDiagnostics,
@@ -3110,9 +3042,7 @@ const runGoalScenarioHistory = Effect.fnUntraced(function* (
     });
   }
   return {
-    piLaunches: fixture.piLaunches,
     providerRequests: fixture.provider.requests.length,
-    naturalExits: fixture.naturalExits,
   };
 });
 
@@ -3188,7 +3118,7 @@ function statusGoal(
 }
 
 function modesHistories(t: TestContext) {
-  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const totals = { providerRequests: 0 };
   const run = (
     label: string,
     options: GoalScenarioOptions,
@@ -3202,15 +3132,11 @@ function modesHistories(t: TestContext) {
         options,
         exercise,
       );
-      totals.piLaunches += summary.piLaunches;
       totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
     });
   const finish = (expected: { providerRequests: number }): void => {
     assert.deepEqual(totals, {
-      piLaunches: 1,
       providerRequests: expected.providerRequests,
-      naturalExits: 1,
     });
     t.diagnostic(
       JSON.stringify({
@@ -3565,7 +3491,7 @@ test(
   (t) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+        const totals = { providerRequests: 0 };
         const run = (
           label: string,
           options: GoalScenarioOptions,
@@ -3579,9 +3505,7 @@ test(
               options,
               exercise,
             );
-            totals.piLaunches += summary.piLaunches;
             totals.providerRequests += summary.providerRequests;
-            totals.naturalExits += summary.naturalExits;
           });
         yield* run(
           "rpc-tool-availability-transitions",
@@ -3725,9 +3649,7 @@ test(
         );
 
         assert.deepEqual(totals, {
-          piLaunches: 1,
           providerRequests: 6,
-          naturalExits: 1,
         });
         t.diagnostic(
           JSON.stringify({
@@ -3742,7 +3664,7 @@ test(
 );
 
 function legacyModesHistories(t: TestContext) {
-  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const totals = { providerRequests: 0 };
   const run = (
     label: string,
     options: GoalScenarioOptions,
@@ -3756,15 +3678,11 @@ function legacyModesHistories(t: TestContext) {
         options,
         exercise,
       );
-      totals.piLaunches += summary.piLaunches;
       totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
     });
   const finish = (expected: { providerRequests: number }): void => {
     assert.deepEqual(totals, {
-      piLaunches: 1,
       providerRequests: expected.providerRequests,
-      naturalExits: 1,
     });
     t.diagnostic(
       JSON.stringify({
@@ -3978,9 +3896,7 @@ test(
           JSON.stringify({
             scenarioId: "goals.pause-after-progress",
             histories: 1,
-            piLaunches: 1,
             providerRequests: 3,
-            naturalExits: 1,
             fixtureGitLaunches: 0,
           }),
         );
@@ -3989,7 +3905,7 @@ test(
 );
 
 function pauseClearHistories(t: TestContext) {
-  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const totals = { providerRequests: 0 };
   const run = (
     label: string,
     options: GoalScenarioOptions,
@@ -4003,18 +3919,14 @@ function pauseClearHistories(t: TestContext) {
         options,
         exercise,
       );
-      totals.piLaunches += summary.piLaunches;
       totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
     });
   const finish = (expected: {
     histories: number;
     providerRequests: number;
   }): void => {
     assert.deepEqual(totals, {
-      piLaunches: expected.histories,
       providerRequests: expected.providerRequests,
-      naturalExits: expected.histories,
     });
     t.diagnostic(
       JSON.stringify({
@@ -4352,7 +4264,7 @@ test(
                   ),
                   "The held ordinary response must finish normally after clear",
                 );
-                yield* closeGoalScenarioProcess(fixture);
+                yield* leaveGoalScenarioSession(fixture);
                 assert.equal(
                   sessionGoalEntries(fixture.sessionFile).at(-1)?.state,
                   null,
@@ -4569,7 +4481,7 @@ test(
 );
 
 function persistenceFailureHistories(t: TestContext) {
-  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const totals = { providerRequests: 0 };
   const run = (
     label: string,
     options: GoalScenarioOptions,
@@ -4583,15 +4495,11 @@ function persistenceFailureHistories(t: TestContext) {
         options,
         exercise,
       );
-      totals.piLaunches += summary.piLaunches;
       totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
     });
   const finish = (expected: { providerRequests: number }): void => {
     assert.deepEqual(totals, {
-      piLaunches: 1,
       providerRequests: expected.providerRequests,
-      naturalExits: 1,
     });
     t.diagnostic(
       JSON.stringify({
@@ -4910,7 +4818,7 @@ for (const status of ["paused", "blocked"] as const) {
                   signal,
                 );
                 assert.match(statusNotice, new RegExp(objective, "u"));
-                yield* closeGoalScenarioProcess(fixture);
+                yield* leaveGoalScenarioSession(fixture);
                 assert.equal(
                   fixture.provider.requests.length,
                   0,
@@ -5004,7 +4912,7 @@ test(
                 ),
                 /No goal/u,
               );
-              yield* closeGoalScenarioProcess(fixture);
+              yield* leaveGoalScenarioSession(fixture);
               assert.equal(
                 fixture.provider.requests.length,
                 0,
@@ -5160,7 +5068,7 @@ test(
                 statusNotice,
                 /Reason · Goal objective could not be updated: edit write failed/u,
               );
-              yield* closeGoalScenarioProcess(fixture);
+              yield* leaveGoalScenarioSession(fixture);
               const durableAfterClose = sessionGoalEntries(fixture.sessionFile);
               assert.equal(
                 durableAfterClose.some((entry) => entry.event === "edit"),
@@ -5186,7 +5094,7 @@ test(
 );
 
 function editHistories(t: TestContext) {
-  const totals = { piLaunches: 0, providerRequests: 0, naturalExits: 0 };
+  const totals = { providerRequests: 0 };
   const run = (
     label: string,
     options: GoalScenarioOptions,
@@ -5200,15 +5108,11 @@ function editHistories(t: TestContext) {
         options,
         exercise,
       );
-      totals.piLaunches += summary.piLaunches;
       totals.providerRequests += summary.providerRequests;
-      totals.naturalExits += summary.naturalExits;
     });
   const finish = (expected: { providerRequests: number }): void => {
     assert.deepEqual(totals, {
-      piLaunches: 1,
       providerRequests: expected.providerRequests,
-      naturalExits: 1,
     });
     t.diagnostic(
       JSON.stringify({

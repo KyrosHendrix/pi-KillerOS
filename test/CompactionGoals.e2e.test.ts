@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
   renameSync,
   watch,
   writeFileSync,
@@ -15,15 +13,14 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
-import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
+import { sharedPi } from "./support/SharedPi.ts";
 import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -53,6 +50,7 @@ type Barrier = { released: Promise<void>; release(): void };
 type ProbeEvent = Json & { sequence: number; type: string };
 type ProviderRequest = { index: number; body: Json };
 type FixtureBase = {
+  home: string;
   directory: string;
   project: string;
   agent: string;
@@ -83,10 +81,7 @@ type FixtureOptions = {
 type HistoryResult = {
   scenarioId: string;
   label: string;
-  piLaunches: number;
   providerRequests: number;
-  naturalExit: boolean;
-  scratchRemoved: boolean;
 };
 
 function isRecord(value: unknown): value is Json {
@@ -424,14 +419,18 @@ const probeExtensionSource = String.raw`import fs from "node:fs";
 import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 
-const probeFile = process.env.KILLEROS_COMPACT_PROBE;
-const planFile = process.env.KILLEROS_COMPACT_PLAN;
-const faultModeFile = process.env.KILLEROS_COMPACT_FAULT_MODE;
-const faultAttemptFile = process.env.KILLEROS_COMPACT_FAULT_ATTEMPT;
-const sessionFile = process.env.KILLEROS_COMPACT_SESSION;
-if (!probeFile || !planFile || !faultModeFile || !faultAttemptFile || !sessionFile) throw new Error("Compact-goal probe paths are missing");
+let scenario = "";
 let sequence = 0;
 let compactionIndex = 0;
+
+export default function compactGoalProbe(pi) {
+const { probeFile, planFile, faultModeFile, faultAttemptFile, sessionFile } =
+  JSON.parse(fs.readFileSync(process.env.KILLEROS_COMPACT_FIXTURE, "utf8"));
+if (scenario !== probeFile) {
+  scenario = probeFile;
+  sequence = 0;
+  compactionIndex = 0;
+}
 let activeFaultMode = "";
 let goalWritesInMode = 0;
 const originalAppendFileSync = fs.appendFileSync.bind(fs);
@@ -491,7 +490,6 @@ fs.appendFileSync = function(file, data, ...args) {
 };
 syncBuiltinESMExports();
 
-export default function compactGoalProbe(pi) {
   pi.on("session_start", (_event, ctx) => record("session_start", { mode: ctx.mode }));
   pi.on("agent_start", (_event, ctx) => record("agent_start", { mode: ctx.mode }));
   pi.on("message_start", (event) => record("message_start", {
@@ -642,22 +640,18 @@ function isolatedEnvironment(
     ]),
   );
   const env: NodeJS.ProcessEnv = {
-    HOME: base.directory,
-    USERPROFILE: base.directory,
-    APPDATA: path.join(base.directory, "appdata"),
-    LOCALAPPDATA: path.join(base.directory, "localappdata"),
-    TEMP: path.join(base.directory, "tmp"),
-    TMP: path.join(base.directory, "tmp"),
+    HOME: base.home,
+    USERPROFILE: base.home,
+    APPDATA: path.join(base.home, "appdata"),
+    LOCALAPPDATA: path.join(base.home, "localappdata"),
+    TEMP: path.join(base.home, "tmp"),
+    TMP: path.join(base.home, "tmp"),
     PATH: nodeDirectory(),
     PI_CODING_AGENT_DIR: base.agent,
     PI_OFFLINE: "1",
     PI_TELEMETRY: "0",
     PI_SKIP_VERSION_CHECK: "1",
-    KILLEROS_COMPACT_PROBE: base.probeFile,
-    KILLEROS_COMPACT_PLAN: base.planFile,
-    KILLEROS_COMPACT_FAULT_MODE: base.faultModeFile,
-    KILLEROS_COMPACT_FAULT_ATTEMPT: base.faultAttemptFile,
-    KILLEROS_COMPACT_SESSION: base.sessionFile,
+    KILLEROS_COMPACT_FIXTURE: path.join(base.home, "fixture.json"),
   };
   for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
     const value = inherited.get(key.toLowerCase());
@@ -670,9 +664,9 @@ function isolatedEnvironment(
     [],
     "the child environment must not inherit provider credentials or MCP configuration",
   );
-  mkdirSync(path.join(base.directory, "appdata"), { recursive: true });
-  mkdirSync(path.join(base.directory, "localappdata"), { recursive: true });
-  mkdirSync(path.join(base.directory, "tmp"), { recursive: true });
+  mkdirSync(path.join(base.home, "appdata"), { recursive: true });
+  mkdirSync(path.join(base.home, "localappdata"), { recursive: true });
+  mkdirSync(path.join(base.home, "tmp"), { recursive: true });
   return env;
 }
 
@@ -758,12 +752,6 @@ function writeFixtureConfiguration(
     }) + "\n",
     "utf8",
   );
-  writeFileSync(base.probeFile, "", "utf8");
-  writeFileSync(
-    path.join(base.directory, "compact-goal-probe.mjs"),
-    probeExtensionSource,
-    "utf8",
-  );
 }
 
 function seedHistory(
@@ -802,38 +790,21 @@ function seedHistory(
   return sessionFile;
 }
 
+const compactionPi = sharedPi("killeros-compact-goals-");
+
 const createBase = Effect.fnUntraced(function* (
   options: FixtureOptions,
   signal: AbortSignal,
 ) {
   assert.equal(process.platform, "win32", "KillerOS supports Windows only");
-  const directory = realpathSync(
-    mkdtempSync(
-      path.join(
-        realpathSync(os.tmpdir()),
-        `.killeros-compact-goals-${options.label}-`,
-      ),
-    ),
-  );
-  for (let ancestor = directory; ; ancestor = path.dirname(ancestor)) {
-    assert.equal(
-      existsSync(path.join(ancestor, ".git")),
-      false,
-      "Compaction fixtures must not discover an ancestor repository",
-    );
-    if (path.dirname(ancestor) === ancestor) break;
-  }
-  const project = path.join(directory, "project");
-  const agent = path.join(directory, "agent");
-  const sessions = path.join(directory, "sessions");
-  for (const child of [project, agent, sessions, path.join(directory, "tmp")])
-    mkdirSync(child);
+  const { home, directory, project, agent, sessions } = compactionPi.folders();
   const planFile = path.join(directory, "plan.json");
   const probeFile = path.join(directory, "probe.jsonl");
   const faultModeFile = path.join(directory, "fault-mode.txt");
   const faultAttemptFile = path.join(directory, "fault-attempt.json");
   const provider = new LocalProvider();
   const partial = {
+    home,
     directory,
     project,
     agent,
@@ -851,6 +822,20 @@ const createBase = Effect.fnUntraced(function* (
         ? SessionManager.create(project, sessions).getSessionFile()
         : seedHistory(project, sessions, fixtureProvider);
     assert.ok(sessionFile);
+    writeFileSync(
+      path.join(home, "compact-goal-probe.mjs"),
+      probeExtensionSource,
+    );
+    writeFileSync(
+      path.join(home, "fixture.json"),
+      JSON.stringify({
+        probeFile,
+        planFile,
+        faultModeFile,
+        faultAttemptFile,
+        sessionFile,
+      }),
+    );
     return { ...partial, sessionFile, signal, provider };
   });
   const outcome = yield* Effect.exit(setup);
@@ -863,7 +848,6 @@ const createBase = Effect.fnUntraced(function* (
         "fixture setup and provider cleanup failed",
       );
     }
-    yield* Effect.promise(() => removeDirectoryEventually(directory));
     throw error;
   }
   return outcome.value;
@@ -880,8 +864,6 @@ function childArguments(base: FixtureBase, mode: Mode): string[] {
     "read,write,killeros_goal_update",
     "--session",
     base.sessionFile,
-    "--session-dir",
-    base.sessions,
     "--offline",
     "--approve",
     "--no-context-files",
@@ -893,7 +875,7 @@ function childArguments(base: FixtureBase, mode: Mode): string[] {
     "--extension",
     repositoryRoot,
     "--extension",
-    path.join(base.directory, "compact-goal-probe.mjs"),
+    path.join(base.home, "compact-goal-probe.mjs"),
   ];
 }
 
@@ -903,12 +885,11 @@ const startFixture = Effect.fnUntraced(function* (
 ) {
   const env = isolatedEnvironment(base);
   if (mode === "rpc") {
-    const rpc = new PiRpcProcess({
-      cliPath,
-      cwd: base.project,
-      env,
-      args: childArguments(base, mode),
-    });
+    const rpc = yield* compactionPi.open(
+      { cliPath, cwd: base.project, env, args: childArguments(base, mode) },
+      base.sessionFile,
+      base.signal,
+    );
     const body = Effect.gen(function* () {
       const fixture: RpcFixture = { ...base, kind: "rpc", rpc };
       const started = yield* waitForProbe(
@@ -999,12 +980,7 @@ const closeFixture = Effect.fnUntraced(function* (fixture: Fixture) {
   const closeOutcome = yield* Effect.exit(
     Effect.gen(function* () {
       if (fixture.kind === "rpc") {
-        const rpcProcess = fixture.rpc;
-        assert.deepEqual(
-          yield* Effect.promise(() => rpcProcess.close()),
-          { exit: { code: 0, signal: null }, forced: false },
-          rpcProcess.diagnostics(),
-        );
+        yield* compactionPi.release(fixture.rpc);
       } else {
         const terminalProcess = fixture.terminal;
         assert.deepEqual(
@@ -1034,8 +1010,6 @@ const runHistory = Effect.fnUntraced(function* (
   let fixture: Fixture | undefined;
   let primaryError: unknown;
   const cleanupErrors: unknown[] = [];
-  let naturalExit = false;
-  let scratchRemoved = false;
   const body = Effect.gen(function* () {
     const createdBase = yield* createBase(options, t.signal);
     base = createdBase;
@@ -1055,8 +1029,6 @@ const runHistory = Effect.fnUntraced(function* (
     const closeOutcome = yield* Effect.exit(closeFixture(ownedFixture));
     if (Exit.isFailure(closeOutcome)) {
       cleanupErrors.push(Cause.squash(closeOutcome.cause));
-    } else {
-      naturalExit = true;
     }
   } else if (base) {
     const ownedBase = base;
@@ -1109,23 +1081,6 @@ const runHistory = Effect.fnUntraced(function* (
       cleanupErrors.push(error);
     }
   }
-  if (base) {
-    const ownedBase = base;
-    const removeOutcome = yield* Effect.exit(
-      Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          removeDirectoryEventually(ownedBase.directory),
-        );
-        scratchRemoved = !existsSync(ownedBase.directory);
-        if (!scratchRemoved)
-          throw new Error(
-            `Owned scratch directory remains: ${ownedBase.directory}`,
-          );
-      }),
-    );
-    if (Exit.isFailure(removeOutcome))
-      cleanupErrors.push(Cause.squash(removeOutcome.cause));
-  }
   if (primaryError !== undefined || cleanupErrors.length > 0) {
     const errors = [
       ...(primaryError === undefined ? [] : [primaryError]),
@@ -1137,16 +1092,11 @@ const runHistory = Effect.fnUntraced(function* (
     );
   }
   assert.ok(fixture && base);
-  assert.equal(naturalExit, true);
-  assert.equal(scratchRemoved, true);
   assert.deepEqual(base.provider.faults, []);
   return {
     scenarioId,
     label: options.label,
-    piLaunches: 1,
     providerRequests: base.provider.requests.length,
-    naturalExit,
-    scratchRemoved,
   };
 });
 
@@ -3119,12 +3069,10 @@ test(
             }),
         );
         assert.equal(result.providerRequests, 11);
-        assert.ok(result.naturalExit && result.scratchRemoved);
         t.diagnostic(
           JSON.stringify({
             scenarioId: "compaction-blocked-completion",
             histories: [result],
-            piLaunches: result.piLaunches,
             providerRequests: result.providerRequests,
             assertedDomains: {
               goal: ["blocked", "complete"],
@@ -3355,12 +3303,10 @@ for (const outcome of ["skipped", "ordinary", "failed"] as const) {
               }),
           );
           assert.equal(result.providerRequests, outcome === "failed" ? 9 : 8);
-          assert.ok(result.naturalExit && result.scratchRemoved);
           t.diagnostic(
             JSON.stringify({
               scenarioId: "compaction-blocked-completion",
               histories: [result],
-              piLaunches: result.piLaunches,
               providerRequests: result.providerRequests,
               assertedDomains: {
                 goal: ["blocked", "complete"],
