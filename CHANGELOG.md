@@ -7,6 +7,12 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 ### Changed
 
 - Task list chat notices in T3 Code now show the current step beside the count and use `✓`, `◉`, and `○` instead of a tree.
+- A rejected Task list update now tells the agent every offending step number and that the saved list was unchanged.
+- The agent is told that a Task list update does not count as a goal's turn decision.
+
+### Fixed
+
+- After compaction, the agent still sees the saved Task list with its exact steps while any are unfinished, instead of relying on the compaction summary.
 
 ## [4.2.3] - 2026-12-18
 
