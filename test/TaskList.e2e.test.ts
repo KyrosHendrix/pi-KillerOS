@@ -751,7 +751,7 @@ test(
                 "Task list 1/3 · Running: Build the fix",
               );
               assert.deepEqual(notices, [
-                `Task list 1/3 · Running: Build the fix${"\u3000".repeat(120)}\n├─ ✓ Inspect the parser\n├─ ● Build the fix\n└─ ○ Verify the release`,
+                `☷ Tasks 1/3 · Build the fix${"\u3000".repeat(120)}\n✓ Inspect the parser\n◉ Build the fix\n○ Verify the release`,
               ]);
 
               for (const invisible of ["TLANSI", "TLZW"]) {
@@ -791,7 +791,7 @@ test(
               ]);
               assert.equal(
                 notices.at(-1),
-                `Task list 2/2 · All steps completed${"\u3000".repeat(120)}\n├─ ✓ Run the unit check\n└─ ✓ Run the lint check`,
+                `☷ Tasks 2/2 · All steps completed${"\u3000".repeat(120)}\n✓ Run the unit check\n✓ Run the lint check`,
               );
               assert.equal(
                 widgets,

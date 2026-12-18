@@ -17,7 +17,7 @@ T3 Code runs Pi in RPC mode. Keep these features in step with [the RPC host docs
 
 - Goal label: `setStatus` with `statusKey: "killeros-goal"`, owned by `src/goal-runtime.ts`.
 - Task list label: `setStatus` with `statusKey: "killeros-task-list"`, owned by `src/task-list.ts`.
-- Task list chat notice: `notify` after each accepted nonempty update, owned by `src/task-list.ts`. It keeps the summary line, U+3000 padding and `├─`/`└─` tree, so T3 Code's closed row shows only the summary. Use `notify`, not `pi.sendMessage`, to keep it out of model context.
+- Task list chat notice: `notify` after each accepted nonempty update, owned by `src/task-list.ts`. Keep U+3000 padding after the `☷ Tasks` summary so T3 Code's closed row hides the step lines. Use `notify`, not `pi.sendMessage`, to keep it out of model context.
 - Questions: outside the TUI, `src/question.ts` hides `question` from the model and asks it to put questions in its reply.
 
 ## Requests and goals
