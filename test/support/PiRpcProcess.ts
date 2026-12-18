@@ -118,6 +118,13 @@ export class PiRpcProcess {
     }
   }
 
+  startOver(): void {
+    this.rejectWaiters(new Error("The scenario handed its Pi process on"));
+    this.records.length = 0;
+    this.sequence = 0;
+    this.acknowledgedSequence = 0;
+  }
+
   private cursorGap(after: number): Error {
     return new Error(
       `Pi RPC cursor gap: after ${after}, acknowledged through ${this.acknowledgedSequence}`,

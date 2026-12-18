@@ -2,14 +2,13 @@ import assert from "node:assert/strict";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
-import os from "node:os";
 import { createServer } from "node:http";
+import { hash } from "node:crypto";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,8 +16,8 @@ import { fileURLToPath } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { parseGoalState } from "../src/goal-state.ts";
 import type { GoalState } from "../src/goal-model.ts";
-import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
+import { sharedPi } from "./support/SharedPi.ts";
 import { Effect } from "effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -125,6 +124,9 @@ const until = Effect.fnUntraced(function* (
   throw new Error("Timed out waiting for the CLI fixture result");
 });
 
+const handoffPi = sharedPi("killeros-handoff-");
+const finishers = new WeakMap<TestContext, () => Promise<void>>();
+
 const fixture = Effect.fnUntraced(function* (
   t: TestContext,
   respond: (body: RecordValue, count: number) => Reply | Effect.Effect<Reply>,
@@ -150,20 +152,10 @@ const fixture = Effect.fnUntraced(function* (
     unsavedGoalProbe?: boolean;
   } = {},
 ) {
-  const directory = realpathSync(
-    mkdtempSync(path.join(realpathSync(os.tmpdir()), ".killeros-handoff-")),
-  );
-  for (let ancestor = directory; ; ancestor = path.dirname(ancestor)) {
-    assert.equal(
-      existsSync(path.join(ancestor, ".git")),
-      false,
-      "Handoff fixtures must not discover an ancestor repository",
-    );
-    if (path.dirname(ancestor) === ancestor) break;
-  }
-  const agent = path.join(directory, "agent");
-  const project = path.join(directory, "project");
-  const sessions = path.join(directory, "sessions");
+  yield* Effect.promise(async () => finishers.get(t)?.());
+  const { home, directory, agent, project, temporary } = handoffPi.folders();
+  const sessions = path.join(home, "sessions");
+  rmSync(sessions, { recursive: true, force: true });
   const bodies: RecordValue[] = [];
   const faults: string[] = [];
   const notifications: Array<{ message: string; type: unknown }> = [];
@@ -240,21 +232,12 @@ const fixture = Effect.fnUntraced(function* (
       }
     });
   });
-  t.after(() =>
-    Effect.runPromise(
+  let finished: Promise<void> | undefined;
+  const finish = () =>
+    (finished ??= Effect.runPromise(
       Effect.gen(function* () {
         const check = Effect.gen(function* () {
-          if (cli) {
-            const closing = cli;
-            const cleanup = yield* Effect.promise(() => closing.close());
-            assert.equal(cleanup.forced, false, closing.diagnostics());
-            assert.equal(cleanup.exit.code, 0, closing.diagnostics());
-            assert.equal(
-              cleanup.treeCleanupError,
-              undefined,
-              closing.diagnostics(),
-            );
-          }
+          if (cli) yield* handoffPi.release(cli);
           assert.deepEqual(faults, []);
         });
         yield* check.pipe(
@@ -265,15 +248,13 @@ const fixture = Effect.fnUntraced(function* (
                 () =>
                   new Promise<void>((resolve) => server.close(() => resolve())),
               );
-              yield* Effect.promise(() => removeDirectoryEventually(directory));
             }),
           ),
         );
       }),
-    ),
-  );
-  mkdirSync(agent);
-  mkdirSync(project);
+    ));
+  finishers.set(t, finish);
+  t.after(finish);
   if (options.withSkill) {
     const skill = path.join(agent, "skills", "code-review");
     mkdirSync(skill, { recursive: true });
@@ -399,11 +380,14 @@ const fixture = Effect.fnUntraced(function* (
         },
       }),
     );
-  const extension = path.join(directory, "navigation.ts");
-  const settledExtension = path.join(directory, "settled-handoff.mjs");
-  if (options.settledHandoffProbe)
-    writeFileSync(
-      settledExtension,
+  const nativeExtension = (source: string) => {
+    const file = path.join(home, `${hash("sha256", source)}.mjs`);
+    writeFileSync(file, source);
+    return file;
+  };
+  const settledExtension =
+    options.settledHandoffProbe &&
+    nativeExtension(
       `export default function(pi) {
     let asked = false, requests = 0;
     pi.on("before_provider_request", (_event, ctx) => {
@@ -421,11 +405,10 @@ const fixture = Effect.fnUntraced(function* (
     });
   }`,
     );
-  const providerExtension = path.join(directory, "aborted-provider.mjs");
   const providerObservation = path.join(directory, "aborted-provider.txt");
-  if (options.abortedProvider)
-    writeFileSync(
-      providerExtension,
+  const providerExtension =
+    options.abortedProvider &&
+    nativeExtension(
       `import { appendFileSync } from "node:fs";
     import { createAssistantMessageEventStream } from ${JSON.stringify(new URL("../node_modules/@earendil-works/pi-ai/dist/index.js", import.meta.url).href)};
     export default function(pi) {
@@ -442,8 +425,7 @@ const fixture = Effect.fnUntraced(function* (
       }});
     }`,
     );
-  writeFileSync(
-    extension,
+  const extension = nativeExtension(
     `import fs from "node:fs";
 import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
@@ -505,12 +487,12 @@ export default function(pi) {
   }`,
   );
   const env: NodeJS.ProcessEnv = {
-    HOME: directory,
-    USERPROFILE: directory,
-    APPDATA: directory,
-    LOCALAPPDATA: directory,
-    TEMP: directory,
-    TMP: directory,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: home,
+    LOCALAPPDATA: home,
+    TEMP: temporary,
+    TMP: temporary,
     PI_CODING_AGENT_DIR: agent,
     PI_OFFLINE: "1",
     PI_SKIP_VERSION_CHECK: "1",
@@ -528,7 +510,7 @@ export default function(pi) {
   assert.ok(initial);
   let entryPoint = root;
   if (options.handoffMaxTokens !== undefined) {
-    entryPoint = path.join(directory, "consumer.ts");
+    entryPoint = path.join(home, "consumer.ts");
     const budget = Number.isNaN(options.handoffMaxTokens)
       ? "Number.NaN"
       : String(options.handoffMaxTokens);
@@ -558,24 +540,25 @@ export default function(pi) {
     "--no-themes",
     "--no-mcp",
     "--no-extensions",
-    ...(options.settledHandoffProbe ? ["--extension", settledExtension] : []),
+    ...(settledExtension ? ["--extension", settledExtension] : []),
     "--extension",
     entryPoint,
     "--extension",
     extension,
-    ...(options.abortedProvider ? ["--extension", providerExtension] : []),
+    ...(providerExtension ? ["--extension", providerExtension] : []),
   ];
-  const launch = (args: string[]) =>
-    new PiRpcProcess({
-      cliPath: path.join(
-        root,
-        "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-      ),
-      cwd: project,
-      env,
-      args,
-    });
-  const rpc = launch(launchArgs);
+  const launch = (args: string[]) => ({
+    cliPath: path.join(
+      root,
+      "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+    ),
+    cwd: project,
+    env,
+    args,
+  });
+  const rpc = options.noSession
+    ? new PiRpcProcess(launch(launchArgs))
+    : yield* handoffPi.open(launch(launchArgs), initial, t.signal);
   cli = rpc;
   yield* Effect.promise(() =>
     rpc.command("get_state", {}, { signal: t.signal }),
@@ -730,7 +713,7 @@ export default function(pi) {
     const sessionFlag = args.indexOf("--session");
     assert.ok(sessionFlag >= 0);
     args[sessionFlag + 1] = file;
-    const reopened = launch(args);
+    const reopened = new PiRpcProcess(launch(args));
     cli = reopened;
     yield* Effect.promise(() =>
       reopened.command("get_state", {}, { signal: t.signal }),
@@ -1260,7 +1243,6 @@ test(
         t.diagnostic(
           JSON.stringify({
             scenarioId: "handoff-aborted-provider",
-            piLaunches: 1,
             providerStreams: 1,
             httpRequests: 0,
           }),
@@ -1666,7 +1648,6 @@ test(
         t.diagnostic(
           JSON.stringify({
             sourceId: "test/Handoff.test.ts:443#1",
-            piLaunches: 1,
             providerRequests: 0,
             inactiveStates: ["paused", "blocked", "complete"],
             activeControl: true,
@@ -2001,7 +1982,6 @@ test(
         t.diagnostic(
           JSON.stringify({
             scenarioId: "handoff-idle-active-goal",
-            piLaunches: 1,
             providerRequests: 4,
             order: [
               "idle active settlement",
@@ -2247,7 +2227,6 @@ test(
         }
         t.diagnostic(
           JSON.stringify({
-            piLaunches: 2,
             providerRequests: 2,
             deniedDestinationWrites: 1,
           }),
