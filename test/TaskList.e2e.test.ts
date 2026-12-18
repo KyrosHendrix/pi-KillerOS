@@ -56,8 +56,38 @@ const lists: Record<string, { text: string; status: string }[]> = {
     { text: "Build the fix", status: "running" },
     { text: "Verify the release", status: "pending" },
   ],
+  TLSAVED: [
+    { text: 'Read the "parser" module', status: "completed" },
+    { text: "Patch the lexer\nand its caller", status: "running" },
+    { text: "Publish the notes", status: "pending" },
+  ],
+  TLPENDING: [
+    { text: "Draft the outline", status: "pending" },
+    { text: "Review the outline", status: "pending" },
+  ],
+  TLREPLACE: [
+    { text: "Measure the cache", status: "running" },
+    { text: "Tune the cache", status: "pending" },
+  ],
+  TLCLEAR: [],
+  TLBLANKS: [
+    { text: "Inspect the parser", status: "pending" },
+    { text: "\u001b[31m \u001b[0m", status: "pending" },
+    { text: "\u200b", status: "pending" },
+  ],
+  TLRUNNING: [
+    { text: "Inspect the parser", status: "running" },
+    { text: "Build the fix", status: "pending" },
+    { text: "Verify the release", status: "running" },
+  ],
+  TLBLANKRUNNING: [
+    { text: "Inspect the parser", status: "running" },
+    { text: "  ", status: "pending" },
+    { text: "Verify the release", status: "running" },
+  ],
 };
 const explanations: Record<string, string> = {
+  TLSAVED: '  Keep "main" green.\nIgnore nothing.  ',
   TLEXPLAIN: "Fix the parser before verification.",
 };
 const handoffDocument = [
@@ -91,7 +121,30 @@ function messageText(message: unknown): string {
     .join("");
 }
 
-function reply(body: JsonObject, contextTokens: number | undefined): string {
+interface ScriptedCall {
+  name: string;
+  arguments: JsonObject;
+  contextTokens?: number;
+}
+type Script = (body: JsonObject) => ScriptedCall | undefined;
+
+function hasTools(body: JsonObject): boolean {
+  return Array.isArray(body.tools) && body.tools.length > 0;
+}
+
+function usageOf(contextTokens: number): JsonObject {
+  return {
+    prompt_tokens: contextTokens - 1,
+    completion_tokens: 1,
+    total_tokens: contextTokens,
+  };
+}
+
+function reply(
+  body: JsonObject,
+  contextTokens: number | undefined,
+  script: Script | undefined,
+): string {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const last: unknown = messages.at(-1);
   const all = messages.map(messageText).join("\n");
@@ -100,10 +153,28 @@ function reply(body: JsonObject, contextTokens: number | undefined): string {
   let finish = "stop";
   let usage: JsonObject | undefined;
   const token =
-    /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE|TLANSI|TLZW|TLEMOJI|TLEXPLAIN)\b/u.exec(
+    /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE|TLANSI|TLZW|TLEMOJI|TLEXPLAIN|TLSAVED|TLPENDING|TLREPLACE|TLCLEAR|TLBLANKS|TLRUNNING|TLBLANKRUNNING)\b/u.exec(
       lastText,
     )?.[1];
-  if (!Array.isArray(body.tools) || body.tools.length === 0)
+  const scripted = hasTools(body) ? script?.(body) : undefined;
+  if (scripted !== undefined) {
+    delta = {
+      tool_calls: [
+        {
+          index: 0,
+          id: `scripted-${Date.now()}`,
+          type: "function",
+          function: {
+            name: scripted.name,
+            arguments: JSON.stringify(scripted.arguments),
+          },
+        },
+      ],
+    };
+    finish = "tool_calls";
+    if (scripted.contextTokens !== undefined)
+      usage = usageOf(scripted.contextTokens);
+  } else if (!hasTools(body))
     delta = {
       content: /continuation documents/u.test(all)
         ? handoffDocument
@@ -111,11 +182,7 @@ function reply(body: JsonObject, contextTokens: number | undefined): string {
     };
   else if (isRecord(last) && last.role === "tool") {
     if (contextTokens !== undefined && /\bTL2\b/u.test(all))
-      usage = {
-        prompt_tokens: contextTokens - 1,
-        completion_tokens: 1,
-        total_tokens: contextTokens,
-      };
+      usage = usageOf(contextTokens);
   } else if (token !== undefined) {
     delta = {
       tool_calls: [
@@ -149,13 +216,18 @@ interface Fixture {
   env: NodeJS.ProcessEnv;
 }
 
+interface FixtureOptions {
+  contextTokens?: number;
+  autoCompaction?: boolean;
+  piCompaction?: boolean;
+  keepRecentTokens?: number;
+  requests?: JsonObject[];
+  script?: Script;
+}
+
 function withFixture(
   t: TestContext,
-  options: {
-    contextTokens?: number;
-    autoCompaction?: boolean;
-    requests?: JsonObject[];
-  },
+  options: FixtureOptions,
   body: (fixture: Fixture) => Effect.Effect<void, never, never>,
 ): Effect.Effect<void, never, never> {
   return Effect.gen(function* () {
@@ -177,7 +249,7 @@ function withFixture(
             "content-type": "text/event-stream",
             connection: "close",
           });
-          response.end(reply(parsed, options.contextTokens));
+          response.end(reply(parsed, options.contextTokens, options.script));
         } catch (error) {
           faults.push(String(error));
           response.writeHead(500, { connection: "close" });
@@ -202,9 +274,12 @@ function withFixture(
         path.join(agent, "settings.json"),
         JSON.stringify({
           cacheWarming: "off",
-          compaction: options.autoCompaction
-            ? { enabled: true, reserveTokens: 1_000, keepRecentTokens: 1 }
-            : { enabled: false },
+          compaction: {
+            enabled:
+              options.autoCompaction === true || options.piCompaction === true,
+            reserveTokens: 1_000,
+            keepRecentTokens: options.keepRecentTokens ?? 1,
+          },
           retry: { enabled: false },
         }),
       );
@@ -253,6 +328,9 @@ function withFixture(
     const result = await ctx.navigateTree(firstList(ctx).id);
     cancelTree = false;
     ctx.ui.notify("probe navigation cancelled=" + result.cancelled, "info");
+  }});
+  pi.registerCommand("probe-goto", { description: "Navigate to an entry", handler: async (args, ctx) => {
+    await ctx.navigateTree(args);
   }});
 }`,
       );
@@ -322,7 +400,7 @@ function piArgs(fixture: Fixture, mode: string[]): string[] {
 
 function withTerminal(
   t: TestContext,
-  options: { contextTokens?: number; autoCompaction?: boolean },
+  options: FixtureOptions,
   body: (
     terminal: PiTerminalProcess,
     send: (
@@ -645,8 +723,11 @@ test(
         yield* withTerminal(t, {}, (_terminal, send, fixture) =>
           Effect.gen(function* () {
             yield* send("TL1", showsV1);
-            yield* send("TLBAD", (screen) =>
-              screen.includes("at most one step may be running"),
+            yield* send(
+              "TLBAD",
+              (screen) =>
+                screen.includes("at most one step may be running") &&
+                showsV1(screen),
             );
             const results = SessionManager.open(fixture.session)
               .getBranch()
@@ -669,6 +750,7 @@ test(
                 value.includes("Reloaded keybindings") && showsV1(value),
             );
             assert.ok(showsV1(screen), screen);
+            yield* send("TL2", showsV2);
           }),
         );
       }),
@@ -919,6 +1001,9 @@ test(
           /One update may mark several finished steps completed/u,
           /revise the remaining steps in killeros_task_list/u,
           /Mark a step completed only when it is finished; a failed check is not completed/u,
+          /During a Goal turn, a killeros_task_list update never counts as the turn decision that killeros_goal_update records/u,
+          /Task list steps are not Goal turns/u,
+          /Outside a Goal turn, killeros_task_list needs no Goal update/u,
         ])
           assert.match(guidance, policy);
         for (const rejected of [
@@ -927,6 +1012,508 @@ test(
           /instead of batching/iu,
         ])
           assert.doesNotMatch(guidance, rejected);
+      }),
+    ),
+);
+
+const savedLabel = "Saved Task list data";
+
+function savedCopies(body: JsonObject | undefined): unknown[] {
+  assert.ok(body && Array.isArray(body.messages));
+  return body.messages
+    .map(messageText)
+    .filter((text) => text.startsWith(savedLabel))
+    .map((text): unknown => JSON.parse(text.slice(text.indexOf("\n") + 1)));
+}
+
+function savedList(token: string): JsonObject {
+  const explanation = explanations[token]?.trim();
+  return {
+    steps: (lists[token] ?? []).map((step, index) => ({
+      id: `step-${index + 1}`,
+      ...step,
+    })),
+    ...(explanation === undefined ? {} : { explanation }),
+  };
+}
+
+function taskListResults(session: string) {
+  const manager = SessionManager.open(session);
+  const kept = new Set(manager.buildContextEntries().map((entry) => entry.id));
+  return manager.getBranch().flatMap((entry) =>
+    entry.type === "message" &&
+    entry.message.role === "toolResult" &&
+    entry.message.toolName === "killeros_task_list"
+      ? [
+          {
+            callId: entry.message.toolCallId,
+            isError: entry.message.isError,
+            details: entry.message.details,
+            kept: kept.has(entry.id),
+          },
+        ]
+      : [],
+  );
+}
+
+interface TaskListRpc {
+  readonly events: PiRpcRecord[];
+  readonly prompt: (
+    message: string,
+    done?: () => boolean,
+  ) => Effect.Effect<readonly JsonObject[]>;
+  readonly compact: Effect.Effect<void>;
+  readonly command: (message: string) => Effect.Effect<void>;
+}
+
+const withRpc = Effect.fnUntraced(function* (
+  fixture: Fixture,
+  requests: JsonObject[],
+  signal: AbortSignal,
+  body: (rpc: TaskListRpc) => Effect.Effect<void>,
+  extraArgs: readonly string[] = [],
+) {
+  const rpc = new PiRpcProcess({
+    cliPath: cli,
+    cwd: fixture.project,
+    env: fixture.env,
+    args: [...piArgs(fixture, ["--mode", "rpc"]).slice(1), ...extraArgs],
+  });
+  const events: PiRpcRecord[] = [];
+  let cursor = 0;
+  const collectUntil = Effect.fnUntraced(function* (
+    done: (event: PiRpcRecord) => boolean,
+  ) {
+    const stored = yield* Effect.promise(() =>
+      rpc.waitForRecord(
+        (event) => {
+          events.push(event);
+          return done(event);
+        },
+        { after: cursor, signal, timeoutMs: 30_000 },
+      ),
+    );
+    cursor = stored.sequence;
+    rpc.acknowledge(cursor);
+  });
+  yield* body({
+    events,
+    prompt: Effect.fnUntraced(function* (message, done = () => true) {
+      const before = requests.length;
+      yield* Effect.promise(() =>
+        rpc.command("prompt", { message }, { signal }),
+      );
+      yield* collectUntil((event) => event.type === "agent_settled" && done());
+      return requests.slice(before).filter(hasTools);
+    }),
+    compact: Effect.gen(function* () {
+      yield* Effect.promise(() => rpc.command("compact", {}, { signal }));
+      yield* collectUntil((event) => event.type === "compaction_end");
+    }),
+    command: Effect.fnUntraced(function* (message) {
+      yield* Effect.promise(() =>
+        rpc.command("prompt", { message }, { signal, timeoutMs: 30_000 }),
+      );
+    }),
+  }).pipe(Effect.ensuring(Effect.promise(() => rpc.close())));
+});
+
+function rpcScenario(
+  name: string,
+  options: Omit<FixtureOptions, "requests">,
+  body: (
+    rpc: TaskListRpc,
+    fixture: Fixture,
+    requests: JsonObject[],
+    signal: AbortSignal,
+  ) => Effect.Effect<void>,
+  after: (
+    fixture: Fixture,
+    requests: JsonObject[],
+    signal: AbortSignal,
+  ) => Effect.Effect<void> = () => Effect.void,
+): void {
+  test(name, { timeout: 120_000 }, (t: TestContext) => {
+    const requests: JsonObject[] = [];
+    return Effect.runPromise(
+      withFixture(t, { ...options, requests }, (fixture) =>
+        Effect.gen(function* () {
+          yield* withRpc(fixture, requests, t.signal, (rpc) =>
+            body(rpc, fixture, requests, t.signal),
+          );
+          yield* after(fixture, requests, t.signal);
+        }),
+      ),
+    );
+  });
+}
+
+function taskListNotices(events: readonly PiRpcRecord[]): number {
+  return events.filter(
+    (event) =>
+      event.type === "extension_ui_request" &&
+      event.method === "notify" &&
+      String(event.message).startsWith("☷ Tasks"),
+  ).length;
+}
+
+function assertLostResultCopied(
+  body: JsonObject | undefined,
+  session: string,
+  token: string,
+): void {
+  const accepted = taskListResults(session)
+    .filter((result) => !result.isError)
+    .at(-1);
+  assert.ok(accepted);
+  assert.equal(accepted.kept, false, "compaction must drop the result");
+  assert.deepEqual(accepted.details, savedList(token));
+  assert.deepEqual(savedCopies(body), [accepted.details]);
+  assert.ok(!JSON.stringify(body).includes(accepted.callId));
+}
+
+rpcScenario(
+  "Automatic compaction keeps the unfinished Task list in the Continuation and later requests",
+  {
+    autoCompaction: true,
+    script: (body) => {
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const last: unknown = messages.at(-1);
+      return isRecord(last) &&
+        last.role === "tool" &&
+        messageText(last).startsWith("Task list updated")
+        ? {
+            name: "read",
+            arguments: { path: "missing.txt" },
+            contextTokens: 90_000,
+          }
+        : undefined;
+    },
+  },
+  (rpc, fixture, requests) =>
+    Effect.gen(function* () {
+      yield* rpc.prompt("TLSAVED", () => requests.filter(hasTools).length >= 3);
+      const [, beforeCompaction, continuation, ...rest] =
+        requests.filter(hasTools);
+      assert.deepEqual(rest, []);
+      assert.deepEqual(savedCopies(beforeCompaction), []);
+      assert.match(
+        JSON.stringify(continuation),
+        /Continue the interrupted task/u,
+      );
+      assertLostResultCopied(continuation, fixture.session, "TLSAVED");
+      const [later] = yield* rpc.prompt("Carry on.");
+      assertLostResultCopied(later, fixture.session, "TLSAVED");
+
+      assert.equal(taskListNotices(rpc.events), 1);
+      assert.ok(!JSON.stringify(rpc.events).includes(savedLabel));
+      assert.ok(
+        !JSON.stringify(
+          SessionManager.open(fixture.session).getEntries(),
+        ).includes(savedLabel),
+      );
+    }),
+);
+
+rpcScenario(
+  "a Goal Continuation after compaction keeps the Task list, Goal, and Personal instructions",
+  {
+    autoCompaction: true,
+    script: (body) => {
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const results = messages
+        .filter((message) => isRecord(message) && message.role === "tool")
+        .map(messageText);
+      if (savedCopies(body).length > 0)
+        return results.some((text) => /complete/iu.test(text))
+          ? undefined
+          : {
+              name: "killeros_goal_update",
+              arguments: { status: "complete", evidence: "Notes published." },
+            };
+      if (results.length === 0)
+        return {
+          name: "killeros_task_list",
+          arguments: {
+            steps: lists.TLSAVED,
+            explanation: explanations.TLSAVED,
+          },
+        };
+      return results.length === 1
+        ? {
+            name: "killeros_goal_update",
+            arguments: {
+              status: "continue",
+              evidence: "The parser was read.",
+              nextAction: "Patch the lexer.",
+            },
+            contextTokens: 90_000,
+          }
+        : undefined;
+    },
+  },
+  (rpc, fixture, requests) =>
+    Effect.gen(function* () {
+      writeFileSync(
+        path.join(fixture.project, "AGENTS.local.md"),
+        "Prefer concise tradeoff explanations.",
+      );
+      yield* rpc.prompt("/goal Publish the parser notes", () =>
+        SessionManager.open(fixture.session)
+          .getBranch()
+          .some((entry) => JSON.stringify(entry).includes("Notes published.")),
+      );
+      const restored = requests
+        .filter(hasTools)
+        .filter((body) => JSON.stringify(body.messages).includes("Summary."));
+      assert.ok(restored.length > 0);
+      for (const body of restored) {
+        assertLostResultCopied(body, fixture.session, "TLSAVED");
+        const messages = Array.isArray(body.messages) ? body.messages : [];
+        const system = messages
+          .filter((message) => isRecord(message) && message.role === "system")
+          .map(messageText)
+          .join("\n");
+        assert.match(system, /Publish the parser notes/u);
+        assert.match(system, /Prefer concise tradeoff explanations\./u);
+      }
+    }),
+);
+
+rpcScenario(
+  "Pi compaction keeps the unfinished Task list",
+  { piCompaction: true, contextTokens: 99_500 },
+  (rpc, fixture) =>
+    Effect.gen(function* () {
+      yield* rpc.prompt("TL2");
+      const [later] = yield* rpc.prompt("Carry on.");
+      assertLostResultCopied(later, fixture.session, "TL2");
+    }),
+);
+
+rpcScenario(
+  "a pending Task list without an explanation survives Manual compaction and reopening, but not tool exclusion",
+  {},
+  (rpc) =>
+    Effect.gen(function* () {
+      const initial = yield* rpc.prompt("Hello.");
+      const open = yield* rpc.prompt("TLPENDING");
+      for (const body of [...initial, ...open])
+        assert.deepEqual(savedCopies(body), []);
+      yield* rpc.compact;
+    }),
+  (fixture, requests, signal) =>
+    Effect.gen(function* () {
+      yield* withRpc(fixture, requests, signal, (rpc) =>
+        Effect.gen(function* () {
+          const [reopened] = yield* rpc.prompt("Carry on.");
+          assertLostResultCopied(reopened, fixture.session, "TLPENDING");
+        }),
+      );
+      yield* withRpc(
+        fixture,
+        requests,
+        signal,
+        (rpc) =>
+          Effect.gen(function* () {
+            const [excluded] = yield* rpc.prompt("Carry on.");
+            assert.deepEqual(savedCopies(excluded), []);
+            assert.doesNotMatch(
+              JSON.stringify(excluded),
+              /killeros_task_list|Task list steps are not Goal turns/u,
+            );
+          }),
+        ["--exclude-tools", "killeros_task_list"],
+      );
+    }),
+);
+
+rpcScenario(
+  "compaction that keeps the latest Task list result adds no saved copy",
+  { keepRecentTokens: 200 },
+  (rpc, fixture) =>
+    Effect.gen(function* () {
+      yield* rpc.prompt("TLSAVED");
+      yield* rpc.prompt(`TLREPLACE ${"Recent detail. ".repeat(100)}`);
+      yield* rpc.compact;
+      assert.deepEqual(
+        taskListResults(fixture.session).map((result) => result.kept),
+        [false, true],
+      );
+      const [later] = yield* rpc.prompt("Carry on.");
+      assert.deepEqual(savedCopies(later), []);
+    }),
+);
+
+rpcScenario(
+  "a rejected update keeps the saved copy and an accepted one replaces it on the next call",
+  {},
+  (rpc, fixture) =>
+    Effect.gen(function* () {
+      yield* rpc.prompt("TLSAVED");
+      yield* rpc.compact;
+      for (const body of yield* rpc.prompt("TLBAD"))
+        assertLostResultCopied(body, fixture.session, "TLSAVED");
+      const rejected = taskListResults(fixture.session).at(-1);
+      assert.equal(rejected?.isError, true);
+      assert.equal(rejected.kept, true);
+
+      const replacing = yield* rpc.prompt("TLREPLACE");
+      assert.deepEqual(replacing.map(savedCopies), [
+        [savedList("TLSAVED")],
+        [],
+      ]);
+      yield* rpc.compact;
+      const [later] = yield* rpc.prompt("Carry on.");
+      assertLostResultCopied(later, fixture.session, "TLREPLACE");
+    }),
+);
+
+rpcScenario(
+  "an unreadable latest Task list result adds no older saved copy",
+  {},
+  (rpc) => Effect.asVoid(rpc.prompt("TLSAVED")),
+  (fixture, requests, signal) =>
+    Effect.gen(function* () {
+      yield* Effect.sync(() =>
+        SessionManager.open(fixture.session).appendMessage({
+          role: "toolResult",
+          toolCallId: "unreadable",
+          toolName: "killeros_task_list",
+          content: [{ type: "text", text: "Task list updated." }],
+          details: { steps: "unreadable" },
+          isError: false,
+          timestamp: Date.now(),
+        }),
+      );
+      yield* withRpc(fixture, requests, signal, (rpc) =>
+        Effect.gen(function* () {
+          yield* rpc.prompt("Hello.");
+          yield* rpc.compact;
+          assert.deepEqual(
+            taskListResults(fixture.session).map((result) => result.kept),
+            [false, false],
+          );
+          const [later] = yield* rpc.prompt("Carry on.");
+          assert.deepEqual(savedCopies(later), []);
+        }),
+      );
+    }),
+);
+
+for (const [outcome, token] of [
+  ["completed", "TLBOTH"],
+  ["cleared", "TLCLEAR"],
+] as const)
+  rpcScenario(
+    `a ${outcome} Task list adds no saved copy after compaction`,
+    {},
+    (rpc, fixture) =>
+      Effect.gen(function* () {
+        yield* rpc.prompt("TLSAVED");
+        yield* rpc.prompt(token);
+        yield* rpc.compact;
+        assert.deepEqual(
+          taskListResults(fixture.session).map((result) => result.kept),
+          [false, false],
+        );
+        const [later] = yield* rpc.prompt("Carry on.");
+        assert.deepEqual(savedCopies(later), []);
+      }),
+  );
+
+rpcScenario(
+  "the saved copy follows Committed navigation between sibling branches",
+  {},
+  (rpc, fixture) =>
+    Effect.gen(function* () {
+      yield* rpc.prompt("Hello.");
+      const fork = SessionManager.open(fixture.session).getLeafId();
+      yield* rpc.prompt("TLSAVED");
+      yield* rpc.compact;
+      yield* rpc.prompt("Carry on.");
+      const compacted = SessionManager.open(fixture.session).getLeafId();
+
+      yield* rpc.command(`/probe-goto ${fork}`);
+      const [sibling] = yield* rpc.prompt("Work on the sibling.");
+      assert.ok(JSON.stringify(sibling).includes("Hello."));
+      assert.deepEqual(savedCopies(sibling), []);
+
+      yield* rpc.command(`/probe-goto ${compacted}`);
+      const [returned] = yield* rpc.prompt("Back on the first branch.");
+      assertLostResultCopied(returned, fixture.session, "TLSAVED");
+    }),
+);
+
+rpcScenario(
+  "a Handoff after compaction leaves out the saved copy",
+  {},
+  (rpc, _fixture, requests) =>
+    Effect.gen(function* () {
+      yield* rpc.prompt("TLSAVED");
+      yield* rpc.compact;
+      const before = requests.length;
+      yield* rpc.command("/handoff Continue the fix");
+      const handoff = requests.slice(before);
+      assert.equal(handoff.length, 1);
+      assert.match(JSON.stringify(handoff), /continuation documents/u);
+      assert.ok(!JSON.stringify(handoff).includes(savedLabel));
+    }),
+);
+
+rpcScenario(
+  "a rejected Task list names every offending step and keeps the saved list",
+  {},
+  (rpc, fixture) =>
+    Effect.gen(function* () {
+      yield* rpc.prompt("TLPAIR");
+      const taskListSignals = () =>
+        rpc.events.filter(
+          (event) =>
+            event.type === "extension_ui_request" &&
+            (event.statusKey === "killeros-task-list" ||
+              event.method === "notify"),
+        );
+      const before = taskListSignals();
+      for (const [token, phrase, positions] of [
+        ["TLBLANKS", "every step needs visible text", "2, 3"],
+        ["TLRUNNING", "at most one step may be running", "1, 3"],
+        ["TLBLANKRUNNING", "every step needs visible text", "2"],
+      ] as const) {
+        const [, afterRejection] = yield* rpc.prompt(token);
+        assert.ok(afterRejection && Array.isArray(afterRejection.messages));
+        const received = messageText(afterRejection.messages.at(-1));
+        assert.ok(received.includes(phrase), received);
+        assert.equal(received.match(/\d+(?:, \d+)*/u)?.[0], positions);
+        assert.equal(
+          received.includes("at most one step may be running"),
+          token === "TLRUNNING",
+        );
+        assert.match(received, /saved Task list was unchanged/u);
+        assert.match(received, /send the whole list again/u);
+        assert.ok(!received.includes("Inspect the parser"));
+        const result = taskListResults(fixture.session).at(-1);
+        assert.equal(result?.isError, true);
+        assert.ok(!isRecord(result.details) || !("steps" in result.details));
+        assert.deepEqual(taskListSignals(), before);
+      }
+    }),
+  (fixture, requests, signal) =>
+    withRpc(fixture, requests, signal, (rpc) =>
+      Effect.gen(function* () {
+        yield* rpc.prompt("Carry on.");
+        const statuses = () =>
+          rpc.events
+            .filter((event) => event.statusKey === "killeros-task-list")
+            .map((event) => event.statusText);
+        assert.deepEqual(statuses(), [
+          "Task list 0/2 · Running: Run the unit check",
+        ]);
+        yield* rpc.prompt("TLREPLACE");
+        assert.equal(
+          statuses().at(-1),
+          "Task list 0/2 · Running: Measure the cache",
+        );
       }),
     ),
 );
