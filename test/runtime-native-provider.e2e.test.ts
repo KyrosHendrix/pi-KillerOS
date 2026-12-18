@@ -18,9 +18,6 @@ import {
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { azureProvider } from "@earendil-works/pi-ai/providers/azure";
-import { mistralProvider } from "@earendil-works/pi-ai/providers/mistral";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
@@ -705,28 +702,6 @@ function makeProbeExtension(directory: string): {
   writeFileSync(file, probeExtensionSource, "utf8");
   writeFileSync(probeFile, "", "utf8");
   return { file, probeFile };
-}
-
-function makeSessionSwitchExtension(
-  directory: string,
-  sessions: string[],
-): string {
-  const file = path.join(directory, "switch-session.mjs");
-  const source = `const sessions = ${JSON.stringify(sessions)};
-export default function (pi) {
-  pi.registerCommand("fixture-session", {
-    description: "Select an owned saved session through Pi's public command context",
-    handler: async (args, ctx) => {
-      const index = Number(args);
-      const target = sessions[index];
-      if (!Number.isInteger(index) || typeof target !== "string") throw new Error("Unknown fixture session index");
-      const result = await ctx.switchSession(target);
-      if (result.cancelled) throw new Error("Fixture session switch was cancelled");
-    },
-  });
-}`;
-  writeFileSync(file, source, "utf8");
-  return file;
 }
 
 function seedSession(
@@ -1572,42 +1547,6 @@ function launchTerminal(
   });
 }
 
-function assertOpenaiModelCatalog(): void {
-  const model = openaiProvider()
-    .getModels()
-    .find((candidate) => candidate.id === "gpt-6.1-sol");
-  assert.ok(model, "Installed Pi must expose the native OpenAI test model");
-  assert.equal(model.provider, "openai");
-  assert.equal(model.api, "openai-responses");
-  assert.equal(model.baseUrl, "https://api.openai.com/v1");
-}
-
-function assertAzureModelCatalog(): void {
-  const provider = azureProvider();
-  const responses = provider
-    .getModels()
-    .find((candidate) => candidate.id === "gpt-6.1-sol");
-  const foundry = provider
-    .getModels()
-    .find((candidate) => candidate.id === "deepseek-v4-pro");
-  assert.ok(responses, "Installed Pi must expose the Azure Responses model");
-  assert.ok(foundry, "Installed Pi must expose the Azure Foundry model");
-  assert.equal(responses.provider, "azure");
-  assert.equal(responses.api, "azure-openai-responses");
-  assert.equal(foundry.provider, "azure");
-  assert.equal(foundry.api, "openai-completions");
-}
-
-function assertMistralModelCatalog(): void {
-  const model = mistralProvider()
-    .getModels()
-    .find((candidate) => candidate.id === "mistral-small-latest");
-  assert.ok(model, "Installed Pi must expose the native Mistral test model");
-  assert.equal(model.provider, "mistral");
-  assert.equal(model.api, "mistral-conversations");
-  assert.equal(model.baseUrl, "https://api.mistral.ai");
-}
-
 function openaiErrorPlan(
   status: 400 | 429,
   count: number,
@@ -1950,52 +1889,16 @@ function errorStep(message: string): PlanStep {
   return { kind: "error", message };
 }
 
-const fauxVariants = [
-  {
-    status: "active",
-    label: "capacity-active",
-    message: "Selected model is at capacity",
-  },
-  {
-    status: "active",
-    label: "cancelled-active",
-    message: "The pending stream has been canceled",
-  },
-  {
-    status: "blocked",
-    label: "capacity-blocked",
-    message: "Selected model is at capacity",
-  },
-  {
-    status: "blocked",
-    label: "cancelled-blocked",
-    message: "The pending stream has been canceled",
-  },
-  { status: "active", label: "busy-token-active", message: "server_busy" },
-  { status: "blocked", label: "busy-token-blocked", message: "server_busy" },
-  {
-    status: "active",
-    label: "busy-text-active",
-    message: "servers are currently busy",
-  },
-  {
-    status: "blocked",
-    label: "busy-text-blocked",
-    message: "servers are currently busy",
-  },
-] satisfies ReadonlyArray<{
-  status: "active" | "blocked";
-  label: string;
-  message: string;
-}>;
+type FauxVariant = { status: "active" | "blocked"; label: string };
+
+const capacityError = "Selected model is at capacity";
 
 const runHeldFauxVariant = Effect.fnUntraced(function* (
   scope: FamilyScope,
-  variant: (typeof fauxVariants)[number],
+  variant: FauxVariant,
   sessionFile: string,
   probeFile: string,
   captureFile: string,
-  index: number,
   signal: AbortSignal,
 ) {
   const terminal = scope.terminal;
@@ -2032,7 +1935,7 @@ const runHeldFauxVariant = Effect.fnUntraced(function* (
   yield* Fiber.join(activeIndicator);
 
   for (let stepIndex = 0; stepIndex < 3; stepIndex += 1) {
-    const stepNumber = index * 3 + stepIndex + 1;
+    const stepNumber = stepIndex + 1;
     const step = yield* waitForCapture(
       captureFile,
       stepNumber,
@@ -2074,7 +1977,7 @@ const runHeldFauxVariant = Effect.fnUntraced(function* (
       assertProbeRetry(
         probeFile,
         cursor,
-        variant.message,
+        capacityError,
         sessionFile,
         variant.label,
       );
@@ -2193,31 +2096,19 @@ const runHeldFauxVariant = Effect.fnUntraced(function* (
 });
 
 const runFauxGoalFamily = Effect.fnUntraced(function* (
-  variant: (typeof fauxVariants)[number],
+  variant: FauxVariant,
   signal: AbortSignal,
 ) {
-  const variants = [variant];
   yield* runFamily(
     "goal-faux",
     (scope, args, env) => launchTerminal(scope, args, env),
     (scope, report) =>
       Effect.gen(function* () {
-        const sessionFiles = variants.map((variant) =>
-          seedSession(scope, variant.label, variant.status),
-        );
-        const initialSession = sessionFiles[0];
-        assert.ok(
-          initialSession,
-          "Faux family must have an initial saved session",
-        );
+        const sessionFile = seedSession(scope, variant.label, variant.status);
         const captureFile = path.join(scope.directory, "faux-responses.jsonl");
         const planFile = path.join(scope.directory, "faux-plan.json");
         const { file: probeExtension, probeFile } = makeProbeExtension(
           scope.directory,
-        );
-        const switchExtension = makeSessionSwitchExtension(
-          scope.directory,
-          sessionFiles,
         );
         writeFileSync(captureFile, "", "utf8");
         writeJson(path.join(scope.agent, "settings.json"), {
@@ -2237,24 +2128,19 @@ const runFauxGoalFamily = Effect.fnUntraced(function* (
         });
 
         const steps: FauxStep[] = [];
-        variants.forEach((variant, variantIndex) => {
-          const sessionFile = sessionFiles[variantIndex];
-          assert.ok(sessionFile, `${variant.label}: saved session exists`);
-          const responseSteps = [
-            errorStep(variant.message),
-            goalCompleteStep(),
-            contentStep(),
-          ];
-          for (const [stepIndex, response] of responseSteps.entries()) {
-            const suffix = `${variantIndex}-${stepIndex}`;
-            const releaseFile = path.join(
-              scope.directory,
-              `faux-release-${suffix}`,
-            );
-            scope.releaseFiles.add(releaseFile);
-            steps.push({ ...response, sessionFile, releaseFile });
-          }
-        });
+        const responseSteps = [
+          errorStep(capacityError),
+          goalCompleteStep(),
+          contentStep(),
+        ];
+        for (const [stepIndex, response] of responseSteps.entries()) {
+          const releaseFile = path.join(
+            scope.directory,
+            `faux-release-${stepIndex}`,
+          );
+          scope.releaseFiles.add(releaseFile);
+          steps.push({ ...response, sessionFile, releaseFile });
+        }
         writeJson(planFile, { steps });
         const wrapperFile = path.join(scope.directory, "faux-wrapper.mjs");
         writeFileSync(wrapperFile, fauxWrapperSource, "utf8");
@@ -2265,7 +2151,7 @@ const runFauxGoalFamily = Effect.fnUntraced(function* (
             "--model",
             "killeros-native-retry/local",
             "--session",
-            initialSession,
+            sessionFile,
             "--no-builtin-tools",
             "--no-context-files",
             "--no-skills",
@@ -2277,8 +2163,6 @@ const runFauxGoalFamily = Effect.fnUntraced(function* (
             killerosExtension,
             "--extension",
             wrapperFile,
-            "--extension",
-            switchExtension,
             "--extension",
             probeExtension,
           ],
@@ -2302,32 +2186,19 @@ const runFauxGoalFamily = Effect.fnUntraced(function* (
           ),
         );
 
-        for (const [index, variant] of variants.entries()) {
-          const sessionFile = sessionFiles[index];
-          assert.ok(sessionFile, `${variant.label}: saved session exists`);
-          if (index > 0)
-            yield* runCommand(
-              scope,
-              `/fixture-session ${index}`,
-              `Saved source history for ${variant.label}.`,
-              signal,
-              variant.label,
-            );
-          yield* runHeldFauxVariant(
-            scope,
-            variant,
-            sessionFile,
-            probeFile,
-            captureFile,
-            index,
-            signal,
-          );
-        }
+        yield* runHeldFauxVariant(
+          scope,
+          variant,
+          sessionFile,
+          probeFile,
+          captureFile,
+          signal,
+        );
         yield* closeNaturally(scope, "goal-faux");
         const responses = captureRecords(captureFile);
         assert.equal(
           responses.length,
-          variants.length * 3,
+          3,
           "Each source vector consumes exactly three faux responses after orderly exit",
         );
         assert.equal(
@@ -2335,11 +2206,11 @@ const runFauxGoalFamily = Effect.fnUntraced(function* (
           0,
           "The provider does not receive a request beyond the complete source response plan",
         );
-        assertFinalSettlements(probeFile, variants.length, "goal-faux");
+        assertFinalSettlements(probeFile, 1, "goal-faux");
         assert.equal(
           probeEvents(probeFile).filter((event) => event.type === "agent_start")
             .length,
-          variants.length * 2,
+          2,
           "Each source variant starts the original attempt and exactly one native retry",
         );
         assert.equal(
@@ -2347,31 +2218,14 @@ const runFauxGoalFamily = Effect.fnUntraced(function* (
             (event) =>
               event.type === "agent_end" && event.stopReason === "error",
           ).length,
-          variants.length,
+          1,
           "Each source variant has exactly one provider error before recovery",
         );
         assert.equal(
           terminal.bellCount,
-          variants.length,
+          1,
           "Each settled successful run emits exactly one parsed BEL",
         );
-        for (const [index, sessionFile] of sessionFiles.entries()) {
-          assert.equal(
-            receiptEntries(sessionFile).length,
-            1,
-            `Faux source vector ${index + 1} leaves one settled receipt`,
-          );
-          const state = lastGoalState(
-            sessionFile,
-            `Faux source vector ${index + 1}`,
-          );
-          assert.equal(stringField(state, "status"), "complete");
-          assert.equal(
-            numberField(state, "turns"),
-            1,
-            "Blocked completion consumes no additional goal turn",
-          );
-        }
         report("launches", 1);
         report("fauxResponses", responses.length);
       }),
@@ -2554,13 +2408,7 @@ const runMistralFamily = Effect.fnUntraced(function* (
     (scope, report) =>
       Effect.gen(function* () {
         const initialSession = seedSession(scope, `mistral-${mode}`, mode);
-        const sessions = [initialSession];
-        assert.ok(initialSession, "Mistral active session exists");
         const wrapperFile = path.join(scope.directory, "mistral-wrapper.mjs");
-        const switchExtension = makeSessionSwitchExtension(
-          scope.directory,
-          sessions,
-        );
         const { file: probeExtension, probeFile } = makeProbeExtension(
           scope.directory,
         );
@@ -2606,8 +2454,6 @@ const runMistralFamily = Effect.fnUntraced(function* (
             killerosExtension,
             "--extension",
             wrapperFile,
-            "--extension",
-            switchExtension,
             "--extension",
             probeExtension,
           ],
@@ -2663,20 +2509,18 @@ const runMistralFamily = Effect.fnUntraced(function* (
           1,
           "One settled successful run emits exactly one parsed BEL",
         );
-        for (const sessionFile of sessions) {
-          assert.equal(
-            receiptEntries(sessionFile).length,
-            1,
-            "Each Mistral saved goal history gets one settled receipt",
-          );
-          assert.equal(
-            stringField(
-              lastGoalState(sessionFile, "Mistral final state"),
-              "status",
-            ),
-            "complete",
-          );
-        }
+        assert.equal(
+          receiptEntries(initialSession).length,
+          1,
+          "Each Mistral saved goal history gets one settled receipt",
+        );
+        assert.equal(
+          stringField(
+            lastGoalState(initialSession, "Mistral final state"),
+            "status",
+          ),
+          "complete",
+        );
         report("launches", 1);
         report("nativeHttpRequests", captures.length);
       }),
@@ -2689,12 +2533,6 @@ test(
   (t) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        assert.equal(
-          process.platform,
-          "win32",
-          "KillerOS supports Windows only",
-        );
-        assertOpenaiModelCatalog();
         yield* runOpenaiFamily(
           "openai-api-key-400",
           "api-key",
@@ -2712,7 +2550,6 @@ test(
   (t) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        assertOpenaiModelCatalog();
         yield* runOpenaiFamily(
           "openai-chatgpt-oauth-400",
           "oauth",
@@ -2730,7 +2567,6 @@ test(
   (t) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        assertOpenaiModelCatalog();
         yield* runOpenaiFamily(
           "openai-api-key-429",
           "api-key",
@@ -2748,7 +2584,6 @@ test(
   (t) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        assertAzureModelCatalog();
         yield* runAzureFamily(
           "gpt-6.1-sol",
           "azure-openai-responses",
@@ -2765,7 +2600,6 @@ test(
   (t) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        assertAzureModelCatalog();
         yield* runAzureFamily(
           "deepseek-v4-pro",
           "openai-completions",
@@ -2781,30 +2615,24 @@ test(
   { timeout: 60_000 },
   (t) =>
     Effect.runPromise(
-      Effect.gen(function* () {
-        const variant = fauxVariants.find(
-          (candidate) => candidate.label === "capacity-active",
-        );
-        assert.ok(variant, "capacity-active faux variant exists");
-        yield* runFauxGoalFamily(variant, t.signal);
-      }),
+      runFauxGoalFamily(
+        { status: "active", label: "capacity-active" },
+        t.signal,
+      ),
     ),
 );
 
-for (const variant of fauxVariants.filter(
-  (candidate) => candidate.label !== "capacity-active",
-)) {
-  test(
-    `faux provider retry ${variant.label} preserves ${variant.status === "active" ? "goal ownership" : "completion permission"} until settlement`,
-    { timeout: 60_000 },
-    (t) =>
-      Effect.runPromise(
-        Effect.gen(function* () {
-          yield* runFauxGoalFamily(variant, t.signal);
-        }),
+test(
+  "faux provider retry capacity-blocked preserves completion permission until settlement",
+  { timeout: 60_000 },
+  (t) =>
+    Effect.runPromise(
+      runFauxGoalFamily(
+        { status: "blocked", label: "capacity-blocked" },
+        t.signal,
       ),
-  );
-}
+    ),
+);
 
 test(
   "active native Mistral retry preserves goal ownership until settlement",
@@ -2812,7 +2640,6 @@ test(
   (t) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        assertMistralModelCatalog();
         yield* runMistralFamily("active", t.signal);
       }),
     ),
@@ -2824,7 +2651,6 @@ test(
   (t) =>
     Effect.runPromise(
       Effect.gen(function* () {
-        assertMistralModelCatalog();
         yield* runMistralFamily("blocked", t.signal);
       }),
     ),

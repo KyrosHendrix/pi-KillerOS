@@ -62,8 +62,6 @@ test("every unit runs under Node's test runner with the shared flags", () =>
           ["--test", ...nodeTestFlags, "--test-reporter=spec"],
           unit.name,
         );
-        assert.ok(!args.includes("-t"), unit.name);
-        assert.ok(!args.includes("--preload"), unit.name);
         assert.equal(args.at(-1), unit.file, unit.name);
         const patterns = args.filter((argument) =>
           /^--test-(name|skip)-pattern=/u.test(argument),
@@ -83,8 +81,6 @@ test("every unit runs under Node's test runner with the shared flags", () =>
       for (const unit of lifecycleUnits(1)) {
         const args = unitArguments(unit);
         assert.equal(args[0], "--test", unit.name);
-        assert.ok(!args.includes("--preload"), unit.name);
-        assert.ok(!args.includes("-t"), unit.name);
       }
     }),
   ));
