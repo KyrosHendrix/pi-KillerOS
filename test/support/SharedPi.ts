@@ -16,7 +16,7 @@ import { PiRpcProcess } from "./PiRpcProcess.ts";
 
 type LaunchOptions = ConstructorParameters<typeof PiRpcProcess>[0];
 
-const closeNaturally = Effect.fnUntraced(function* (rpc: PiRpcProcess) {
+export const closeNaturally = Effect.fnUntraced(function* (rpc: PiRpcProcess) {
   const result = yield* Effect.promise(() => rpc.close());
   assert.deepEqual(
     result,
@@ -33,8 +33,11 @@ export function sharedPi(prefix: string) {
 
   after(() =>
     Effect.runPromise(
-      Effect.forEach([...idle.values()], closeNaturally, {
-        discard: true,
+      Effect.gen(function* () {
+        const closed = yield* Effect.forEach([...idle.values()], (rpc) =>
+          Effect.exit(closeNaturally(rpc)),
+        );
+        for (const exit of closed) yield* exit;
       }).pipe(
         Effect.ensuring(
           Effect.promise(async () => {
@@ -102,9 +105,11 @@ export function sharedPi(prefix: string) {
           isDeepStrictEqual(switched.value.data, { cancelled: false })
         )
           return reused;
-        yield* closeNaturally(reused);
-        if (Exit.isFailure(switched))
+        if (Exit.isFailure(switched)) {
+          yield* Effect.exit(Effect.promise(() => reused.close()));
           return yield* Effect.failCause(switched.cause);
+        }
+        yield* closeNaturally(reused);
       }
       const launched = new PiRpcProcess(options);
       keys.set(launched, key);
@@ -114,7 +119,11 @@ export function sharedPi(prefix: string) {
     release: Effect.fnUntraced(function* (rpc: PiRpcProcess) {
       const key = keys.get(rpc);
       if (key !== undefined && !idle.has(key)) {
-        const { data } = yield* Effect.promise(() => rpc.command("get_state"));
+        const { data } = yield* Effect.promise(() =>
+          rpc.command("get_state"),
+        ).pipe(
+          Effect.onError(() => Effect.exit(Effect.promise(() => rpc.close()))),
+        );
         assert.ok(typeof data === "object" && data !== null);
         const state: Record<string, unknown> = { ...data };
         if (

@@ -29,7 +29,7 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { sharedPi } from "./support/SharedPi.ts";
+import { closeNaturally, sharedPi } from "./support/SharedPi.ts";
 import { Cause, Effect, Exit } from "effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -2139,10 +2139,7 @@ test(
           messages: [],
         });
         assert.equal(fixture.provider.requestCount, 0);
-        assert.equal(
-          (yield* Effect.promise(() => fixture.rpc.close())).forced,
-          false,
-        );
+        yield* closeNaturally(fixture.rpc);
         yield* fixture.provider.close();
         fixtures.pop();
 

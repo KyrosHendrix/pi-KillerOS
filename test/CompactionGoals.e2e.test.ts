@@ -82,7 +82,6 @@ type HistoryResult = {
   scenarioId: string;
   label: string;
   providerRequests: number;
-  naturalExit: boolean;
 };
 
 function isRecord(value: unknown): value is Json {
@@ -1011,7 +1010,6 @@ const runHistory = Effect.fnUntraced(function* (
   let fixture: Fixture | undefined;
   let primaryError: unknown;
   const cleanupErrors: unknown[] = [];
-  let naturalExit = false;
   const body = Effect.gen(function* () {
     const createdBase = yield* createBase(options, t.signal);
     base = createdBase;
@@ -1031,8 +1029,6 @@ const runHistory = Effect.fnUntraced(function* (
     const closeOutcome = yield* Effect.exit(closeFixture(ownedFixture));
     if (Exit.isFailure(closeOutcome)) {
       cleanupErrors.push(Cause.squash(closeOutcome.cause));
-    } else {
-      naturalExit = true;
     }
   } else if (base) {
     const ownedBase = base;
@@ -1096,13 +1092,11 @@ const runHistory = Effect.fnUntraced(function* (
     );
   }
   assert.ok(fixture && base);
-  assert.equal(naturalExit, true);
   assert.deepEqual(base.provider.faults, []);
   return {
     scenarioId,
     label: options.label,
     providerRequests: base.provider.requests.length,
-    naturalExit,
   };
 });
 
@@ -3075,7 +3069,6 @@ test(
             }),
         );
         assert.equal(result.providerRequests, 11);
-        assert.ok(result.naturalExit);
         t.diagnostic(
           JSON.stringify({
             scenarioId: "compaction-blocked-completion",
@@ -3310,7 +3303,6 @@ for (const outcome of ["skipped", "ordinary", "failed"] as const) {
               }),
           );
           assert.equal(result.providerRequests, outcome === "failed" ? 9 : 8);
-          assert.ok(result.naturalExit);
           t.diagnostic(
             JSON.stringify({
               scenarioId: "compaction-blocked-completion",
