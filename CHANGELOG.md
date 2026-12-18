@@ -4,6 +4,10 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Changed
+
+- Task list chat notices in T3 Code now show the current step beside the count and use `✓`, `◉`, and `○` instead of a tree.
+
 ## [4.2.3] - 2026-12-18
 
 ### Added

@@ -229,13 +229,18 @@ const updateTaskList = Effect.fnUntraced(function* (
   const done = steps.filter((step) => step.status === "completed").length;
   const running = steps.find((step) => step.status === "running");
   if (ctx.mode === "rpc" && steps.length > 0) {
+    const detail = running
+      ? displayText(running.text)
+      : done === steps.length
+        ? "All steps completed"
+        : "";
     ctx.ui.notify(
       [
-        `${taskListSummary(steps)}${allStepsCompleted(steps) ? " · All steps completed" : ""}${CLOSED_ROW_PADDING}`,
+        `☷ Tasks ${done}/${steps.length}${detail ? ` · ${detail}` : ""}${CLOSED_ROW_PADDING}`,
         ...(explanation ? [displayText(explanation)] : []),
         ...steps.map(
-          (step, index) =>
-            `${index === steps.length - 1 ? "└─" : "├─"} ${STEP_MARKS[step.status]} ${displayText(step.text)}`,
+          (step) =>
+            `${step.status === "running" ? "◉" : STEP_MARKS[step.status]} ${displayText(step.text)}`,
         ),
       ].join("\n"),
       "info",

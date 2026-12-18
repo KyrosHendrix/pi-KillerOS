@@ -230,7 +230,7 @@ The label follows goal updates, session opens, reloads, and branch changes. A fa
 
 **Display Task list progress**
 
-Treat `statusKey: "killeros-task-list"` the same way, as a separate label beside the goal. Its `statusText` reads like `Task list 1/3 · Running: Build the fix`. KillerOS clears it when the list is emptied, and once a request settles with every step completed. It follows session opens, reloads, branch changes, and compaction. After each accepted update that leaves steps in the list, KillerOS also sends the full Task list as an `extension_ui_request` with `method: "notify"`. Its first line is a summary followed by U+3000 spaces, so a single-line view shows only the summary. Each following line is one step in a `├─`/`└─` tree, marked `✓`, `●`, or `○`. KillerOS sends no Task list widget in RPC mode.
+Treat `statusKey: "killeros-task-list"` the same way, as a separate label beside the goal. Its `statusText` reads like `Task list 1/3 · Running: Build the fix`. KillerOS clears it when the list is emptied, and once a request settles with every step completed. It follows session opens, reloads, branch changes, and compaction. After each accepted update that leaves steps in the list, KillerOS also sends the full Task list as an `extension_ui_request` with `method: "notify"`. The first line reads like `☷ Tasks 1/3 · Build the fix`, followed by U+3000 spaces so a single-line view shows only the summary. An optional explanation comes next, then one line per step: `✓` completed, `◉` running, or `○` pending. KillerOS sends no Task list widget in RPC mode.
 
 </details>
 
