@@ -287,13 +287,11 @@ jobs:
         with:
           install: 'true'
 
-      - name: Verify package files are unchanged
-        run: git diff --exit-code -- package.json pnpm-lock.yaml
-
       - name: Test shard
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
+          git diff --exit-code -- package.json pnpm-lock.yaml
           scope=(--full)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             scope=(--diff-base HEAD^1 --diff-head HEAD)

@@ -22,7 +22,7 @@ import {
   moduleTests,
   parseNameStatus,
   selectLifecycles,
-  selectTests,
+  createTestSelector,
 } from "../scripts/test-changed.ts";
 import {
   assignShards,
@@ -40,6 +40,7 @@ const testFiles = readdirSync(new URL("./", import.meta.url))
   .map((file) => `test/${file}`)
   .sort();
 const cli = ["scripts/test-changed.ts"];
+const selectTests = createTestSelector();
 
 test("changed-test selection maps every KillerOS module to existing tests", () =>
   Effect.runPromise(

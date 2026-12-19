@@ -188,32 +188,38 @@ function closure(start: string, graph: Map<string, Set<string>>): Set<string> {
   return seen;
 }
 
-export function selectTests(changed: readonly string[]): string[] {
+export function createTestSelector() {
   const modules = filesIn("src");
   const testSources = filesIn("test");
   const moduleImporters = importers(modules);
   const testImporters = importers(testSources);
   const tests = new Set(testFiles());
-  const selected = new Set<string>([contracts]);
-  for (const file of changed.map(posix)) {
-    if (file.startsWith("src/")) {
-      for (const module of closure(file, moduleImporters)) {
-        for (const test of owners[path.basename(module)] ?? [])
-          selected.add(test);
-        for (const dependent of closure(module, testImporters))
+  return (changed: readonly string[]): string[] => {
+    const selected = new Set<string>([contracts]);
+    for (const file of changed.map(posix)) {
+      if (file.startsWith("src/")) {
+        for (const module of closure(file, moduleImporters)) {
+          for (const test of owners[path.basename(module)] ?? [])
+            selected.add(test);
+          for (const dependent of closure(module, testImporters))
+            if (tests.has(dependent)) selected.add(dependent);
+        }
+      } else if (file.startsWith("test/")) {
+        for (const dependent of closure(file, testImporters))
           if (tests.has(dependent)) selected.add(dependent);
+      } else if (hostFiles.includes(file)) {
+        for (const test of hostTests) selected.add(test);
+      } else {
+        for (const test of tests)
+          if (read(test).includes(file)) selected.add(test);
       }
-    } else if (file.startsWith("test/")) {
-      for (const dependent of closure(file, testImporters))
-        if (tests.has(dependent)) selected.add(dependent);
-    } else if (hostFiles.includes(file)) {
-      for (const test of hostTests) selected.add(test);
-    } else {
-      for (const test of tests)
-        if (read(test).includes(file)) selected.add(test);
     }
-  }
-  return [...selected].filter((file) => tests.has(file)).sort();
+    return [...selected].filter((file) => tests.has(file)).sort();
+  };
+}
+
+export function selectTests(changed: readonly string[]): string[] {
+  return createTestSelector()(changed);
 }
 
 export function selectLifecycles(files: readonly string[]): string[] {
