@@ -159,6 +159,7 @@ function fixture(
         String.raw`import {existsSync} from "node:fs";
 export default function(pi) {
   pi.registerCommand("unsafe\x1b]2;owned\x07",{description:"Unsafe fixture",handler:async()=>{}});
+  pi.registerCommand("constructor",{description:"Build",handler:async()=>{}});
   pi.registerCommand("hostile",{description:"Run \x1b]2;owned\x07\x1b[31msafely\x1b[0m\0\nnext",handler:async()=>{}});
   pi.on("session_start",(_event,ctx)=>ctx.ui.addAutocompleteProvider(current=>({
     ...current,
@@ -620,6 +621,11 @@ test(
               "[Extension] Run safely next",
             );
             assert.equal(
+              suggestions.find((item) => item.label === "/constructor")
+                ?.description,
+              "[Extension] Build",
+            );
+            assert.equal(
               suggestions.find((item) => item.label === "/fallback")
                 ?.description,
               "[Built-in] Fallback command",
@@ -723,6 +729,7 @@ test(
             const fixtureCommands = new Set([
               "variants",
               "hostile",
+              "constructor",
               "unsafe\x1b]2;owned\x07",
             ]);
             assert.deepEqual(

@@ -4,6 +4,11 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Fixed
+
+- Typing stays responsive when a prompt contains many slash commands.
+- Autocomplete no longer shows stray code in the description of a command named `constructor`.
+
 ## [4.3.0] - 2026-12-19
 
 ### Changed

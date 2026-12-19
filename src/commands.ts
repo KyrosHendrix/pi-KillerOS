@@ -42,7 +42,6 @@ export interface SlashCommandResolver {
   getCommandCatalog(
     baseSuggestions?: readonly AutocompleteItem[],
   ): ReadonlyMap<string, CommandInfo>;
-  isValidCommand(name: string): boolean;
 }
 
 const BUILTIN_COMMANDS: ReadonlyArray<{ name: string; description: string }> = [
@@ -126,10 +125,9 @@ export function createSlashCommandResolver(
   pi: Pick<ExtensionAPI, "getCommands">,
   extensionSyntaxHints: Readonly<Record<string, string>>,
 ): SlashCommandResolver {
-  const syntaxHints: Readonly<Record<string, string>> = {
-    ...BUILTIN_SYNTAX_HINTS,
-    ...extensionSyntaxHints,
-  };
+  const syntaxHints = new Map(
+    Object.entries({ ...BUILTIN_SYNTAX_HINTS, ...extensionSyntaxHints }),
+  );
   let fallbackCommands = new Map<string, string | undefined>();
 
   const getCommandCatalog = (
@@ -140,7 +138,7 @@ export function createSlashCommandResolver(
       commands.set(command.name, {
         ...command,
         category: "Built-in",
-        syntaxHint: syntaxHints[command.name],
+        syntaxHint: syntaxHints.get(command.name),
       }),
     );
 
@@ -160,7 +158,7 @@ export function createSlashCommandResolver(
             ? undefined
             : safeTerminalText(command.description).replaceAll("\n", " "),
         category,
-        syntaxHint: syntaxHints[name],
+        syntaxHint: syntaxHints.get(name),
       });
     }
 
@@ -209,9 +207,6 @@ export function createSlashCommandResolver(
       );
     },
     getCommandCatalog,
-    isValidCommand(name) {
-      return getCommandCatalog().has(name);
-    },
   };
 }
 
