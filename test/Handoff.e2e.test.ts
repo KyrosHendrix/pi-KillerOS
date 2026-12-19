@@ -2430,7 +2430,7 @@ test(
             ],
             accepted: [
               focused(
-                pausedSummary.replace(evidence, evidence.replace("\n", " ")),
+                pausedSummary.replace(evidence, evidence.replaceAll("\n", " ")),
                 focus,
               ),
               focus,
