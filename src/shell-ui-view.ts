@@ -357,6 +357,12 @@ class PiCodeEditor extends CustomEditor {
     }
 
     const dim = (text: string): string => this.runtimeTheme.fg("dim", text);
+    const isEmpty = this.getText() === "";
+    let catalog:
+      | ReturnType<SlashCommandResolver["getCommandCatalog"]>
+      | undefined;
+    const isValidCommand = (name: string): boolean =>
+      (catalog ??= this.commandResolver.getCommandCatalog()).has(name);
     const rendered: string[] = [];
     const top = stripAnsi(lines[0] ?? "");
     const isScrolledHeader = isScrolledTopBorder(lines[0] ?? "");
@@ -371,17 +377,15 @@ class PiCodeEditor extends CustomEditor {
         ? this.runtimeTheme.fg("text", "❯\u00A0")
         : "  ";
       let content = lines[index] ?? "";
-      if (isPromptLine && this.getText() === "") {
+      if (isPromptLine && isEmpty) {
         const first = this.suggestion.slice(0, 1);
         const rest = this.suggestion.slice(1);
         const cursorMarker = this.focused ? CURSOR_MARKER : "";
         content = `${cursorMarker}\x1B[7m${dim(first)}\x1B[27m${dim(rest)}`;
       }
-      if (this.getText() !== "") {
-        content = highlightSlashCommands(
-          content,
-          (name) => this.commandResolver.isValidCommand(name),
-          (token) => this.runtimeTheme.fg("mdLink", token),
+      if (!isEmpty) {
+        content = highlightSlashCommands(content, isValidCommand, (token) =>
+          this.runtimeTheme.fg("mdLink", token),
         );
       }
       rendered.push(`${prefix}${padRight(content, innerWidth)}`);
