@@ -542,7 +542,7 @@ const submitInputDialog = Effect.fnUntraced(function* (
   options: { signal: AbortSignal; controlDirectory?: string },
 ) {
   const pasted = terminal.sequence;
-  const acknowledgement = `__input_${pasted}__`;
+  const acknowledgement = String.fromCharCode(0xe000 + (pasted % 0x1900));
   terminal.write(`\x1b[200~${value}${acknowledgement}\x1b[201~`);
   const control = value.length > 1000 ? options.controlDirectory : undefined;
   if (control) {
@@ -4465,7 +4465,7 @@ export default function (pi: ExtensionAPI) {
       }`
           : ""
       }
-      const acknowledgement = /__input_[0-9]+__/u.exec(data)?.[0];
+      const acknowledgement = /[\\uE000-\\uF8FF]/u.exec(data)?.[0];
       if (acknowledgement) queueMicrotask(() => write("paste-ack", acknowledgement));
       if (questionDepth > 0 && abortOnConfirm && matchesKey(data, "enter")) {
         const mode = abortOnConfirm;
