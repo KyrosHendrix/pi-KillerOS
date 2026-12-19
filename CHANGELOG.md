@@ -4,6 +4,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-19
+
 ### Changed
 
 - Automatic compaction now triggers by default once 75% of the context window or 400K tokens are used, whichever comes first, instead of at 15% remaining. A saved percentage still applies, including a 15% saved by an earlier `/auto-compact on` or `off`; remove `autoCompaction.percentRemaining` from `killeros.json` to use the new default.
