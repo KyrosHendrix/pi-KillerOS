@@ -143,16 +143,12 @@ runs:
           fi
         }
         extract_pnpm() {
-          local stage_dir="$pnpm_dir/staging"
-          mkdir -p "$stage_dir"
-          tar -xzf "$download_dir/$pnpm_archive" -C "$stage_dir"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cp "$stage_dir/package/pnpm.exe" "$pnpm_exe"
+            /c/Windows/System32/tar.exe -xzf "$(cygpath -w "$download_dir/$pnpm_archive")" -C "$(cygpath -w "$pnpm_dir/bin")" --strip-components 1 package/pnpm.exe
           else
-            cp "$stage_dir/package/pnpm" "$pnpm_exe"
+            tar -xzf "$download_dir/$pnpm_archive" -C "$pnpm_dir/bin" --strip-components=1 package/pnpm
+            chmod +x "$pnpm_exe"
           fi
-          chmod +x "$pnpm_exe"
-          rm -rf "$stage_dir"
           if [[ "$INSTALL_DEPENDENCIES" == true ]]; then
             local store_dir="$pnpm_store_dir"
             if [[ "$RUNNER_OS" == Windows ]]; then
