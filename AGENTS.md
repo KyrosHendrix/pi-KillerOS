@@ -42,6 +42,7 @@ T3 Code runs Pi in RPC mode. Keep these features in step with [the RPC host docs
 - Read `README.md` before changing commands, configuration, requirements or mode behavior. Update it with those changes.
 - Check the section heading before editing `CHANGELOG.md`. Add user-visible changes and security fixes only under `[Unreleased]`. Never edit released sections or log internal upkeep.
 - Bump versions only when asked. Follow the [release process](README.md#release-process). Never bypass the publish guard or push version tags manually.
+- After a PR merges, switch to `main`, pull, and delete the local branch with `git branch -d`. Keep the branch on `origin`. Merged branches live only on `origin`; `main` is the only one kept locally.
 - Keep `docs/`, `.pi/` and private verification helpers ignored. Don't force-add or change ignore rules unless asked. Use `read` directly for ignored files. Git cannot restore deleted local ADRs.
 - Consult `docs/adr/` before revising decisions. Record only surprising, hard-to-reverse trade-offs. Move only implemented, verified specs from `docs/spec/` to `docs/implemented-spec/`.
 - Replace stale rules here. Add only concrete guidance that prevents recurring, non-obvious mistakes.

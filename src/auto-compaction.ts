@@ -136,7 +136,7 @@ function piSettingsStamp(
 
 function createCompactionSettingsReader() {
   let cached:
-    | { readonly stamp: string; readonly settings: CompactionSettings }
+    | { readonly stamp: string; readonly manager: SettingsManager }
     | undefined;
   return {
     read: (ctx: ExtensionContext): CompactionSettings => {
@@ -146,18 +146,18 @@ function createCompactionSettingsReader() {
         piSettingsStamp(ctx.cwd, agentDir, projectTrusted);
       const stamp = readStamp();
       if (stamp !== undefined && cached?.stamp === stamp)
-        return cached.settings;
+        return cached.manager.getCompactionSettings(ctx.model);
       cached = undefined;
       const manager = SettingsManager.create(ctx.cwd, agentDir, {
         projectTrusted,
       });
-      const settings = manager.getCompactionSettings();
+      const settings = manager.getCompactionSettings(ctx.model);
       if (
         stamp !== undefined &&
         manager.drainErrors().length === 0 &&
         readStamp() === stamp
       )
-        cached = { stamp, settings };
+        cached = { stamp, manager };
       return settings;
     },
     clear: (): void => {
