@@ -2815,10 +2815,12 @@ const withTriggerFixture = (
   label: string,
   compactActions: string[],
   body: (fixture: RpcFixture) => Effect.Effect<void>,
+  contextWindows?: readonly number[],
 ) =>
   Effect.gen(function* () {
     const fixture = yield* startRpcFixture({
       label,
+      contextWindows,
       percentRemaining: 15,
       reserveTokens: 1,
       keepRecentTokens: 1,
@@ -3037,6 +3039,73 @@ test(
             writeFileSync(settings, contents(90_000));
             yield* expectAttempts(3, "repaired settings");
           }),
+      ),
+    ),
+);
+
+test(
+  "automatic compaction uses Pi's token reserve for the selected model",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-model-overrides",
+        ["cancel", "cancel"],
+        (fixture) =>
+          Effect.gen(function* () {
+            const settings = path.join(fixture.agent, "settings.json");
+            const writeReserves = (ordinary: number, local: number) =>
+              writeFileSync(
+                settings,
+                JSON.stringify({
+                  cacheWarming: "off",
+                  compaction: {
+                    enabled: true,
+                    reserveTokens: ordinary,
+                    keepRecentTokens: 1,
+                    modelOverrides: {
+                      [`${fixtureProvider}/local`]: { reserveTokens: local },
+                    },
+                  },
+                  retry: { enabled: false },
+                }),
+              );
+            const expectAttempts = Effect.fnUntraced(function* (
+              attempts: number,
+              label: string,
+            ) {
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "Half of the context is used.",
+                usageTokens: 50_000,
+              });
+              const cursor = yield* submitRpcPrompt(fixture, label);
+              yield* waitForSettlements(fixture, cursor, 1, label);
+              assert.equal(
+                probeCount(fixture, "session_before_compact"),
+                attempts,
+                label,
+              );
+            });
+            const selectModel = (modelId: string) =>
+              rpcCommand(fixture, "set_model", {
+                provider: fixtureProvider,
+                modelId,
+              });
+
+            writeReserves(90_000, 10_000);
+            while (Date.now() - statSync(settings).ctimeMs < 2_200)
+              yield* Effect.sleep(50);
+            yield* expectAttempts(0, "lower reserve for the selected model");
+            yield* selectModel("medium");
+            yield* expectAttempts(1, "ordinary reserve for another model");
+            yield* selectModel("local");
+            yield* expectAttempts(1, "lower reserve after switching back");
+            writeReserves(10_000, 90_000);
+            yield* expectAttempts(2, "higher reserve for the selected model");
+          }),
+        [100_000, 128_000],
       ),
     ),
 );

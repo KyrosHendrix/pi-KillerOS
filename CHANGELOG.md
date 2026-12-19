@@ -25,6 +25,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - The footer no longer fails on a provider named `constructor` or `__proto__`.
 - Long sessions with many Task list updates spend less time preparing each model request.
 - Long sessions no longer reread the whole conversation for the Task list on each model request, or measure context after each turn while automatic compaction is off.
+- Automatic compaction now follows Pi's `compaction.modelOverrides` token reserve for the selected model. Before, it used the ordinary reserve for every model and could compact too early.
 - If automatic compaction fails, KillerOS tries again in your next request instead of staying off until context drops below the threshold. `/auto-compact on` also makes it try again.
 - Cancelling a request no longer starts automatic compaction, which could resume the work you cancelled.
 - Settings can be saved again after a KillerOS process crashes while clearing another crashed process's settings lock.
