@@ -4,7 +4,7 @@ import type {
   ExtensionContext,
   Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { Container, Text } from "@earendil-works/pi-tui";
 import { Effect, Option, Schema } from "effect";
 import { Type, type Static } from "typebox";
 import { BoundedText } from "./bounded-text.ts";
@@ -48,53 +48,90 @@ const TaskListParams = Type.Object({
     }),
     {
       maxItems: 50,
-      description:
-        "The complete Task list in order. It replaces the previous list; an empty list clears it.",
+      description: "An empty list clears the Task list.",
     },
   ),
   explanation: Type.Optional(Type.String({ maxLength: 1_000 })),
 });
 
-const latestTaskListResult = (ctx: ExtensionContext) =>
+type SessionEntry = NonNullable<
+  ReturnType<ExtensionContext["sessionManager"]["getLeafEntry"]>
+>;
+
+interface SavedTaskList {
+  readonly entryId: string;
+  readonly list: Option.Option<TaskListDetails>;
+  readonly lostToCompaction: boolean;
+}
+
+let lastRead:
+  | { readonly leaf: SessionEntry; readonly saved: SavedTaskList | undefined }
+  | undefined;
+
+function acceptedTaskListDetails(
+  entry: SessionEntry,
+): { readonly details: unknown } | undefined {
+  return entry.type === "message" &&
+    entry.message.role === "toolResult" &&
+    entry.message.toolName === TASK_LIST_TOOL &&
+    !entry.message.isError
+    ? { details: entry.message.details }
+    : undefined;
+}
+
+const readSavedTaskList = (ctx: ExtensionContext) =>
   Effect.sync(() => {
-    let latest = Option.none<{ entryId: string; list: TaskListDetails }>();
-    for (const entry of ctx.sessionManager.getBranch()) {
-      if (entry.type !== "message") continue;
-      const message = entry.message;
-      if (
-        message.role === "toolResult" &&
-        message.toolName === TASK_LIST_TOOL &&
-        !message.isError
-      )
-        latest = Option.map(decodeTaskListDetails(message.details), (list) => ({
+    const session = ctx.sessionManager;
+    const leaf = session.getLeafEntry();
+    if (leaf === undefined) return undefined;
+    let saved: SavedTaskList | undefined;
+    let compacted = false;
+    let entry: SessionEntry | undefined = leaf;
+    while (entry !== undefined) {
+      if (entry === lastRead?.leaf) {
+        saved = lastRead.saved;
+        break;
+      }
+      const accepted = acceptedTaskListDetails(entry);
+      if (accepted) {
+        saved = {
           entryId: entry.id,
-          list,
-        }));
+          list: decodeTaskListDetails(accepted.details),
+          lostToCompaction: false,
+        };
+        break;
+      }
+      compacted ||= entry.type === "compaction";
+      entry =
+        entry.parentId === null ? undefined : session.getEntry(entry.parentId);
     }
-    return latest;
+    if (saved && compacted) {
+      const { entryId } = saved;
+      saved = {
+        ...saved,
+        lostToCompaction: !session
+          .buildContextEntries()
+          .some((candidate) => candidate.id === entryId),
+      };
+    }
+    lastRead = { leaf, saved };
+    return saved;
   });
 
 const latestTaskList = (ctx: ExtensionContext) =>
   Effect.map(
-    latestTaskListResult(ctx),
-    Option.map(({ list }) => list),
+    readSavedTaskList(ctx),
+    (saved) => saved?.list ?? Option.none<TaskListDetails>(),
   );
 
-const unfinishedTaskListLostToCompaction = Effect.fnUntraced(function* (
-  ctx: ExtensionContext,
-) {
-  const latest = yield* latestTaskListResult(ctx);
-  return latest.pipe(
-    Option.filter(
-      ({ entryId, list }) =>
-        list.steps.some((step) => step.status !== "completed") &&
-        !ctx.sessionManager
-          .buildContextEntries()
-          .some((entry) => entry.id === entryId),
-    ),
-    Option.map(({ list }) => list),
+const unfinishedTaskListLostToCompaction = (ctx: ExtensionContext) =>
+  Effect.map(readSavedTaskList(ctx), (saved) =>
+    saved?.lostToCompaction
+      ? Option.filter(saved.list, (list) =>
+          list.steps.some((step) => step.status !== "completed"),
+        )
+      : Option.none<TaskListDetails>(),
   );
-});
 
 const restoreTaskListToContext = Effect.fnUntraced(function* (
   messages: ContextEvent["messages"],
@@ -130,6 +167,16 @@ function displayText(value: string): string {
 
 function hasVisibleText(value: string): boolean {
   return /[^\s\p{Default_Ignorable_Code_Point}]/u.test(displayText(value));
+}
+
+function collapsedTaskList(
+  line: string,
+  explanationText: string | undefined,
+): Container {
+  const collapsed = new Container();
+  collapsed.addChild(new BoundedText(line, 1));
+  if (explanationText) collapsed.addChild(new BoundedText(explanationText, 2));
+  return collapsed;
 }
 
 function allStepsCompleted(steps: readonly TaskListStep[]): boolean {
@@ -361,13 +408,13 @@ export function registerTaskList(pi: ExtensionAPI): void {
     name: TASK_LIST_TOOL,
     label: "Task list",
     description:
-      "Replace the Task list: the ordered steps of the current work, each pending, running, or completed, with at most one running. Send the whole list every time.",
+      "Replace the Task list, the ordered steps of the current work, with at most one running. Send the whole list every time.",
     promptSnippet: "Show the user progress on longer work in a Task list",
     promptGuidelines: [
-      "Use killeros_task_list when visible progress helps the user follow longer work or work with dependent phases. Skip it for routine work, however many steps that work takes.",
+      "Use killeros_task_list when visible progress helps the user follow longer work or work with dependent phases. Skip it for routine work, however many steps it takes.",
       "When the user asks for a Task list, use killeros_task_list even for short or simple work.",
-      "Update killeros_task_list at meaningful points in the work. One update may mark several finished steps completed.",
-      "When findings change the work, revise the remaining steps in killeros_task_list. Mark a step completed only when it is finished; a failed check is not completed.",
+      "Update killeros_task_list at meaningful points. One update may mark several finished steps completed.",
+      "When findings change, revise the remaining steps in killeros_task_list. Mark a step completed only when it is finished; a failed check is not completed.",
       "During a Goal turn, a killeros_task_list update never counts as the turn decision that killeros_goal_update records. Task list steps are not Goal turns. Outside a Goal turn, killeros_task_list needs no Goal update.",
     ],
     parameters: TaskListParams,
@@ -394,30 +441,31 @@ export function registerTaskList(pi: ExtensionAPI): void {
         );
       }
       const { steps, explanation } = decoded.value;
-      const explanationText =
-        explanation === undefined ? undefined : displayText(explanation);
-      if (steps.length === 0) {
-        const lines = [theme.fg("muted", "Task list cleared")];
-        if (explanationText) lines.push(theme.fg("dim", explanationText));
-        return new BoundedText(lines.join("\n"));
-      }
+      const displayedExplanation = displayText(explanation ?? "");
+      const explanationText = displayedExplanation
+        ? theme.fg("dim", displayedExplanation)
+        : undefined;
       const done = steps.filter((step) => step.status === "completed").length;
-      const header = theme.fg("muted", `Task list ${done}/${steps.length}`);
+      const header = theme.fg(
+        "muted",
+        steps.length === 0
+          ? "Task list cleared"
+          : `Task list ${done}/${steps.length}`,
+      );
       if (options.expanded) {
         const lines = [header];
-        if (explanationText) lines.push(theme.fg("dim", explanationText));
+        if (explanationText) lines.push(explanationText);
         for (const step of steps) lines.push(taskListStepLine(step, theme));
         return new BoundedText(lines.join("\n"));
       }
       const running = steps.find((step) => step.status === "running");
-      let line =
+      const line =
         running !== undefined
           ? `${header}${theme.fg("dim", " · ")}${theme.fg("accent", "●")} ${theme.fg("text", displayText(running.text))}`
           : allStepsCompleted(steps)
             ? `${header}${theme.fg("dim", " · ")}${theme.fg("success", "all steps completed")}`
             : header;
-      if (explanationText) line += `\n${theme.fg("dim", explanationText)}`;
-      return new BoundedText(line);
+      return collapsedTaskList(line, explanationText);
     },
   });
 }

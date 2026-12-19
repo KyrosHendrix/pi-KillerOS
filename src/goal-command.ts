@@ -10,6 +10,7 @@ import type { GoalRuntime, GoalState, GoalStatus } from "./goal-model.ts";
 import {
   clearGoalStateEffect,
   endGoalTurn,
+  goalTokensUsed,
   holdUnsavedGoalEffect,
   isSavedSession,
   pauseFailedGoalEffect,
@@ -17,7 +18,7 @@ import {
   persistGoalStateEffect,
   scheduleGoalContinuationEffect,
   stopGoalRunEffect,
-  sumGoalTokens,
+  sumBranchTokens,
   transitionGoalEffect,
   type GoalPersistenceError,
   type GoalTransitionError,
@@ -163,7 +164,7 @@ function goalPanelActions(
 }
 
 function goalStatusSummary(state: GoalState, ctx: ExtensionContext): string {
-  const usedTokens = Math.max(0, sumGoalTokens(ctx) - state.baselineTokens);
+  const usedTokens = goalTokensUsed(ctx, state);
   const turns =
     state.maxTurns === undefined
       ? `${state.turns} turn${state.turns === 1 ? "" : "s"}`
@@ -627,7 +628,7 @@ const startGoalEffect = Effect.fnUntraced(function* (
         const now = yield* Clock.currentTimeMillis;
         const state = createNewGoalState(
           objective,
-          sumGoalTokens(ctx),
+          sumBranchTokens(ctx),
           verification,
           now,
           {

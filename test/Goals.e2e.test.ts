@@ -1979,6 +1979,22 @@ test(
         assert.equal(fixture.provider.requestCount, 9);
 
         cursor = fixture.rpc.currentSequence;
+        yield* submitPrompt(fixture, "Unrelated work", "unrelated request");
+        yield* waitForSettled(fixture, cursor, "unrelated request");
+        assert.equal(fixture.provider.requestCount, 10);
+        yield* submitCommand(fixture, "/goal", "complete goal usage");
+        yield* Effect.promise(() =>
+          fixture.rpc.waitFor(
+            (entry) =>
+              entry.method === "notify" &&
+              typeof entry.message === "string" &&
+              entry.message.startsWith("Goal complete · 4/20 turns") &&
+              entry.message.split("\n")[0]?.endsWith(" · 181k tokens") === true,
+            { after: cursor, signal: t.signal },
+          ),
+        );
+
+        cursor = fixture.rpc.currentSequence;
         const completedMessages = (yield* rpcCommand(fixture, "get_messages"))
           .data;
         yield* submitCommand(fixture, "/goal clear", "host clear");
@@ -1988,7 +2004,7 @@ test(
           (yield* rpcCommand(fixture, "get_messages")).data,
           completedMessages,
         );
-        assert.equal(fixture.provider.requestCount, 9);
+        assert.equal(fixture.provider.requestCount, 10);
       }),
     ),
 );
@@ -2161,6 +2177,324 @@ test(
         );
         assert.equal(reopened.provider.requestCount, 0);
       }),
+    ),
+);
+
+const withGoalFixture = (
+  t: TestContext,
+  options: {
+    savedGoal?: RecordValue;
+    extension?: string;
+    tools?: string;
+    compaction?: RecordValue;
+  },
+  body: (fixture: PiFixture) => Effect.Effect<void>,
+) =>
+  Effect.gen(function* () {
+    const directory = yield* isolatedGoalRoot("killeros-goal-context-");
+    const extension = path.join(directory, "fixture.mjs");
+    if (options.extension !== undefined)
+      writeFileSync(extension, options.extension);
+    const fixture = yield* createFixture(
+      "goal context",
+      t.signal,
+      options.savedGoal,
+      "resume",
+      options.tools,
+      {
+        ...(options.compaction === undefined
+          ? {}
+          : { compaction: options.compaction }),
+        ...(options.extension === undefined ? {} : { extensions: [extension] }),
+      },
+    );
+    const outcome = yield* Effect.exit(body(fixture));
+    const diagnostics = JSON.stringify(fixtureDiagnostics([fixture]));
+    const errors = [
+      ...(Exit.isFailure(outcome) ? [Cause.squash(outcome.cause)] : []),
+      ...(yield* closeFixture(fixture)),
+    ];
+    yield* Effect.promise(() => removeDirectoryEventually(directory));
+    if (errors.length > 0)
+      throw new AggregateError(errors, diagnostics.slice(0, 12_000));
+  });
+
+const finalGoalRule =
+  "A normal response without one accepted decision pauses the goal.";
+
+function occurrences(text: string, part: string): number {
+  return text.split(part).length - 1;
+}
+
+function assertGoalRequest(
+  request: ProviderRequest,
+  expected: { objective: string; turn: number },
+  label: string,
+): RecordValue[] {
+  const messages = records(request.body.messages, `${label} messages`);
+  const text = JSON.stringify(messages);
+  assert.equal(
+    occurrences(text, finalGoalRule),
+    1,
+    `${label}: the goal rules appear once`,
+  );
+  assert.equal(
+    occurrences(text, expected.objective),
+    1,
+    `${label}: the exact objective appears once`,
+  );
+  assert.equal(
+    occurrences(text, `Status: active · Turn: ${expected.turn}`),
+    1,
+    `${label}: the current turn appears once`,
+  );
+  return messages;
+}
+
+test(
+  "goal turns extend the previous request instead of changing it",
+  { timeout: 90_000 },
+  (t) =>
+    Effect.runPromise(
+      withGoalFixture(t, {}, (fixture) =>
+        Effect.gen(function* () {
+          const objective = "Keep the request prefix stable";
+          const { provider } = fixture;
+          const decide = (decision: RecordValue) =>
+            provider.queueGoalDecision(decision).release();
+          decide({
+            status: "continue",
+            evidence: "The first module is checked",
+            nextAction: "Check the second module",
+          });
+          decide({ status: "complete", evidence: "Both modules are checked" });
+          const cursor = fixture.rpc.currentSequence;
+          yield* submitCommand(fixture, `/goal ${objective}`, "start");
+          const last = yield* provider.waitForRequest(4, t.signal);
+          yield* waitForSettled(fixture, cursor, "goal");
+          yield* Effect.promise(() => last.completion);
+          const turns = [1, 1, 2, 2].map((turn, index) => {
+            const messages = assertGoalRequest(
+              provider.requests[index],
+              { objective, turn },
+              `request ${index + 1}`,
+            );
+            return messages;
+          });
+          for (const [index, messages] of turns.slice(1).entries())
+            assert.deepEqual(
+              messages.slice(0, turns[index].length),
+              turns[index],
+              `request ${index + 2} repeats request ${index + 1} as its prefix`,
+            );
+          assert.match(
+            JSON.stringify(turns[2].at(-1)),
+            /not independently verified\):\\nCheck the second module/u,
+            "the next turn carries the accepted next action",
+          );
+        }),
+      ),
+    ),
+);
+
+test(
+  "a goal turn started by the user's request carries its turn details",
+  { timeout: 90_000 },
+  (t) =>
+    Effect.runPromise(
+      withGoalFixture(
+        t,
+        {
+          savedGoal: {
+            ...seededGoalBase("Finish the saved review", 1),
+            status: "active",
+            turns: 1,
+            turnPhase: "ready",
+            activeStartedAt: Date.now(),
+            lastDecision: {
+              kind: "continue",
+              turn: 1,
+              evidence: "Half is reviewed",
+              nextAction: "Review the other half",
+            },
+          },
+          extension: `export default function(pi) {
+  pi.on("session_start", () => { pi.sendUserMessage("Look at the other half now"); });
+}`,
+        },
+        (fixture) =>
+          Effect.gen(function* () {
+            const request = yield* fixture.provider.waitForRequest(1, t.signal);
+            const messages = assertGoalRequest(
+              request,
+              { objective: "Finish the saved review", turn: 2 },
+              "user request",
+            );
+            assert.match(
+              JSON.stringify(messages.at(-2)),
+              /Look at the other half now/u,
+            );
+            assert.match(
+              JSON.stringify(messages.at(-1)),
+              /not independently verified\):\\nReview the other half/u,
+            );
+          }),
+      ),
+    ),
+);
+
+test(
+  "goal rules reach the model when another extension replaces the system prompt",
+  { timeout: 90_000 },
+  (t) =>
+    Effect.runPromise(
+      withGoalFixture(
+        t,
+        {
+          extension: `export default function(pi) {
+  pi.on("before_agent_start", () => ({ systemPrompt: "Fixture system prompt" }));
+}`,
+        },
+        (fixture) =>
+          Effect.gen(function* () {
+            const objective = "Survive a replaced system prompt";
+            fixture.provider
+              .queueGoalDecision({ status: "complete", evidence: "Survived" })
+              .release();
+            const cursor = fixture.rpc.currentSequence;
+            yield* submitCommand(fixture, `/goal ${objective}`, "start");
+            const request = yield* fixture.provider.waitForRequest(1, t.signal);
+            const messages = assertGoalRequest(
+              request,
+              { objective, turn: 1 },
+              "replaced system prompt",
+            );
+            assert.equal(messages[0].content, "Fixture system prompt");
+            yield* waitForSettled(fixture, cursor, "replaced system prompt");
+          }),
+      ),
+    ),
+);
+
+test(
+  "a goal turn keeps its details when Pi compacts in the middle of it",
+  { timeout: 90_000 },
+  (t) =>
+    Effect.runPromise(
+      withGoalFixture(
+        t,
+        {
+          tools: "killeros_goal_update,read",
+          compaction: {
+            enabled: true,
+            reserveTokens: 100_000,
+            keepRecentTokens: 1,
+          },
+        },
+        (fixture) =>
+          Effect.gen(function* () {
+            const objective = "Outlast the compaction";
+            const { provider } = fixture;
+            writeFileSync(path.join(fixture.project, "notes.txt"), "Notes");
+            provider.queueToolCalls([
+              { name: "read", arguments: { path: "notes.txt" } },
+            ]);
+            yield* submitCommand(fixture, "/auto-compact off", "setting");
+            yield* submitCommand(fixture, `/goal ${objective}`, "start");
+            const afterCompaction = yield* Effect.gen(function* () {
+              for (let index = 2; ; index += 1) {
+                const request = yield* provider.waitForRequest(index, t.signal);
+                if (
+                  Array.isArray(request.body.tools) &&
+                  request.body.tools.length > 0
+                )
+                  return request;
+              }
+            });
+            assert.ok(
+              afterCompaction.index > 2,
+              "Pi must compact before the turn continues",
+            );
+            assertGoalRequest(
+              afterCompaction,
+              { objective, turn: 1 },
+              "after compaction",
+            );
+          }),
+      ),
+    ),
+);
+
+test(
+  "/goal counts new, resumed, and navigated requests after an earlier count",
+  { timeout: 90_000 },
+  (t) =>
+    Effect.runPromise(
+      withGoalFixture(
+        t,
+        {
+          extension: `export default function(pi) {
+  pi.registerCommand("fixture-tree", {
+    handler: async (id, ctx) => { await ctx.navigateTree(id, { summarize: false }); },
+  });
+}`,
+        },
+        (fixture) =>
+          Effect.gen(function* () {
+            const { provider } = fixture;
+            const assertTokens = Effect.fnUntraced(function* (tokens: string) {
+              const cursor = fixture.rpc.currentSequence;
+              yield* submitCommand(fixture, "/goal", "status");
+              const notice = yield* Effect.promise(() =>
+                fixture.rpc.waitFor((entry) => entry.method === "notify", {
+                  after: cursor,
+                  signal: t.signal,
+                }),
+              );
+              assert.match(
+                stringField(notice, "message").split("\n")[0],
+                new RegExp(` · ${tokens} tokens$`, "u"),
+              );
+            });
+            const leaf = Effect.fnUntraced(function* () {
+              return stringField(
+                record(
+                  (yield* rpcCommand(fixture, "get_entries")).data,
+                  "tree",
+                ),
+                "leafId",
+              );
+            });
+            provider.queueStop();
+            let cursor = fixture.rpc.currentSequence;
+            yield* submitCommand(fixture, "/goal Count the tokens", "start");
+            yield* waitForSettled(fixture, cursor, "turn without a decision");
+            yield* assertTokens("30.1k");
+            const paused = yield* leaf();
+
+            cursor = fixture.rpc.currentSequence;
+            yield* submitPrompt(fixture, "Unrelated work", "ordinary");
+            yield* waitForSettled(fixture, cursor, "ordinary");
+            yield* assertTokens("30.1k");
+
+            provider
+              .queueGoalDecision({ status: "complete", evidence: "Counted" })
+              .release();
+            cursor = fixture.rpc.currentSequence;
+            yield* submitCommand(fixture, "/goal resume", "resume");
+            yield* waitForSettled(fixture, cursor, "resumed turn");
+            yield* assertTokens("90.4k");
+            const completed = yield* leaf();
+
+            for (const [entry, tokens] of [
+              [paused, "30.1k"],
+              [completed, "90.4k"],
+            ]) {
+              yield* submitCommand(fixture, `/fixture-tree ${entry}`, "tree");
+              yield* assertTokens(tokens);
+            }
+          }),
+      ),
     ),
 );
 
@@ -5662,9 +5996,9 @@ test(
             "the deferred start claims success only after the unrelated run settles",
           );
           const gateMessages = JSON.stringify(gateContinuation.body.messages);
-          assert.match(
-            gateMessages,
-            new RegExp(gatesObjective, "u"),
+          assert.equal(
+            occurrences(gateMessages, unrelatedObjective),
+            1,
             "exactly one continuation follows the settlement",
           );
           assert.match(gateMessages, /Status: active · Turn: 1/u);

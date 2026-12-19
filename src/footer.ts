@@ -129,12 +129,10 @@ const PROVIDER_LABELS: Readonly<Record<string, string>> = {
 
 function formatProviderName(provider: string): string {
   const normalized = safeTerminalText(provider).replaceAll("\n", "").trim();
-  const known = PROVIDER_LABELS[normalized.toLowerCase()];
-  if (known) return known.toLowerCase();
-  return (
-    normalized.toLowerCase().split(/[-_]+/u).filter(Boolean).join(" ") ||
-    "unknown provider"
-  );
+  const key = normalized.toLowerCase();
+  if (Object.hasOwn(PROVIDER_LABELS, key))
+    return PROVIDER_LABELS[key].toLowerCase();
+  return key.split(/[-_]+/u).filter(Boolean).join(" ") || "unknown provider";
 }
 
 function formatModel(

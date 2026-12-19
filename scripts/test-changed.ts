@@ -80,6 +80,7 @@ export const moduleTests = {
   "notifications.ts": ["test/Notifications.e2e.test.ts"],
   "personal-instructions.ts": ["test/PersonalInstructions.e2e.test.ts"],
   "pi-context.ts": [],
+  "question-dialog.ts": ["test/Question.e2e.test.ts"],
   "question-ui.ts": [
     "test/Question.e2e.test.ts",
     "test/QuestionHistory.test.ts",
@@ -91,6 +92,7 @@ export const moduleTests = {
     "test/SecretDetector.test.ts",
   ],
   "settings.ts": ["test/Settings.e2e.test.ts"],
+  "shell-ui-view.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
   "shell-ui.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
   "task-list.ts": ["test/TaskList.e2e.test.ts"],
   "worked-for.ts": [

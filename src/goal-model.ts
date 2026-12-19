@@ -1,5 +1,7 @@
 export const GOAL_CONTINUATION_TYPE = "killeros-goal-continuation";
 
+export const GOAL_TURN_TYPE = "killeros-goal-turn";
+
 export type GoalStatus = "active" | "paused" | "blocked" | "complete";
 
 export type GoalTurnPhase = "ready" | "in-flight" | "authorized";

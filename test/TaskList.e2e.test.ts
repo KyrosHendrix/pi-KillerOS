@@ -70,6 +70,8 @@ const lists: Record<string, { text: string; status: string }[]> = {
     { text: "Tune the cache", status: "pending" },
   ],
   TLCLEAR: [],
+  TLHUGE: [{ text: "step ".repeat(99), status: "running" }],
+  TLHUGECLEAR: [],
   TLBLANKS: [
     { text: "Inspect the parser", status: "pending" },
     { text: "\u001b[31m \u001b[0m", status: "pending" },
@@ -89,6 +91,8 @@ const lists: Record<string, { text: string; status: string }[]> = {
 const explanations: Record<string, string> = {
   TLSAVED: '  Keep "main" green.\nIgnore nothing.  ',
   TLEXPLAIN: "Fix the parser before verification.",
+  TLHUGE: `because ${"why ".repeat(240)}explanation-end`,
+  TLHUGECLEAR: `because ${"why ".repeat(240)}explanation-end`,
 };
 const handoffDocument = [
   "Objective",
@@ -153,7 +157,7 @@ function reply(
   let finish = "stop";
   let usage: JsonObject | undefined;
   const token =
-    /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE|TLANSI|TLZW|TLEMOJI|TLEXPLAIN|TLSAVED|TLPENDING|TLREPLACE|TLCLEAR|TLBLANKS|TLRUNNING|TLBLANKRUNNING)\b/u.exec(
+    /\b(TL1|TL2|TLPAIR|TLBOTH|TLBAD|TLLONG|TLNEWLINE|TLANSI|TLZW|TLEMOJI|TLEXPLAIN|TLSAVED|TLPENDING|TLREPLACE|TLCLEAR|TLBLANKS|TLRUNNING|TLBLANKRUNNING|TLHUGE|TLHUGECLEAR)\b/u.exec(
       lastText,
     )?.[1];
   const scripted = hasTools(body) ? script?.(body) : undefined;
@@ -547,6 +551,47 @@ test(
           }),
         );
       }),
+    ),
+);
+
+test(
+  "collapsed Task list results stay within three rows and expand to the full text",
+  { timeout: 120_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTerminal(t, {}, (terminal, send) =>
+        Effect.gen(function* () {
+          for (const [prompt, header] of [
+            ["TLHUGE", "Task list 0/1 · ● step"],
+            ["TLHUGECLEAR", "Task list cleared"],
+          ] as const) {
+            const collapsed = yield* send(
+              prompt,
+              (screen) =>
+                screen.includes(header) && screen.includes("Work recorded."),
+            );
+            const rows = collapsed.split("\n").map((row) => row.trim());
+            const start = rows.findIndex((row) => row.startsWith(header));
+            if (prompt === "TLHUGE") assert.match(rows[start] ?? "", /…$/u);
+            assert.match(rows[start + 1] ?? "", /^because why/u);
+            assert.match(rows[start + 2] ?? "", /^why.*…$/u);
+            assert.doesNotMatch(rows[start + 3] ?? "", /why/u);
+            assert.ok(!collapsed.includes("explanation-end"), collapsed);
+            const toggle = Effect.fnUntraced(function* (expanded: boolean) {
+              const after = terminal.sequence;
+              terminal.write("\x0f");
+              yield* Effect.promise(() =>
+                terminal.waitForScreen(
+                  (screen) => screen.includes("explanation-end") === expanded,
+                  { signal: t.signal, after, timeoutMs: 30_000 },
+                ),
+              );
+            });
+            yield* toggle(true);
+            yield* toggle(false);
+          }
+        }),
+      ),
     ),
 );
 

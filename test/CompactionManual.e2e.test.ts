@@ -1856,7 +1856,9 @@ test(
                 fixture.provider.enqueue({
                   kind: "held",
                   barrier: recoveryResponseBarrier,
-                  fallback: textPlan("The interrupted goal turn resumed once."),
+                  fallback: textPlan(
+                    "The interrupted goal turn resumed once. ".repeat(8),
+                  ),
                 });
                 fixture.provider.enqueue(
                   textPlan(

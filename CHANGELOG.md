@@ -9,9 +9,28 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Task list chat notices in T3 Code now show the current step beside the count and use `✓`, `◉`, and `○` instead of a tree.
 - A rejected Task list update now tells the agent every offending step number and that the saved list was unchanged.
 - The agent is told that a Task list update does not count as a goal's turn decision.
+- Each goal turn sends the goal's rules and exact objective once instead of twice, and keeps the start of the request unchanged between turns so providers can reuse their prompt cache.
+- The Task list, question, and goal tools use shorter instructions, so every model request is smaller.
+- KillerOS rereads Pi settings and personal instructions only after they change.
+- `/goal` counts only new session entries instead of rereading a long session each time.
 
 ### Fixed
 
+- The handoff credential check now catches numeric passwords such as `password: 123456`, `export API_KEY=abc`, and fields in inline JSON such as `{"password":"abc"}`. It no longer mistakes `tokenizer: enabled`, `handoffMaxTokens: default`, or a redacted value for a credential. A credential that follows a redaction marker and an escaped quote, such as `{"password":"***\"abc"}` or `export API_KEY=***\"abc`, is still caught.
+- `/handoff` now stops if the summary leaves out a saved goal's last evidence, blocker, next action, or deliverable path, or only includes it as part of other text: `app.md.bak` doesn't count as `app.md`. If the saved goal itself holds a credential, it stops before asking the model.
+- `/handoff` no longer counts a section heading as your focus. The focus must appear in the summary's content, and under `Exact next action` when there is a saved goal.
+- `/handoff` no longer refuses a saved goal or your focus because its own text looks like a role label, such as `Fixed [user] config`.
+- The credential check no longer slows down sharply on long runs of text such as `a.a.a.` or backslashes.
+- A collapsed Task list result takes at most three rows, even with long text. Expand the tool output to read all of it.
+- The footer no longer fails on a provider named `constructor` or `__proto__`.
+- Long sessions with many Task list updates spend less time preparing each model request.
+- Long sessions no longer reread the whole conversation for the Task list on each model request, or measure context after each turn while automatic compaction is off.
+- If automatic compaction fails, KillerOS tries again in your next request instead of staying off until context drops below the threshold. `/auto-compact on` also makes it try again.
+- Cancelling a request no longer starts automatic compaction, which could resume the work you cancelled.
+- Settings can be saved again after a KillerOS process crashes while clearing another crashed process's settings lock.
+- `/goal` counts only the tokens the goal's own requests used. Later requests no longer raise the total of a complete, paused, or blocked goal.
+- `/auto-compact` keeps fields it doesn't recognize inside `autoCompaction` in `killeros.json`.
+- KillerOS warns again when its settings break a second time after you fixed them.
 - After compaction, the agent still sees the saved Task list with its exact steps while any are unfinished, instead of relying on the compaction summary.
 
 ## [4.2.3] - 2026-12-18

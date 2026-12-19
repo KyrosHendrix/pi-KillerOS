@@ -33,6 +33,12 @@ const assignments: ReadonlyArray<readonly [label: string, value: string]> = [
   ["YAML password", `password: ${"correct-horse"}`],
   ["bulleted token", `* GITHUB_TOKEN: ${"value"}`],
   ["bold secret", `**client_secret**: ${"value"}`],
+  ["numeric password", "password: 123456"],
+  ["numeric API key", "API_KEY=123456"],
+  ["camel-case token", "githubAccessToken: abc123"],
+  ["joined words", "dbpassword=abc123"],
+  ["secret key", "AWS_SECRET_ACCESS_KEY: abc123"],
+  ["token named after an input", "INPUT_TOKEN: abc123"],
   ["numbered inline code", "2) `token`: fixture-only-value"],
 ];
 
@@ -109,6 +115,194 @@ test("Markdown quotes and tables cannot hide an assignment", () =>
     }),
   ));
 
+test("shell exports and inline JSON fields are credentials anywhere in a line", () => {
+  for (const text of [
+    "export API_KEY=abc",
+    "export API_KEY='abc def'",
+    "export API_KEY='`abc\\'",
+    "- `export API_KEY=abc`",
+    "The run used export API_KEY=abc && pnpm test before stopping.",
+    '{"password":"abc"}',
+    '{"user":"kai","password": "abc"}',
+    '{"password":123456}',
+    '{\n  "password": 123456,\n  "user": "kai"\n}',
+    'The request body was {"nested":{"apiKey":"abc"}} in the log.',
+    String.raw`"{\"password\":\"abc\"}"`,
+    String.raw`{"password":"\\abc"}`,
+  ])
+    assert.equal(containsLikelySecret(text), true, text);
+});
+
+test("a credential after a redaction marker and an escaped quote is still a credential", () => {
+  for (const marker of ["***", "redacted", "[REDACTED]"]) {
+    const fields = { password: `${marker}"abc` };
+    const json = JSON.stringify(fields);
+    for (const text of [
+      JSON.stringify(fields, null, 2),
+      json,
+      JSON.stringify(json),
+      JSON.stringify(JSON.stringify(json)),
+      `export API_KEY="${marker}\\"abc"`,
+      `export API_KEY='${marker}'\\''abc'`,
+      `password: "${marker}\\"abc"`,
+      `password: '${marker}''abc'`,
+    ])
+      assert.equal(containsLikelySecret(text), true, text);
+
+    const redacted = JSON.stringify({ password: marker, user: 'a "b"' });
+    for (const text of [
+      JSON.stringify({ password: marker, user: 'a "b"' }, null, 2),
+      redacted,
+      JSON.stringify(redacted),
+      JSON.stringify(JSON.stringify(redacted)),
+      `export API_KEY="${marker}"`,
+      `export API_KEY='${marker}'`,
+      `password: "${marker}"`,
+    ])
+      assert.equal(containsLikelySecret(text), false, text);
+  }
+  const quoteFirst = JSON.stringify({ password: '"abc' });
+  assert.equal(containsLikelySecret(quoteFirst), true, quoteFirst);
+  assert.equal(
+    containsLikelySecret(JSON.stringify('{"password":"","token":null}')),
+    false,
+  );
+});
+
+test("an unquoted export continues past an escape unless the quote closes surrounding text", () => {
+  for (const marker of ["***", "redacted", "[REDACTED]"]) {
+    for (const text of [
+      `export API_KEY=${marker}\\"abc`,
+      `export API_KEY=${marker}\\'abc`,
+      `export API_KEY=${marker}\\ abc`,
+      `export API_KEY=${marker}\\;abc`,
+      `export API_KEY=${marker}\\",\\"abc`,
+      `echo \\"hi\\"; export API_KEY=${marker}\\"abc`,
+      `echo \\"hi\nexport API_KEY=${marker}\\"abc`,
+      JSON.stringify({ command: `export API_KEY=${marker}\\"abc` }),
+      JSON.stringify({ command: `export API_KEY=${marker}"abc` }),
+      JSON.stringify(
+        JSON.stringify({ command: `export API_KEY=${marker}\\"abc` }),
+      ),
+    ])
+      assert.equal(containsLikelySecret(text), true, text);
+
+    const command = { command: `export API_KEY=${marker}`, user: "kai" };
+    for (const text of [
+      `export API_KEY=${marker}`,
+      `export API_KEY=${marker} && pnpm test`,
+      `export API_KEY=${marker} \\\n  && pnpm test`,
+      `- \`export API_KEY=${marker}\`, then stop`,
+      JSON.stringify(command),
+      JSON.stringify(JSON.stringify(command)),
+      JSON.stringify(JSON.stringify(command, null, 2)),
+      JSON.stringify(JSON.stringify(JSON.stringify(command))),
+      JSON.stringify(JSON.stringify([command, command])),
+    ])
+      assert.equal(containsLikelySecret(text), false, text);
+  }
+});
+
+test("a redaction marker joined to more shell text is a credential", () => {
+  for (const marker of ["***", "redacted", "[REDACTED]"]) {
+    const joined = [
+      `export API_KEY=${marker}"abc"`,
+      `export API_KEY=${marker}'abc'`,
+      `export API_KEY="${marker}"abc`,
+      `export API_KEY='${marker}'abc`,
+      `export API_KEY="${marker}""abc"`,
+      `export API_KEY="${marker}"'abc def'`,
+      `export API_KEY=""${marker}"abc"`,
+      `export API_KEY="${marker}"\\"abc`,
+    ];
+    const unclosed = JSON.stringify({ command: 'export API_KEY="}abc' });
+    for (const command of [...joined, unclosed, `API_KEY="${marker}"abc`])
+      assert.equal(containsLikelySecret(command), true, command);
+    for (const command of joined)
+      for (const text of [
+        `- \`${command}\`, then stop`,
+        `Don't run ${command} again`,
+        JSON.stringify({ command, user: "kai" }),
+        JSON.stringify(JSON.stringify({ command, user: "kai" })),
+      ])
+        assert.equal(containsLikelySecret(text), true, text);
+
+    for (const value of [marker, `"${marker}"`, `'${marker}'`]) {
+      const command = `export API_KEY=${value}`;
+      for (const text of [
+        command,
+        `${command}; echo "abc"`,
+        JSON.stringify({ script: `${command}\npnpm test` }),
+        JSON.stringify(JSON.stringify({ script: `${command}\npnpm test` })),
+        `- \`${command}\`, then \`pnpm test\``,
+        `The run used \`${command}\`/"abc"`,
+        JSON.stringify({ command, user: "kai" }),
+        JSON.stringify(JSON.stringify({ command, user: "kai" })),
+        JSON.stringify(JSON.stringify([command, "pnpm test"], null, 2)),
+      ])
+        assert.equal(containsLikelySecret(text), false, text);
+    }
+    for (const text of [
+      `They ran "export API_KEY=${marker}", then "pnpm test".`,
+      `They ran "export API_KEY=${marker}"abc`,
+      `They didn't run 'export API_KEY=${marker}', only 'pnpm test'.`,
+      `They ran "export API_KEY='${marker}'" and "pnpm test".`,
+      `They ran export API_KEY="${marker}".`,
+      `They ran it (export API_KEY="${marker}").`,
+      `<code>export API_KEY="${marker}"</code>`,
+      `They ran export API_KEY="", then stopped.`,
+      `bash -c "\nexport API_KEY=${marker}"`,
+    ])
+      assert.equal(containsLikelySecret(text), false, text);
+  }
+});
+
+test("URL credentials are recognized only after a valid scheme", () => {
+  for (const text of [
+    "postgres://deploy:hunter2@db.example.test/app",
+    "git+ssh://deploy:hunter2@example.test/repo.git",
+    "HTTPS://deploy:hunter2@example.test",
+    "1.https://deploy:hunter2@example.test",
+    "see(https://deploy:hunter2@example.test)",
+  ])
+    assert.equal(containsLikelySecret(text), true, text);
+  for (const text of [
+    "://deploy:hunter2@example.test",
+    "1://deploy:hunter2@example.test",
+    "https://example.test:8080/@scope",
+  ])
+    assert.equal(containsLikelySecret(text), false, text);
+});
+
+for (const { unit, suffix = "" } of [
+  { unit: "\\" },
+  { unit: "a." },
+  { unit: "a-" },
+  { unit: "a://" },
+  { unit: 'export API_KEY=***\\" ' },
+  { unit: 'export API_KEY="***" ' },
+  { unit: "max_", suffix: "password=***" },
+  { unit: "max_", suffix: "session_tokens=abc" },
+])
+  test(`scan time grows linearly with repeated ${JSON.stringify(unit)} before ${JSON.stringify(suffix)}`, () => {
+    const fastest = (length: number): number => {
+      const text = repeat(unit, length / unit.length) + suffix;
+      return Math.min(
+        ...Array.from({ length: 5 }, () => {
+          const start = performance.now();
+          assert.equal(containsLikelySecret(text), false);
+          return performance.now() - start;
+        }),
+      );
+    };
+    const small = fastest(20_000);
+    const large = fastest(160_000);
+    assert.ok(
+      large < Math.max(small, 1) * 24,
+      `8x the input took ${small.toFixed(2)} ms, then ${large.toFixed(2)} ms`,
+    );
+  });
+
 test("the category names the kind of match, never the value", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -148,6 +342,21 @@ test("near misses and ordinary handoff prose are not credentials", () =>
         "- Token: refresh rotation added in auth.ts",
         "- `secretName`: references the vault entry, not the value",
         "handoffMaxTokens: 8192",
+        "handoffMaxTokens: default",
+        "max_output_tokens: auto",
+        "tokenizer: enabled",
+        "tokenBudget: 4000",
+        "tokens: 4,000",
+        "passwordMinLength: 12",
+        "session_token_ttl=3600",
+        "max_new_session_tokens=auto",
+        "minimum_tokens: auto",
+        "secretary: Jane",
+        '{"maxTokens":8192,"input_tokens":12,"tokenizer":"enabled"}',
+        '{"password":"","token":null}',
+        '{"password":"[REDACTED]"}',
+        "export API_KEY=[REDACTED]",
+        "export MAX_TOKENS=8192",
         "| Setting | Meaning |\n| --- | --- |\n| handoffMaxTokens | output budget for the summary |",
       ];
       for (const text of ordinary)

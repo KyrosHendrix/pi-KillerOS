@@ -567,7 +567,8 @@ test(
             "status",
             "Automatic compaction: off (threshold 15%)",
           );
-          seed({ enabled: true, percentRemaining: 12.5 });
+          const future = { other: 42, nested: { kept: true } };
+          seed({ ...future, enabled: true, percentRemaining: 12.5 });
           const mutations = [
             {
               argument: " off ",
@@ -617,7 +618,7 @@ test(
               JSON.parse(readFileSync(fixture.settings, "utf8")),
               {
                 ...retained,
-                autoCompaction: { enabled, percentRemaining },
+                autoCompaction: { ...future, enabled, percentRemaining },
               },
             );
           }

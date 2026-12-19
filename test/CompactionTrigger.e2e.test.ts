@@ -4,6 +4,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { watch, type FSWatcher } from "node:fs";
@@ -351,6 +354,7 @@ export default function observeCompaction(pi) {
         tokensBefore: event.preparation.tokensBefore,
       } };
     }
+    if (action === "cancel") return { cancel: true };
     if (action === "cancel-on-abort") {
       if (!event.signal.aborted) await new Promise((resolve) => event.signal.addEventListener("abort", resolve, { once: true }));
       record("compaction_cancel_signal", { aborted: event.signal.aborted });
@@ -2803,6 +2807,237 @@ test(
           }),
         );
       }),
+    ),
+);
+
+const withTriggerFixture = (
+  t: TestContext,
+  label: string,
+  compactActions: string[],
+  body: (fixture: RpcFixture) => Effect.Effect<void>,
+) =>
+  Effect.gen(function* () {
+    const fixture = yield* startRpcFixture({
+      label,
+      percentRemaining: 15,
+      reserveTokens: 1,
+      keepRecentTokens: 1,
+      compactActions,
+      signal: t.signal,
+    });
+    const outcome = yield* Effect.exit(body(fixture));
+    const evidence = captureFailureEvidence([fixture]);
+    fixture.provider.releaseAll();
+    const errors = [
+      ...(Exit.isFailure(outcome) ? [Cause.squash(outcome.cause)] : []),
+      ...(yield* closeFixture(fixture)),
+      ...(yield* removeFixture(fixture)),
+    ];
+    if (errors.length > 0)
+      yield* reportFailure({
+        scenarioId: label,
+        message: `${label} failed or did not clean up naturally`,
+        errors,
+        evidence,
+        details: {},
+      });
+  });
+
+test(
+  "failed automatic compaction runs again in the next request and after /auto-compact on",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-retry-after-failure",
+        ["cancel", "cancel", "custom"],
+        (fixture) =>
+          Effect.gen(function* () {
+            for (const attempt of [1, 2]) {
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "Context is nearly full.",
+                usageTokens: 99_000,
+              });
+              const cursor = yield* submitRpcPrompt(
+                fixture,
+                `Request ${attempt} fails to compact.`,
+              );
+              yield* waitForNotification(
+                fixture,
+                cursor,
+                (message) =>
+                  message ===
+                  "Automatic compaction failed: Compaction cancelled",
+                "compaction failure",
+                "error",
+              );
+              yield* waitForSettlements(fixture, cursor, 1, "failed request");
+              assert.equal(
+                probeCount(fixture, "session_before_compact"),
+                attempt,
+                "Each request makes one attempt",
+              );
+            }
+            for (const setting of ["off", "on"])
+              yield* submitRpcPrompt(
+                fixture,
+                `/auto-compact ${setting}`,
+                "handled",
+              );
+            for (const usageTokens of [99_000, 10_000])
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "Continue.",
+                usageTokens,
+              });
+            const cursor = yield* submitRpcPrompt(
+              fixture,
+              "The next request compacts.",
+            );
+            yield* waitForSettlements(
+              fixture,
+              cursor,
+              2,
+              "successful retry and continuation",
+            );
+            assert.equal(probeCount(fixture, "session_before_compact"), 3);
+            assert.equal(
+              compactionEntries(yield* getRpcEntries(fixture)).length,
+              1,
+            );
+          }),
+      ),
+    ),
+);
+
+test(
+  "each separate settings failure is reported once",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(t, "compaction-settings-episodes", [], (fixture) =>
+        Effect.gen(function* () {
+          const settings = path.join(fixture.agent, "killeros.json");
+          const valid = readFileSync(settings, "utf8");
+          const reports = observeRpcRecords(
+            fixture,
+            fixture.rpc.currentSequence,
+          );
+          for (const contents of [
+            "{broken",
+            "{broken",
+            valid,
+            "{broken",
+            "{broken",
+          ]) {
+            writeFileSync(settings, contents);
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "Settled.",
+              usageTokens: 1_000,
+            });
+            const cursor = yield* submitRpcPrompt(fixture, "Run a request.");
+            yield* waitForSettlements(fixture, cursor, 1, "settings episode");
+          }
+          assert.equal(
+            reports
+              .stop()
+              .filter(
+                (entry) =>
+                  entry.method === "notify" &&
+                  typeof entry.message === "string" &&
+                  entry.message.startsWith(
+                    "Automatic compaction settings could not be read:",
+                  ),
+              ).length,
+            2,
+          );
+        }),
+      ),
+    ),
+);
+
+test(
+  "automatic compaction follows Pi settings edits after they were reused",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-live-pi-settings",
+        ["cancel", "cancel", "cancel"],
+        (fixture) =>
+          Effect.gen(function* () {
+            const settings = path.join(fixture.agent, "settings.json");
+            const projectSettings = path.join(
+              fixture.project,
+              ".pi",
+              "settings.json",
+            );
+            const contents = (reserveTokens: number, enabled = true) =>
+              JSON.stringify({
+                cacheWarming: "off",
+                compaction: { enabled, reserveTokens, keepRecentTokens: 1 },
+                retry: { enabled: false },
+              });
+            const expectAttempts = Effect.fnUntraced(function* (
+              attempts: number,
+              label: string,
+            ) {
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "Half of the context is used.",
+                usageTokens: 50_000,
+              });
+              const cursor = yield* submitRpcPrompt(fixture, label);
+              yield* waitForSettlements(fixture, cursor, 1, label);
+              assert.equal(
+                probeCount(fixture, "session_before_compact"),
+                attempts,
+                label,
+              );
+            });
+            const waitUntilOld = Effect.gen(function* () {
+              while (Date.now() - statSync(settings).ctimeMs < 2_200)
+                yield* Effect.sleep(50);
+            });
+            const reuse = Effect.fnUntraced(function* (
+              attempts: number,
+              label: string,
+            ) {
+              yield* waitUntilOld;
+              yield* expectAttempts(attempts, `${label}: first read`);
+              yield* expectAttempts(attempts, `${label}: reused read`);
+            });
+
+            writeFileSync(settings, contents(10_000));
+            const modified = new Date("2026-01-01T00:00:00Z");
+            utimesSync(settings, modified, modified);
+            yield* reuse(0, "low reserve");
+            writeFileSync(settings, contents(90_000));
+            utimesSync(settings, modified, modified);
+            yield* waitUntilOld;
+            yield* expectAttempts(
+              1,
+              "same-size edit with its old modified time",
+            );
+
+            writeFileSync(settings, contents(10_000));
+            yield* reuse(1, "restored reserve");
+            mkdirSync(path.dirname(projectSettings), { recursive: true });
+            writeFileSync(projectSettings, contents(90_000));
+            yield* expectAttempts(2, "new project settings");
+            rmSync(projectSettings);
+            yield* expectAttempts(2, "deleted project settings");
+
+            writeFileSync(settings, "{broken");
+            yield* expectAttempts(2, "broken settings use Pi defaults");
+            writeFileSync(settings, contents(90_000));
+            yield* expectAttempts(3, "repaired settings");
+          }),
+      ),
     ),
 );
 

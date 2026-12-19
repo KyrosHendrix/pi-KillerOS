@@ -860,6 +860,10 @@ pi.registerProvider(${JSON.stringify(unsafeProvider)}, {
   models: [{ id: ${JSON.stringify(unsafeModelId)}, name: "\\u001b]2;owned\\u0007\\u001b[31m\\u001b[0m", reasoning: false,
     input: ["text"], contextWindow: 1000000, maxTokens: 2000, cost }],
 });
+for (const id of ["constructor", "__proto__"]) pi.registerProvider(id, {
+  baseUrl: "http://127.0.0.1:1/controls", api: "openai-completions", apiKey: "footer-controls-fixture-only",
+  models: [simpleModel("inherited-" + id, "inherited-" + id, 1000000)],
+});
 pi.registerCommand("footer-controls", {
   description: "Select the control-character fixture through Pi's public model API",
   handler: async (_args, ctx) => {
@@ -1549,6 +1553,16 @@ test(
               provider: "future_provider",
               id: "future-model",
               label: "future-model future provider",
+            },
+            {
+              provider: "constructor",
+              id: "inherited-constructor",
+              label: "inherited-constructor constructor",
+            },
+            {
+              provider: "__proto__",
+              id: "inherited-__proto__",
+              label: "inherited-__proto__ proto",
             },
             {
               provider: "deepseek",

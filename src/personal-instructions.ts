@@ -7,18 +7,50 @@ import {
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { Effect } from "effect";
-import { readUnlinkedFileEffect } from "./file-identity.ts";
+import { fileStamp, readUnlinkedFileEffect } from "./file-identity.ts";
 
 const PERSONAL_INSTRUCTIONS_FILE = "AGENTS.local.md";
 const PERSONAL_INSTRUCTIONS_LIMIT = 32 * 1024;
 
-const readBoundedTextEffect = Effect.fnUntraced(
-  function* (filePath: string) {
-    const { content, truncated } = yield* readUnlinkedFileEffect(
-      filePath,
-      PERSONAL_INSTRUCTIONS_LIMIT,
-    );
-    const text = new StringDecoder("utf8").write(content);
+interface UnlinkedFileContent {
+  readonly text: string;
+  readonly truncated: boolean;
+}
+
+type InstructionsCache = Map<
+  string,
+  { readonly stamp: string; readonly content: UnlinkedFileContent }
+>;
+
+const readContentEffect = Effect.fnUntraced(function* (
+  cache: InstructionsCache,
+  filePath: string,
+) {
+  const readStamp = Effect.try({
+    try: () =>
+      fileStamp(lstatSync(filePath, { bigint: true, throwIfNoEntry: false })),
+    catch: (cause) => cause,
+  });
+  const stamp = yield* readStamp;
+  const cached = cache.get(filePath);
+  if (stamp !== undefined && cached?.stamp === stamp) return cached.content;
+  cache.delete(filePath);
+  const file = yield* readUnlinkedFileEffect(
+    filePath,
+    PERSONAL_INSTRUCTIONS_LIMIT,
+  );
+  const content: UnlinkedFileContent = {
+    text: new StringDecoder("utf8").write(file.content),
+    truncated: file.truncated,
+  };
+  if (stamp !== undefined && (yield* readStamp) === stamp)
+    cache.set(filePath, { stamp, content });
+  return content;
+});
+
+const readLocalTextEffect = Effect.fnUntraced(
+  function* (cache: InstructionsCache, filePath: string) {
+    const { text, truncated } = yield* readContentEffect(cache, filePath);
     if (!text.trim()) return undefined;
     return truncated
       ? `${text}\n\n[Personal instructions truncated by KillerOS]`
@@ -40,7 +72,7 @@ function pathInside(root: string, candidate: string): boolean {
 }
 
 const readImportedTextEffect = Effect.fnUntraced(
-  function* (filePath: string) {
+  function* (cache: InstructionsCache, filePath: string) {
     const allowedPath = path.resolve(getAgentDir());
     const requestedPath = path.resolve(filePath);
     if (!pathInside(allowedPath, requestedPath)) return undefined;
@@ -67,21 +99,18 @@ const readImportedTextEffect = Effect.fnUntraced(
       if (symbolicLink) return undefined;
     }
 
-    const { content, truncated } = yield* readUnlinkedFileEffect(
-      requestedPath,
-      PERSONAL_INSTRUCTIONS_LIMIT,
-    );
-    if (truncated) return undefined;
-    const text = new StringDecoder("utf8").write(content);
-    return text.trim() ? text : undefined;
+    const { text, truncated } = yield* readContentEffect(cache, requestedPath);
+    return !truncated && text.trim() ? text : undefined;
   },
   Effect.catchCause(() => Effect.succeed(undefined)),
 );
 
 const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
+  cache: InstructionsCache,
   cwd: string,
 ) {
-  const local = yield* readBoundedTextEffect(
+  const local = yield* readLocalTextEffect(
+    cache,
     path.join(cwd, PERSONAL_INSTRUCTIONS_FILE),
   );
   if (!local) return undefined;
@@ -94,7 +123,7 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
       requestedPath.startsWith("~/") || requestedPath.startsWith("~\\")
         ? path.join(os.homedir(), requestedPath.slice(2))
         : path.resolve(cwd, requestedPath);
-    const imported = yield* readImportedTextEffect(importedPath);
+    const imported = yield* readImportedTextEffect(cache, importedPath);
     if (!imported) return undefined;
     content = imported;
   }
@@ -102,9 +131,18 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
 });
 
 export function registerPersonalInstructions(pi: ExtensionAPI): void {
+  const cache: InstructionsCache = new Map();
+  const clearCache = (): void => cache.clear();
+  pi.on("session_start", clearCache);
+  pi.on("session_shutdown", clearCache);
   pi.on("before_agent_start", (event, ctx) => {
-    if (!ctx.isProjectTrusted()) return;
-    const personal = Effect.runSync(resolvePersonalInstructionsEffect(ctx.cwd));
+    if (!ctx.isProjectTrusted()) {
+      clearCache();
+      return;
+    }
+    const personal = Effect.runSync(
+      resolvePersonalInstructionsEffect(cache, ctx.cwd),
+    );
     if (!personal) return;
     return {
       systemPrompt: [event.systemPrompt, "", personal].join("\n"),

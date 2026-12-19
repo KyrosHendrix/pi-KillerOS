@@ -9,11 +9,177 @@ const TOKEN_PATTERNS = [
   /\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{20,255}\b/u,
   /\bsk_live_[A-Za-z0-9]{16,255}\b/u,
   /\bxox[baprs]-[A-Za-z0-9-]{10,255}\b/u,
-  /\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/iu,
+  /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/iu,
 ] as const;
 
-const CREDENTIAL_ASSIGNMENT_LINE_PATTERN =
-  /^[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?(?:\*\*|`)?["']?[\w.-]*(?:api_key|apikey|password|passwd|secret|token)[\w.-]*["']?(?:\*\*|`)?[\t ]*(?:=|:)(?:\*\*|`)?[\t ]*(?:"[^"\r\n]+"|'[^'\r\n]+'|(?!\d+(?:[.,]\d+)*[\t ]*(?:#[^\r\n]*)?\r?$)[^\s#"'][^\s]*[\t ]*(?:#[^\r\n]*)?\r?$)/imu;
+const LINE_ASSIGNMENT_PATTERN =
+  /^[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?(?:\*\*|`)?["']?(?<key>[\w.-]+)["']?(?:\*\*|`)?[\t ]*[=:](?:\*\*|`)?[\t ]*(?:(?:"(?<double>[^"\r\n]+)"|'(?<single>(?:'(?:\\')?'|[^'\r\n])+)')(?<joined>[\w"'$])?|(?<bare>[^\s#"'][^\s]*)[\t ]*(?:#[^\r\n]*)?\r?$)/gmu;
+const SHELL_EXPORT_PATTERN = /\bexport[\t ]+(?<key>\w+)=/gu;
+const JSON_FIELD_PATTERN =
+  /"(?<key>[\w.-]+)\\*"\s*:\s*(?:(?<escape>\\*)"(?!\k<escape>")(?<double>[^"\r\n]+)|(?<bare>-?\d[\w.+-]*))/gu;
+const ASSIGNMENT_PATTERNS = [
+  LINE_ASSIGNMENT_PATTERN,
+  JSON_FIELD_PATTERN,
+] as const;
+
+const CREDENTIAL_NAME_PATTERN =
+  /api_?key|password(?!less)|passwd|secret(?!ar)|token(?!i[sz])/u;
+const PLURAL_CREDENTIAL_PATTERN =
+  /(?:api_?key|password|passwd|secret|token)s(?:_|$)/u;
+const SETTING_NAME_PATTERN =
+  /(?:^|_)(?:max|min)(?:imum)?_?token$|tokens$(?<=(?:^|_)(?:max|min)(?:imum)?_?(?:[a-z]+_)*tokens)|(?:^|_)(?:input|output|total|cached?|context|reserved?|remaining|used)_?tokens$|(?:^|_)(?:length|size|limit|count|budget|ttl|timeout|expiry|expires(?:_in)?|age|(?:day|hour|minute|second)s?|interval|usage|window|threshold|retries|attempts|percent|rate|rounds|capacity|version|type)$/u;
+const NUMBER_PATTERN = /^-?\d+(?:[.,_]\d+)*[`,]*$/u;
+const REDACTED_PATTERN =
+  /^(?:[[<(]?redacted[\])>]?|\*+)[`,]*(?<trailing>\\*)$/iu;
+
+function credentialName(key: string): string | undefined {
+  const name = key
+    .replace(/([a-z0-9])([A-Z])|([A-Z])(?=[A-Z][a-z])/gu, "$1$3_$2")
+    .replace(/[.-]+/gu, "_")
+    .toLowerCase();
+  return CREDENTIAL_NAME_PATTERN.test(name) && !SETTING_NAME_PATTERN.test(name)
+    ? name
+    : undefined;
+}
+
+function isCountValue(name: string, bare: string): boolean {
+  return NUMBER_PATTERN.test(bare) && PLURAL_CREDENTIAL_PATTERN.test(name);
+}
+
+function isCredentialAssignment(
+  groups: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const { key = "", bare, escape = "", joined } = groups;
+  const name = credentialName(key);
+  if (name === undefined) return false;
+  const value = bare ?? groups.double ?? groups.single ?? "";
+  const trailing = REDACTED_PATTERN.exec(value)?.groups?.trailing;
+  if (trailing !== undefined) {
+    const continuesPastQuote =
+      bare === undefined &&
+      (joined !== undefined || trailing.length > escape.length);
+    return continuesPastQuote;
+  }
+  return bare === undefined || !isCountValue(name, bare);
+}
+
+function closingQuoteEnd(
+  text: string,
+  start: number,
+  quote: string,
+): number | undefined {
+  const depth = quote.length - 1;
+  const pattern = /(?<escape>\\*)(?<mark>["'`])|\\+|[\r\n]/gu;
+  pattern.lastIndex = start;
+  for (
+    let match = pattern.exec(text);
+    match !== null;
+    match = pattern.exec(text)
+  ) {
+    if (/[\r\n]/u.test(match[0])) return undefined;
+    const { escape = "", mark } = match.groups ?? {};
+    if (
+      mark === quote.at(-1) &&
+      (quote === "'" || escape.length % (2 * depth + 2) === depth)
+    )
+      return pattern.lastIndex;
+  }
+  return undefined;
+}
+
+function shellWord(
+  text: string,
+  start: number,
+  openQuotes: ReadonlySet<string>,
+): string {
+  const pattern = /\\*["'`]|\\+(?:[\t ;&|](?=[^\s;&|]))?|[^\s;&|\\"'`]+/uy;
+  const emptyValue = /[,.;:)}\]]*(?:\s|$)/uy;
+  const wrappers = [...openQuotes];
+  let end = start;
+  let quotedEnd = start;
+  pattern.lastIndex = start;
+  for (
+    let match = pattern.exec(text);
+    match !== null;
+    match = pattern.exec(text)
+  ) {
+    const [token] = match;
+    const next = text.charAt(pattern.lastIndex);
+    if (/["'`]$/u.test(token)) {
+      const open = openQuotes.has(token);
+      if (token === "`" || (open && end > start)) break;
+      const literal =
+        token.length > 1 &&
+        !wrappers.some((quote) => quote.length < token.length);
+      const closed = literal
+        ? undefined
+        : closingQuoteEnd(text, pattern.lastIndex, token);
+      emptyValue.lastIndex = pattern.lastIndex;
+      if (
+        closed === undefined &&
+        !literal &&
+        end === start &&
+        emptyValue.test(text)
+      )
+        break;
+      if (closed !== undefined) {
+        pattern.lastIndex = closed;
+        quotedEnd = closed;
+      }
+    } else if (
+      /^\\+$/u.test(token) &&
+      /[nrt]/u.test(next) &&
+      wrappers.some((quote) => quote.length === token.length)
+    )
+      break;
+    end = pattern.lastIndex;
+    if (quotedEnd === end && /[<>()]/u.test(text.charAt(end))) break;
+  }
+  return quotedEnd > start && /^[,.:!?\]}]*$/u.test(text.slice(quotedEnd, end))
+    ? text.slice(start, quotedEnd)
+    : text.slice(start, end);
+}
+
+function hasCredentialExport(text: string): boolean {
+  const openQuotes = new Set<string>();
+  let cursor = 0;
+  for (const { index, groups, 0: assignment } of text.matchAll(
+    SHELL_EXPORT_PATTERN,
+  )) {
+    const prefix = text.slice(cursor, index);
+    for (const { index: at, 0: token } of prefix.matchAll(
+      /\\+["'`]?|["'`]|\n/gu,
+    )) {
+      const apostrophe = token === "'" && /\w/u.test(prefix.charAt(at - 1));
+      if (token === "\n") openQuotes.clear();
+      else if (
+        !openQuotes.delete(token) &&
+        !apostrophe &&
+        !token.endsWith("\\")
+      )
+        openQuotes.add(token);
+    }
+    cursor = index;
+    const name = credentialName(groups?.key ?? "");
+    if (name === undefined) continue;
+    const word = shellWord(text, index + assignment.length, openQuotes);
+    const value = word.replace(/[\\"'`]+/gu, "");
+    if (value && !REDACTED_PATTERN.test(value) && !isCountValue(name, word))
+      return true;
+  }
+  return false;
+}
+
+function hasCredentialAssignment(text: string): boolean {
+  return (
+    hasCredentialExport(text) ||
+    ASSIGNMENT_PATTERNS.some((pattern) =>
+      [...text.matchAll(pattern)].some(({ groups }) =>
+        isCredentialAssignment(groups ?? {}),
+      ),
+    )
+  );
+}
 
 export type SecretCategory =
   | "a recognized credential"
@@ -28,8 +194,7 @@ export function likelySecretCategory(text: string): SecretCategory | undefined {
       /^[\t ]*\|[\t ]*([^|\r\n]+?)[\t ]*\|[\t ]*([^|\r\n]+?)[\t ]*\|/gmu,
       "$1: $2\n",
     );
-  return CREDENTIAL_ASSIGNMENT_LINE_PATTERN.test(text) ||
-    CREDENTIAL_ASSIGNMENT_LINE_PATTERN.test(assignments)
+  return hasCredentialAssignment(text) || hasCredentialAssignment(assignments)
     ? "a key: value line that names a password, token, secret, or API key"
     : undefined;
 }

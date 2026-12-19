@@ -8,33 +8,28 @@ import { Type, type Static } from "typebox";
 import { BoundedText } from "./bounded-text.ts";
 import {
   createCustomInputHistory,
-  FILTER_QUERY_MAX_BYTES,
-  FILTER_QUERY_MAX_CHARACTERS,
   MultipleResultText,
   oneLine,
-  openQuestionUiEffect,
   type DisplayOption,
-  type QuestionUiError,
 } from "./question-ui.ts";
+import type { QuestionUiError } from "./question-dialog.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 const OptionSchema = Type.Object({
   label: Type.String({
     minLength: 1,
     maxLength: 200,
-    description: "Display label for the option",
   }),
   description: Type.Optional(
     Type.String({
       maxLength: 500,
-      description: "Optional detail shown for the selected option",
+      description: "Detail shown for the selected option",
     }),
   ),
   preview: Type.Optional(
     Type.String({
       maxLength: 8_000,
-      description:
-        "Optional markdown proposal preview shown for the selected option",
+      description: "Markdown preview shown for the selected option",
     }),
   ),
 });
@@ -43,12 +38,10 @@ const QuestionParams = Type.Object({
   question: Type.String({
     minLength: 1,
     maxLength: 1_000,
-    description: "The question to ask the user",
   }),
   options: Type.Array(OptionSchema, {
     minItems: 1,
     maxItems: 9,
-    description: "Between 1 and 9 options for the user to choose from",
   }),
   mode: Type.Optional(
     Type.Enum(["single", "multiple"], {
@@ -61,7 +54,7 @@ const QuestionParams = Type.Object({
       minimum: 1,
       maximum: 10,
       description:
-        "Minimum answers required in multiple mode; defaults to 1. Single mode accepts only an explicit 1/1 bounds pair",
+        "For multiple mode; defaults to 1. In single mode, omit both bounds or set both to 1",
     }),
   ),
   maxSelections: Type.Optional(
@@ -69,13 +62,13 @@ const QuestionParams = Type.Object({
       minimum: 1,
       maximum: 10,
       description:
-        "Maximum answers allowed in multiple mode; defaults to all options plus one custom answer. Single mode accepts only an explicit 1/1 bounds pair",
+        "For multiple mode; defaults to all options plus one custom answer",
     }),
   ),
 });
 
 const CHAT_QUESTION_FALLBACK =
-  "Interactive questions are unavailable in this mode. Ask the user only when a decision truly requires their input: end your reply with one short question that lists the concrete options. Otherwise proceed and state any assumption you made.";
+  "Interactive questions are unavailable in this mode. Ask the user only when a decision truly requires their input: end your reply with one short question that lists the options. Otherwise proceed and state your assumptions.";
 
 type QuestionParamsValue = Static<typeof QuestionParams>;
 
@@ -213,19 +206,24 @@ export function registerQuestionTool(pi: ExtensionAPI): void {
 
     const pending = new AbortController();
     pendingQuestions.add(pending);
-    const result = yield* openQuestionUiEffect({
-      ctx,
-      signal: signal
-        ? AbortSignal.any([signal, pending.signal])
-        : pending.signal,
-      question,
-      options,
-      mode,
-      minSelections,
-      maxSelections,
-      customInputHistory: history.entries,
-      rememberCustomInput: history.remember,
-    }).pipe(
+    const result = yield* Effect.promise(
+      () => import("./question-dialog.ts"),
+    ).pipe(
+      Effect.flatMap(({ openQuestionUiEffect }) =>
+        openQuestionUiEffect({
+          ctx,
+          signal: signal
+            ? AbortSignal.any([signal, pending.signal])
+            : pending.signal,
+          question,
+          options,
+          mode,
+          minSelections,
+          maxSelections,
+          customInputHistory: history.entries,
+          rememberCustomInput: history.remember,
+        }),
+      ),
       Effect.ensuring(
         Effect.sync(() => {
           pendingQuestions.delete(pending);
@@ -317,12 +315,13 @@ export function registerQuestionTool(pi: ExtensionAPI): void {
   const questionTool: ToolDefinition<typeof QuestionParams, QuestionDetails> = {
     name: "question",
     label: "Question",
-    description: `Ask one interactive multiple-choice question. Provide 1-9 concise options. Single-select is the default; opt into bounded multi-select with mode "multiple". The user can filter options or type a custom answer. Filter queries are limited to ${FILTER_QUERY_MAX_CHARACTERS.toLocaleString()} characters and ${FILTER_QUERY_MAX_BYTES.toLocaleString()} bytes.`,
+    description:
+      'Ask one multiple-choice question. Single-select is the default; mode "multiple" allows bounded multi-select. The user can always type a custom answer.',
     promptSnippet:
-      "Ask the user one multiple-choice question when a decision is required to proceed",
+      "Ask the user one multiple-choice question when a decision is required",
     promptGuidelines: [
-      "Use question only when user input is required to choose between concrete alternatives; do not use question for rhetorical or optional follow-up prompts.",
-      "Use multiple mode only when the user may need to choose more than one answer; ordinary either/or decisions remain single-select.",
+      "Use question only when user input is required to choose between concrete alternatives, never for rhetorical or optional follow-ups.",
+      "Use question multiple mode only when more than one answer may apply.",
     ],
     parameters: QuestionParams,
     exposure: "model-only",
