@@ -56,7 +56,11 @@ type TerminalOwner = {
 type OwnedProcess = RpcOwner | TerminalOwner;
 type Gate = {
   label: string;
-  expectedOperation: "linkSync" | "readFileSync" | "process.kill";
+  expectedOperation:
+    | "linkSync"
+    | "readFileSync"
+    | "process.kill"
+    | "renameSync";
   acknowledgmentPath: string;
   releasePath: string;
   token: string;
@@ -147,6 +151,19 @@ if (mode === "link-gate") {
       waitForRelease();
     }
     return originalLinkSync(source, destination);
+  };
+  syncBuiltinESMExports();
+}
+
+if (mode === "recovery-gate") {
+  let gated = false;
+  fs.renameSync = function (source, destination) {
+    if (!gated && lockPath && ackPath && samePath(source, lockPath)) {
+      gated = true;
+      writeJsonFile(ackPath, { pid: process.pid, operation: "renameSync" });
+      waitForRelease();
+    }
+    return originalRenameSync(source, destination);
   };
   syncBuiltinESMExports();
 }
@@ -1521,6 +1538,142 @@ test(
             providerFaults: provider?.faults.slice(0, 8) ?? [],
             processes: processSnapshot(owners),
           },
+        });
+      }),
+    ),
+);
+
+test(
+  "Settings writers recover after another process exits while recovering a dead lock",
+  { timeout: 180_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-settings-recovery-",
+          ),
+        );
+        const agentDirectory = path.join(directory, "agent");
+        const owners: OwnedProcess[] = [];
+        const gates: Gate[] = [];
+        let provider: ProviderProbe | undefined;
+        const body = Effect.gen(function* () {
+          provider = yield* createProviderProbe();
+          const settingsPath = writePiConfiguration(
+            agentDirectory,
+            provider.baseUrl,
+            {
+              futureSetting: "keep",
+              autoCompaction: { enabled: true, percentRemaining: 40 },
+            },
+          );
+          const extensionPath = writeExternalIoExtension(directory);
+          const deadPid = createExitedPidChild({
+            home: path.join(directory, "dead-home"),
+            agentDirectory: path.join(directory, "dead-agent"),
+            cwd: directory,
+          });
+          writeFileSync(
+            `${settingsPath}.lock`,
+            JSON.stringify({ pid: deadPid }),
+          );
+          mkdirSync(`${settingsPath}.lock.recovery`);
+          const startWriter = (label: string, gate?: Gate) => {
+            const home = path.join(directory, `${label}-home`);
+            const project = path.join(directory, label);
+            mkdirSync(home);
+            mkdirSync(project, { recursive: true });
+            const owner = makeRpcOwner({
+              label,
+              home,
+              project,
+              agentDirectory,
+              sessionPath: path.join(project, "session.jsonl"),
+              extensionPath,
+              readinessPath: path.join(project, "ready.json"),
+              additionalEnvironment: gate
+                ? gateEnvironment(gate, "recovery-gate", settingsPath)
+                : {},
+            });
+            owners.push(owner);
+            return owner;
+          };
+          const crashingProject = path.join(directory, "crashing");
+          mkdirSync(crashingProject);
+          const gate = makeGate(crashingProject, "crashing", "renameSync");
+          gates.push(gate);
+          const crashing = startWriter("crashing", gate);
+          const survivors = [startWriter("first"), startWriter("second")];
+          yield* Effect.all(
+            [crashing, ...survivors].map((owner) =>
+              initializeRpc(owner, t.signal),
+            ),
+            { concurrency: "unbounded" },
+          );
+
+          const abandoned = beginRpcCommand(
+            crashing,
+            "/auto-compact 99",
+            t.signal,
+          );
+          yield* waitForGate(gate, crashing, t.signal);
+          crashing.intentionalKill = true;
+          process.kill(crashing.pid, "SIGKILL");
+          yield* closeOwnedProcess(crashing);
+          assert.equal(
+            (yield* Effect.promise(() => abandoned.response)).kind,
+            "rejected",
+          );
+
+          const [first, second] = survivors;
+          assert.ok(first && second);
+          yield* Effect.all(
+            [
+              runRpcCommand(
+                first,
+                "/auto-compact off",
+                (message) => message.startsWith("Automatic compaction: off"),
+                t.signal,
+              ),
+              runRpcCommand(
+                second,
+                "/auto-compact 70",
+                (message) =>
+                  message.startsWith("Automatic compaction threshold: 70%"),
+                t.signal,
+              ),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.deepEqual(settingsAt(settingsPath, "recovered settings"), {
+            futureSetting: "keep",
+            autoCompaction: { enabled: false, percentRemaining: 70 },
+          });
+          assert.deepEqual(
+            settingsSidecars(agentDirectory).filter(
+              (name) => !name.startsWith(`killeros.json.lock.${crashing.pid}.`),
+            ),
+            [],
+            "Only the killed writer's own temp file may remain",
+          );
+        });
+        const outcome = yield* Effect.exit(body);
+        const cleanupErrors = yield* cleanupResources({
+          gates,
+          owners,
+          provider,
+          directory,
+        });
+        yield* saveFailureIfNeeded({
+          message: "Crashed settings recovery scenario failed",
+          primaryError: Exit.isFailure(outcome)
+            ? Cause.squash(outcome.cause)
+            : undefined,
+          cleanupErrors,
+          diagnostics: { processes: processSnapshot(owners) },
         });
       }),
     ),

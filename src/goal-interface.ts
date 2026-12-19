@@ -44,14 +44,14 @@ const GoalUpdateParams = Type.Object({
     minLength: 1,
     maxLength: GOAL_EVIDENCE_LIMIT,
     description:
-      "Concrete current-turn evidence for completion, progress, or the repeated blocker. For a blocker, name what the user must provide or do to remove it",
+      "Concrete current-turn evidence. For a blocker, name what the user must provide or do to remove it",
   }),
   nextAction: Type.Optional(
     Type.String({
       minLength: 1,
       maxLength: GOAL_EVIDENCE_LIMIT,
       description:
-        "One concrete action toward the unchanged objective when status is continue",
+        "Required for continue: one concrete action toward the unchanged objective",
     }),
   ),
   blockerKey: Type.Optional(
@@ -59,7 +59,8 @@ const GoalUpdateParams = Type.Object({
       minLength: 1,
       maxLength: 120,
       pattern: GOAL_BLOCKER_KEY_PATTERN.source,
-      description: "Stable lowercase key identifying the repeated blocker",
+      description:
+        "Required for blocked: the same lowercase key for the same blocker",
     }),
   ),
 });
@@ -496,7 +497,7 @@ export function registerGoalInterface(
     name: GOAL_UPDATE_TOOL,
     label: "Goal update",
     description:
-      "Record exactly one active-goal decision: complete after verification, continue with evidence and one next action, or audit the same blocker before blocking it. During an eligible later ordinary request for a blocked goal, only verified completion of the whole unchanged objective is permitted; it does not resume work or grant turns.",
+      "Record exactly one active-goal decision: complete after verification, continue, or blocked to audit a blocker. In an eligible later ordinary request for a blocked goal, only verified completion of the whole unchanged objective is permitted; it does not resume work or grant turns.",
     parameters: GoalUpdateParams,
     exposure: "model-only",
     executionMode: "sequential",

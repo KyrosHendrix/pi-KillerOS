@@ -119,9 +119,9 @@ For a single named file like `tour.md`, KillerOS checks that Pi created it or ch
 <details>
 <summary><b>Why did Pi compact anyway, or refuse a handoff?</b></summary>
 
-`/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction.
+`/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction. If automatic compaction fails, KillerOS tries again in your next request.
 
-For `/handoff`, wait until your saved session is idle and no goal is active. If there's too little context left, run `/compact` or lower `handoffMaxTokens`. If KillerOS detects a credential in the handoff summary, it stops before creating the linked session and names the kind of match without displaying the secret.
+For `/handoff`, wait until your saved session is idle and no goal is active. If there's too little context left, run `/compact` or lower `handoffMaxTokens`. If KillerOS detects a credential in the handoff summary or the saved goal, it stops before creating the linked session and names the kind of match without displaying the secret. It also stops if the summary leaves out your focus or the saved goal's last evidence, blocker, next action, or deliverable path, or changes any of them; run `/handoff` again.
 
 </details>
 
@@ -264,7 +264,8 @@ node --test --test-force-exit --experimental-strip-types test/RepositoryContract
 | `src/handoff.ts`         | Handoff, with credential checks in `src/secret-detector.ts`. |
 | `src/worked-for.ts`      | Receipts, with check recognition in `src/checks.ts`.         |
 | `src/footer.ts`          | Session and goal status.                                     |
-| `src/shell-ui.ts`        | Header, editor, theme, and working indicator.                |
+| `src/shell-ui*.ts`       | Header, editor, theme, and working indicator.                |
+| `src/question*.ts`       | Question tool and its TUI dialog.                            |
 | `src/task-list.ts`       | Task list tool, widget, and RPC status and notice.           |
 | `src/settings.ts`        | Locked updates to `killeros.json`.                           |
 | `themes/killeros.json`   | Terminal colors.                                             |

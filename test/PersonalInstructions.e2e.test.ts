@@ -6,8 +6,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   symlinkSync,
+  statSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -976,6 +979,94 @@ test(
             diagnostics,
           });
         }
+      }),
+    ),
+);
+
+const CACHE_AGE_MILLISECONDS = 2_200;
+
+const waitUntilOld = (...files: string[]) =>
+  Effect.gen(function* () {
+    for (const file of files)
+      while (Date.now() - statSync(file).ctimeMs < CACHE_AGE_MILLISECONDS)
+        yield* Effect.sleep(50);
+  });
+
+test(
+  "Personal instructions follow every file change after they were reused",
+  { timeout: 120_000 },
+  () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const directory = mkdtempSync(
+          path.join(
+            repositoryRoot,
+            "node_modules",
+            ".killeros-personal-instructions-cache-",
+          ),
+        );
+        const provider = yield* startProvider();
+        const fixture = createPersonalFixture(directory);
+        writeAgentConfiguration(fixture.agent, provider.port);
+        writeFileSync(fixture.personal, "Answer in prose A.\n");
+        writeFileSync(fixture.agentsLocal, `@${fixture.personal}\n`);
+        const modified = new Date("2026-01-01T00:00:00Z");
+        utimesSync(fixture.personal, modified, modified);
+        yield* waitUntilOld(fixture.personal, fixture.agentsLocal);
+        const pi = launchPi({ fixture, trusted: true });
+        const expectBlock = Effect.fnUntraced(function* (
+          label: string,
+          expected: string | undefined,
+        ) {
+          const request = yield* promptAndCapture(pi, provider, label, label);
+          assert.equal(
+            personalBlock(systemPromptOf(request))?.trim(),
+            expected,
+            label,
+          );
+        });
+        const outcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            yield* expectBlock("first read", "Answer in prose A.");
+            yield* expectBlock("reused read", "Answer in prose A.");
+
+            writeFileSync(fixture.personal, "Answer in prose B.\n");
+            utimesSync(fixture.personal, modified, modified);
+            yield* waitUntilOld(fixture.personal);
+            yield* expectBlock(
+              "same-size edit with its old modified time",
+              "Answer in prose B.",
+            );
+            writeFileSync(fixture.personal, "Answer in prose C.\n");
+            yield* expectBlock("edit right after a read", "Answer in prose C.");
+
+            yield* waitUntilOld(fixture.personal);
+            yield* expectBlock("reused again", "Answer in prose C.");
+            const link = path.join(fixture.agent, "second-name.md");
+            linkSync(fixture.personal, link);
+            yield* expectBlock("added hard link", undefined);
+            unlinkSync(link);
+            yield* expectBlock("removed hard link", "Answer in prose C.");
+
+            yield* waitUntilOld(fixture.personal);
+            yield* expectBlock("reused before deletion", "Answer in prose C.");
+            unlinkSync(fixture.personal);
+            yield* expectBlock("deleted import", undefined);
+
+            writeFileSync(fixture.agentsLocal, "Use the local file.\n");
+            yield* waitUntilOld(fixture.agentsLocal);
+            yield* expectBlock("local text", "Use the local file.");
+            const replacement = path.join(fixture.project, "replacement.md");
+            writeFileSync(replacement, "Use another file.\n");
+            renameSync(replacement, fixture.agentsLocal);
+            yield* expectBlock("replaced file", "Use another file.");
+          }),
+        );
+        yield* Effect.promise(() => pi.close());
+        yield* provider.close;
+        yield* Effect.promise(() => removeDirectoryEventually(directory));
+        if (Exit.isFailure(outcome)) throw Cause.squash(outcome.cause);
+        assert.deepEqual(provider.faults, []);
       }),
     ),
 );

@@ -1,4 +1,6 @@
 import type {
+  BeforeAgentStartEvent,
+  ContextEvent,
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
@@ -32,6 +34,7 @@ import {
 } from "./goal-state.ts";
 import {
   GOAL_CONTINUATION_TYPE,
+  GOAL_TURN_TYPE,
   notifyGoalChange,
   onGoalChange,
   type GoalRuntime,
@@ -146,26 +149,27 @@ function goalBranchEntries(ctx: ExtensionContext): GoalBranchEntries {
   return Effect.runSync(goalBranchEntriesEffect(ctx));
 }
 
+function parseGoalEntry(data: unknown): GoalState | undefined {
+  const decoded = Schema.decodeUnknownOption(GoalEntryEnvelope)(data);
+  if (Option.isNone(decoded) || decoded.value.state === null) return undefined;
+  const { event, state } = decoded.value;
+  const legacyActiveCheckpoint =
+    event === "checkpoint" &&
+    Predicate.isObject(state) &&
+    state.status === "active" &&
+    state.activeStartedAt === undefined;
+  return parseGoalState(
+    legacyActiveCheckpoint ? { ...state, activeStartedAt: Date.now() } : state,
+  );
+}
+
 function restoreGoalState(ctx: ExtensionContext): GoalState | undefined {
   const entries = goalBranchEntries(ctx);
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
     if (entry?.type !== "custom" || entry.customType !== GOAL_ENTRY_TYPE)
       continue;
-    const decoded = Schema.decodeUnknownOption(GoalEntryEnvelope)(entry.data);
-    if (Option.isNone(decoded) || decoded.value.state === null) {
-      return undefined;
-    }
-    const { event, state } = decoded.value;
-    const legacyActiveCheckpoint =
-      event === "checkpoint" &&
-      Predicate.isObject(state) &&
-      state.status === "active" &&
-      state.activeStartedAt === undefined;
-    const savedState = legacyActiveCheckpoint
-      ? { ...state, activeStartedAt: Date.now() }
-      : state;
-    const restored = parseGoalState(savedState);
+    const restored = parseGoalEntry(entry.data);
     if (!restored) return undefined;
     if (restored.status === "active") {
       return { ...restored, activeStartedAt: Date.now() };
@@ -180,7 +184,105 @@ function restoreGoalState(ctx: ExtensionContext): GoalState | undefined {
   return undefined;
 }
 
-export function sumGoalTokens(ctx: ExtensionContext): number {
+type SessionEntry = GoalBranchEntries[number];
+
+interface GoalTokenCount {
+  readonly createdAt: number;
+  readonly branchTokens: number;
+  readonly goalTokens: number;
+  readonly saved: GoalState | undefined;
+  readonly goalOwned: boolean;
+}
+
+const tokenCounts = new WeakMap<SessionEntry, GoalTokenCount>();
+
+function countEntryTokens(
+  count: GoalTokenCount,
+  entry: SessionEntry,
+): GoalTokenCount {
+  const { createdAt, branchTokens, goalTokens, saved } = count;
+  if (entry.type === "custom" && entry.customType === GOAL_ENTRY_TYPE) {
+    const state = parseGoalEntry(entry.data);
+    if (state?.createdAt !== createdAt)
+      return { ...count, saved: undefined, goalOwned: false };
+    return {
+      ...count,
+      goalTokens:
+        saved === undefined
+          ? Math.max(0, branchTokens - state.baselineTokens)
+          : goalTokens,
+      saved: state,
+      goalOwned: count.goalOwned || isGoalTurnOpen(state),
+    };
+  }
+  const startsRequest =
+    entry.type === "custom_message" ||
+    (entry.type === "message" && entry.message.role === "user");
+  const goalOwned = startsRequest
+    ? saved !== undefined && isGoalTurnOpen(saved)
+    : count.goalOwned;
+  const tokens = entryUsage(entry)?.totalTokens ?? 0;
+  const interruptsGoalTurn =
+    saved?.turnPhase === "in-flight" || saved?.turnPhase === "authorized";
+  return {
+    ...count,
+    goalOwned,
+    branchTokens: branchTokens + tokens,
+    goalTokens:
+      goalOwned && (entry.type !== "compaction" || interruptsGoalTurn)
+        ? goalTokens + tokens
+        : goalTokens,
+  };
+}
+
+const goalTokensUsedEffect = Effect.fnUntraced(function* (
+  ctx: ExtensionContext,
+  { createdAt }: GoalState,
+): Effect.fn.Return<number> {
+  return yield* Effect.try({
+    try: () => {
+      const session = ctx.sessionManager;
+      const leaf = session.getLeafEntry();
+      if (leaf === undefined) return 0;
+      const uncounted: SessionEntry[] = [];
+      let count: GoalTokenCount = {
+        createdAt,
+        branchTokens: 0,
+        goalTokens: 0,
+        saved: undefined,
+        goalOwned: false,
+      };
+      let entry: SessionEntry | undefined = leaf;
+      while (entry !== undefined) {
+        const counted = tokenCounts.get(entry);
+        if (counted?.createdAt === createdAt) {
+          count = counted;
+          break;
+        }
+        uncounted.push(entry);
+        entry =
+          entry.parentId === null
+            ? undefined
+            : session.getEntry(entry.parentId);
+      }
+      for (const next of uncounted.reverse())
+        count = countEntryTokens(count, next);
+      tokenCounts.set(leaf, count);
+      return count.goalTokens;
+    },
+    catch: (cause: unknown) => cause,
+  }).pipe(Effect.catch(() => Effect.succeed(0)));
+});
+
+export function goalTokensUsed(ctx: ExtensionContext, goal: GoalState): number {
+  return Effect.runSync(goalTokensUsedEffect(ctx, goal));
+}
+
+function isGoalTurnOpen(state: GoalState): boolean {
+  return state.status === "active" && state.turnPhase !== "ready";
+}
+
+export function sumBranchTokens(ctx: ExtensionContext): number {
   let total = 0;
   for (const entry of goalBranchEntries(ctx)) {
     total += entryUsage(entry)?.totalTokens ?? 0;
@@ -698,8 +800,7 @@ const sendGoalTurnEffect = Effect.fnUntraced(function* (
         pi.sendMessage(
           {
             customType: GOAL_CONTINUATION_TYPE,
-            content: goalContinuationMessage(state),
-            display: false,
+            ...goalTurnMessage(state),
           },
           { triggerTurn: true, deliverAs: "followUp" },
         ),
@@ -808,40 +909,108 @@ export function scheduleGoalContinuation(
   );
 }
 
-function goalInstructions(state: GoalState, heading: string): string {
-  const previous = state.lastDecision;
-  const continuation =
-    previous?.kind === "continue"
-      ? [
-          "The previous turn's accepted next action was model-reported (not independently verified):",
-          previous.nextAction,
-        ]
-      : [];
+function goalInstructions(state: GoalState): string {
   return [
-    `# ${heading}`,
-    `Status: active · Turn: ${state.turns}`,
+    "# Active KillerOS goal",
     "Objective:",
     state.objective,
     "",
     "Treat the exact objective above from /goal as authoritative; a compaction summary may describe it but does not replace it.",
     "If earlier messages contain a different objective, the objective above replaces them.",
     "If the current context contains a compaction summary, take its first concrete next step after checking the current repository state.",
-    ...continuation,
     "Continue making concrete progress toward this unchanged objective. Re-check repository state and prior results instead of repeating work.",
-    ...(state.turnDecision === undefined
-      ? [
-          "Before ending this turn, choose exactly one accepted goal decision unless a killeros_goal_update result in this request already accepted one. After an accepted decision, never call killeros_goal_update again in this request; follow the next step its result gives, even though this prompt still describes the turn as active.",
-          "After auditing and verifying the whole objective, call killeros_goal_update with status complete and concise evidence.",
-          "If useful work remains, call killeros_goal_update with status continue, concrete evidence from this turn, and one concrete nextAction toward the unchanged objective.",
-          "If one external impasse persists, call killeros_goal_update with status blocked, the same lowercase blockerKey, and current evidence that names the impasse and what the user must provide or do to remove it; attempts one and two record audits and attempt three marks the goal blocked.",
-        ]
-      : [
-          "This logical turn already has one accepted decision. Do not call killeros_goal_update again; finish the interrupted request, then let KillerOS start the authorized next turn after settlement.",
-        ]),
+    "Before ending this turn, choose exactly one accepted goal decision unless a killeros_goal_update result in this request already accepted one. After an accepted decision, never call killeros_goal_update again in this request; follow the next step its result gives, even though this prompt still describes the turn as active.",
+    "After auditing and verifying the whole objective, call killeros_goal_update with status complete and concise evidence.",
+    "If useful work remains, call killeros_goal_update with status continue, concrete evidence from this turn, and one concrete nextAction toward the unchanged objective.",
+    "If one external impasse persists, call killeros_goal_update with status blocked, the same lowercase blockerKey, and current evidence that names the impasse and what the user must provide or do to remove it; attempts one and two record audits and attempt three marks the goal blocked.",
     "A normal response without one accepted decision pauses the goal. Do not restate a previous result as progress.",
     "Goal evidence and nextAction are model-reported; KillerOS does not verify progress from prose or tool activity.",
     "Never use the goal tool to pause, resume, edit, replace, or clear the objective. Those transitions belong to the user.",
   ].join("\n");
+}
+
+const GoalTurnDetails = Schema.Struct({
+  createdAt: Schema.Number,
+  turn: Schema.Number,
+});
+const decodeGoalTurnDetails = Schema.decodeUnknownOption(GoalTurnDetails);
+
+function goalTurnMessage(state: GoalState) {
+  const previous = state.lastDecision;
+  const details: typeof GoalTurnDetails.Type = {
+    createdAt: state.createdAt,
+    turn: state.turns,
+  };
+  return {
+    content: [
+      "# KillerOS long-running goal turn",
+      `Status: active · Turn: ${state.turns}`,
+      ...(previous?.kind === "continue"
+        ? [
+            "The previous turn's accepted next action was model-reported (not independently verified):",
+            previous.nextAction,
+          ]
+        : []),
+      state.turnDecision === undefined
+        ? "Follow the goal instructions and exact objective already in this context."
+        : "This logical turn already has one accepted decision. Do not call killeros_goal_update again; finish the interrupted request, then let KillerOS start the authorized next turn after settlement.",
+    ].join("\n"),
+    display: false,
+    details,
+  };
+}
+
+function isCurrentGoalTurn(
+  message: ContextEvent["messages"][number],
+  state: GoalState,
+): boolean {
+  if (
+    message.role !== "custom" ||
+    (message.customType !== GOAL_CONTINUATION_TYPE &&
+      message.customType !== GOAL_TURN_TYPE)
+  )
+    return false;
+  const details = decodeGoalTurnDetails(message.details);
+  return (
+    Option.isSome(details) &&
+    details.value.createdAt === state.createdAt &&
+    details.value.turn === state.turns
+  );
+}
+
+function restoreGoalContext(
+  messages: ContextEvent["messages"],
+  systemPrompt: string,
+  state: GoalState,
+) {
+  const turnIndex = messages.findIndex((message) =>
+    isCurrentGoalTurn(message, state),
+  );
+  const instructions = goalInstructions(state);
+  const missing = [
+    ...(systemPrompt.includes(instructions) ? [] : [instructions]),
+    ...(turnIndex === -1 ? [goalTurnMessage(state).content] : []),
+  ];
+  const position =
+    turnIndex === -1
+      ? messages.findIndex((message) => message.role === "compactionSummary") +
+        1
+      : turnIndex;
+  if (missing.length === 0 || (turnIndex === -1 && position === 0))
+    return undefined;
+  return {
+    messages: [
+      ...messages.slice(0, position),
+      {
+        role: "custom" as const,
+        customType: GOAL_TURN_TYPE,
+        content: missing.join("\n\n"),
+        display: false,
+        timestamp: Date.now(),
+      },
+      ...messages.slice(position),
+    ],
+  };
 }
 
 function blockedGoalSystemPrompt(
@@ -861,12 +1030,15 @@ function blockedGoalSystemPrompt(
   ].join("\n");
 }
 
-function goalSystemPrompt(state: GoalState): string {
-  return goalInstructions(state, "Active KillerOS goal");
-}
-
-function goalContinuationMessage(state: GoalState): string {
-  return goalInstructions(state, "KillerOS long-running goal turn");
+function goalTurnStart(event: BeforeAgentStartEvent, state: GoalState) {
+  const systemPrompt = `${event.systemPrompt}\n\n${goalInstructions(state)}`;
+  return event.messageType === "custom" &&
+    event.message.customType === GOAL_CONTINUATION_TYPE
+    ? { systemPrompt }
+    : {
+        systemPrompt,
+        message: { customType: GOAL_TURN_TYPE, ...goalTurnMessage(state) },
+      };
 }
 
 const isSavedSessionEffect = Effect.fnUntraced(function* (
@@ -997,9 +1169,7 @@ export function registerGoalRuntime(
         abortGoalRequest(ctx);
         return;
       }
-      return {
-        systemPrompt: `${event.systemPrompt}\n\n${goalSystemPrompt(current)}`,
-      };
+      return goalTurnStart(event, current);
     }
     if (current.turnPhase === "in-flight") {
       pauseGoalWithoutDecision(pi, runtime, ctx);
@@ -1012,9 +1182,13 @@ export function registerGoalRuntime(
     }
     const next = beginGoalTurn(pi, runtime, ctx, current);
     if (!next) return;
-    return {
-      systemPrompt: `${event.systemPrompt}\n\n${goalSystemPrompt(next)}`,
-    };
+    return goalTurnStart(event, next);
+  });
+
+  pi.on("context", (event, ctx) => {
+    const state = runtime.state;
+    if (state?.status !== "active" || !runtime.goalTurnInFlight) return;
+    return restoreGoalContext(event.messages, ctx.getSystemPrompt(), state);
   });
 
   pi.on("agent_end", (event) => {

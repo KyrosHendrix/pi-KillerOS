@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
+  closeSync,
+  fstatSync,
   linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmdirSync,
@@ -116,18 +119,28 @@ const lockRetryWaitEffect = Effect.sync(() =>
   ),
 );
 
-const readLockOwnerPidEffect = Effect.fnUntraced(function* (
+interface LockFile {
+  readonly pid: number;
+  readonly identity: string;
+}
+
+const readLockFileEffect = Effect.fnUntraced(function* (
   lockPath: string,
-): Effect.fn.Return<number | undefined> {
-  const parsedExit = yield* Effect.exit(
-    Effect.try({
-      try: (): unknown => JSON.parse(readFileSync(lockPath, "utf8")),
-      catch: (cause) => cause,
-    }),
-  );
-  if (Exit.isFailure(parsedExit)) return undefined;
-  const decoded = Schema.decodeUnknownOption(lockOwnerSchema)(parsedExit.value);
-  return Option.getOrUndefined(Option.map(decoded, (value) => value.pid));
+): Effect.fn.Return<LockFile | undefined> {
+  return yield* Effect.try({
+    try: () => {
+      const handle = openSync(lockPath, "r");
+      try {
+        const { ino, mtimeNs } = fstatSync(handle, { bigint: true });
+        const content: unknown = JSON.parse(readFileSync(handle, "utf8"));
+        const { pid } = Schema.decodeUnknownSync(lockOwnerSchema)(content);
+        return { pid, identity: `${ino}-${mtimeNs}` };
+      } finally {
+        closeSync(handle);
+      }
+    },
+    catch: (cause) => cause,
+  }).pipe(Effect.catch(() => Effect.succeed(undefined)));
 });
 
 const isProcessRunningEffect = Effect.fnUntraced(function* (
@@ -184,44 +197,76 @@ const moveLockAsideEffect = Effect.fnUntraced(function* (
   return true;
 });
 
-const tryRecoverDeadOwnerLockEffect = Effect.fnUntraced(function* (
+const linkLockEffect = Effect.fnUntraced(function* (
+  ownerPath: string,
   lockPath: string,
-  expectedPid: number,
 ): Effect.fn.Return<boolean, SettingsOperationError> {
-  const exclusiveRecoveryDirectory = `${lockPath}.recovery`;
-  const mkdirOutcome = yield* Effect.try({
-    try: () => mkdirSync(exclusiveRecoveryDirectory),
-    catch: (cause) => settingsOperationError(exclusiveRecoveryDirectory, cause),
+  return yield* Effect.try({
+    try: () => linkSync(ownerPath, lockPath),
+    catch: (cause) => settingsOperationError(lockPath, cause),
   }).pipe(
+    Effect.as(true),
     Effect.catchTag("SettingsOperationError", (failure) =>
       hasErrorCode(failure.cause, "EEXIST")
         ? Effect.succeed(false)
         : Effect.fail(failure),
     ),
   );
-  if (mkdirOutcome === false) return false;
-  const body = Effect.gen(function* (): Effect.fn.Return<
-    boolean,
-    SettingsOperationError
-  > {
-    const ownerPid = yield* readLockOwnerPidEffect(lockPath);
-    if (ownerPid !== expectedPid) return false;
-    if (yield* isProcessRunningEffect(expectedPid)) return false;
-    return yield* moveLockAsideEffect(lockPath);
-  });
-  const bodyExit = yield* Effect.exit(body);
-  const releaseExit = yield* Effect.exit(
-    Effect.try({
-      try: () => rmdirSync(exclusiveRecoveryDirectory),
-      catch: (cause) =>
-        settingsOperationError(exclusiveRecoveryDirectory, cause),
+});
+
+const claimDeadLockEffect = Effect.fnUntraced(function* (
+  lockPath: string,
+  ownerPath: string,
+  deadLock: LockFile,
+): Effect.fn.Return<string[] | undefined, SettingsOperationError> {
+  const claimPaths: string[] = [];
+  let dead = deadLock;
+  for (;;) {
+    const claimPath = `${lockPath}.${dead.identity}.claim`;
+    claimPaths.push(claimPath);
+    if (yield* linkLockEffect(ownerPath, claimPath)) return claimPaths;
+    const claim = yield* readLockFileEffect(claimPath);
+    if (!claim || (yield* isProcessRunningEffect(claim.pid))) return undefined;
+    dead = claim;
+  }
+});
+
+const tryRecoverDeadOwnerLockEffect = Effect.fnUntraced(function* (
+  lockPath: string,
+  ownerPath: string,
+  deadLock: LockFile,
+): Effect.fn.Return<boolean, SettingsOperationError> {
+  const claimPaths = yield* claimDeadLockEffect(lockPath, ownerPath, deadLock);
+  if (!claimPaths) return false;
+  const deadLockGoneExit = yield* Effect.exit(
+    Effect.gen(function* (): Effect.fn.Return<boolean, SettingsOperationError> {
+      const current = yield* readLockFileEffect(lockPath);
+      if (current === undefined) return false;
+      if (current.identity === deadLock.identity)
+        yield* moveLockAsideEffect(lockPath);
+      return true;
     }),
   );
-  if (Exit.isFailure(releaseExit))
-    return yield* Effect.failCause(releaseExit.cause);
-  if (Exit.isFailure(bodyExit)) return yield* Effect.failCause(bodyExit.cause);
-  return bodyExit.value;
+  const deadLockGone =
+    Exit.isSuccess(deadLockGoneExit) && deadLockGoneExit.value;
+  const claimsNoLongerGuarding = deadLockGone
+    ? claimPaths
+    : claimPaths.slice(-1);
+  for (const claimPath of claimsNoLongerGuarding)
+    yield* moveLockAsideEffect(claimPath);
+  if (Exit.isFailure(deadLockGoneExit))
+    return yield* Effect.failCause(deadLockGoneExit.cause);
+  if (deadLockGone) yield* removeLegacyRecoveryDirectoryEffect(lockPath);
+  return deadLockGone;
 });
+
+const removeLegacyRecoveryDirectoryEffect = (
+  lockPath: string,
+): Effect.Effect<void> =>
+  Effect.try({
+    try: () => rmdirSync(`${lockPath}.recovery`),
+    catch: (cause) => cause,
+  }).pipe(Effect.ignore);
 
 const acquireSettingsLockEffect = Effect.fnUntraced(function* (
   settingsPath: string,
@@ -243,22 +288,12 @@ const acquireSettingsLockEffect = Effect.fnUntraced(function* (
     SettingsFailure
   > {
     for (;;) {
-      const linked = yield* Effect.try({
-        try: () => linkSync(ownerPath, lockPath),
-        catch: (cause) => settingsOperationError(lockPath, cause),
-      }).pipe(
-        Effect.catchTag("SettingsOperationError", (failure) =>
-          hasErrorCode(failure.cause, "EEXIST")
-            ? Effect.succeed(false)
-            : Effect.fail(failure),
-        ),
-      );
-      if (linked !== false) return;
-      const currentOwnerPid = yield* readLockOwnerPidEffect(lockPath);
+      if (yield* linkLockEffect(ownerPath, lockPath)) return;
+      const current = yield* readLockFileEffect(lockPath);
       if (
-        currentOwnerPid !== undefined &&
-        !(yield* isProcessRunningEffect(currentOwnerPid)) &&
-        (yield* tryRecoverDeadOwnerLockEffect(lockPath, currentOwnerPid))
+        current !== undefined &&
+        !(yield* isProcessRunningEffect(current.pid)) &&
+        (yield* tryRecoverDeadOwnerLockEffect(lockPath, ownerPath, current))
       )
         continue;
       const now = yield* Clock.currentTimeMillis;

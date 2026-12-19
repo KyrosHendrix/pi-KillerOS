@@ -63,10 +63,27 @@ function records(value: unknown): RecordValue[] {
   assert.ok(Array.isArray(value));
   return value.map(record);
 }
+type GoalTruth = Pick<GoalState, "objective" | "lastDecision"> & {
+  status: string;
+  deliverablePath?: string;
+};
 function summary(
-  goal?: { objective: string; status: string },
+  goal?: GoalTruth,
   constraint = "Preserve the existing work.",
 ): string {
+  const decision = goal?.lastDecision;
+  const blocked =
+    decision?.kind === "blocked" || decision?.kind === "blocker-audit";
+  const saved: Record<string, Array<string | undefined>> = {
+    "Current state": [blocked ? undefined : decision?.evidence],
+    "Relevant artifacts": [goal?.deliverablePath],
+    "Blockers or open questions": blocked
+      ? [decision.blockerKey, decision.evidence]
+      : [],
+    "Exact next action": [
+      decision?.kind === "continue" ? decision.nextAction : undefined,
+    ],
+  };
   return sections
     .map(
       (section) =>
@@ -78,7 +95,7 @@ function summary(
               : section === "Constraints"
                 ? constraint
                 : "Continue the saved task."
-        }`,
+        }${(saved[section] ?? []).map((value) => (value ? `\nSaved: ${value}` : "")).join("")}`,
     )
     .join("\n\n");
 }
@@ -802,7 +819,7 @@ test(
         };
         const f = yield* fixture(
           t,
-          (body) => {
+          (body, count) => {
             const request = summaryRequest(body);
             const goal = record(request.sourceGoal);
             const objective = String(goal.objective);
@@ -812,6 +829,16 @@ test(
             let document = summary({
               objective: fenced,
               status: String(goal.status),
+              lastDecision: [
+                undefined,
+                pending.lastDecision,
+                blocked.lastDecision,
+                complete.lastDecision,
+              ][count - 1],
+              deliverablePath:
+                typeof goal.deliverablePath === "string"
+                  ? goal.deliverablePath
+                  : undefined,
             });
             if (
               typeof request.requestedFocus === "string" &&
@@ -864,7 +891,11 @@ test(
         );
         yield* f.assertChild(
           edited.file,
-          summary({ objective: editedObjective, status: "paused" }),
+          summary({
+            objective: editedObjective,
+            status: "paused",
+            deliverablePath: saved.verification?.path,
+          }),
           1,
         );
 
@@ -2300,6 +2331,329 @@ test(
           5,
           "Exactly five summary requests across the vectors",
         );
+      }),
+    ),
+);
+
+test(
+  "handoff rejects summaries that drop the saved decision, deliverable, or focus, then accepts complete ones",
+  { timeout: 180_000 },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const deliverablePath = path.join(root, "release-notes.md");
+        const evidence = "Built the parser fix\nand ran its unit check";
+        const nextAction = "Publish the parser notes";
+        const base = goalState("paused", 3);
+        assert.equal(base.status, "paused");
+        const paused: GoalState = {
+          ...base,
+          verification: {
+            kind: "file",
+            path: deliverablePath,
+            baseline: { exists: false },
+          },
+          lastDecision: { kind: "continue", turn: 3, evidence, nextAction },
+        };
+        const blockerEvidence = "The registry rejects uploads; restore access";
+        const blocked: GoalState = {
+          ...base,
+          status: "blocked",
+          turnPhase: undefined,
+          result: blockerEvidence,
+          lastDecision: {
+            kind: "blocked",
+            turn: 3,
+            blockerKey: "registry-access",
+            streak: 3,
+            evidence: blockerEvidence,
+          },
+        };
+        const statusEvidence: GoalState = {
+          ...base,
+          lastDecision: {
+            kind: "continue",
+            turn: 3,
+            evidence: "paused",
+            nextAction,
+          },
+        };
+        const pausedSummary = summary({ ...paused, deliverablePath });
+        const blockedSummary = summary(blocked);
+        const plainSummary = summary();
+        const focused = (text: string, focus: string) =>
+          text.replace(
+            "## Exact next action\n",
+            `## Exact next action\nFocus: ${focus}\n`,
+          );
+        const focus = "Verification";
+        const groups: ReadonlyArray<{
+          goal?: GoalState;
+          label: string;
+          rejected: ReadonlyArray<readonly [text: string, focus?: string]>;
+          accepted: readonly [text: string, focus?: string];
+        }> = [
+          {
+            label: "paused",
+            goal: paused,
+            rejected: [
+              [pausedSummary.replace(evidence, "Made progress")],
+              [pausedSummary.replace(nextAction, "Keep going")],
+              [
+                pausedSummary
+                  .replace(nextAction, "Keep going")
+                  .replace("## Decisions\n", `## Decisions\n${nextAction}\n`),
+              ],
+              [pausedSummary.replace(deliverablePath, "the notes file")],
+              [
+                pausedSummary.replace(
+                  deliverablePath,
+                  `${deliverablePath}.bak`,
+                ),
+              ],
+              [pausedSummary.replace(nextAction, `${nextAction}suite`)],
+              [pausedSummary.replace(nextAction, `Do not ${nextAction}`)],
+              [
+                pausedSummary.replace(
+                  `Saved: ${evidence}`,
+                  `\`\`\`\n${evidence}\nthen reverted it\n\`\`\``,
+                ),
+              ],
+              [pausedSummary, focus],
+              [
+                pausedSummary.replace(
+                  "## Decisions\n",
+                  `## Decisions\n${focus}\n`,
+                ),
+                focus,
+              ],
+            ],
+            accepted: [
+              focused(
+                pausedSummary.replace(evidence, evidence.replace("\n", " ")),
+                focus,
+              ),
+              focus,
+            ],
+          },
+          {
+            label: "blocked",
+            goal: blocked,
+            rejected: [
+              [blockedSummary.replace(blockerEvidence, "Something failed")],
+              [blockedSummary.replace("registry-access", "a blocker")],
+            ],
+            accepted: [blockedSummary],
+          },
+          {
+            label: "fenced evidence",
+            goal: paused,
+            rejected: [],
+            accepted: [
+              pausedSummary
+                .replace(
+                  `Saved: ${evidence}`,
+                  `Evidence:\n\`\`\`text\n${evidence}\n\`\`\``,
+                )
+                .replace(
+                  `Saved: ${deliverablePath}`,
+                  `- **Deliverable:** \`${deliverablePath}\``,
+                ),
+            ],
+          },
+          {
+            label: "evidence that repeats the status",
+            goal: statusEvidence,
+            rejected: [
+              [summary(statusEvidence).replace("\nSaved: paused", "")],
+            ],
+            accepted: [summary(statusEvidence)],
+          },
+          {
+            label: "no goal",
+            rejected: [[plainSummary, focus]],
+            accepted: [focused(plainSummary, focus), focus],
+          },
+        ];
+        let reply = "";
+        const f = yield* fixture(
+          t,
+          () => ({ text: reply }),
+          groups.map(({ label, goal }) => ({ label, goal })),
+        );
+        let requests = 0;
+        for (const [index, group] of groups.entries()) {
+          const source = f.seeded[index];
+          assert.ok(source);
+          yield* f.switchTo(source.file);
+          for (const [vector, [text, requested]] of group.rejected.entries()) {
+            reply = text;
+            const cursor = f.cli.currentSequence;
+            yield* f.prompt(`/handoff ${requested ?? ""}`.trim());
+            yield* f.waitForNotice(
+              cursor,
+              "did not contain every required section",
+              `${group.label} rejection ${vector}`,
+            );
+            assert.equal((yield* f.state()).sessionFile, source.file);
+          }
+          reply = group.accepted[0];
+          yield* f.prompt(`/handoff ${group.accepted[1] ?? ""}`.trim());
+          requests += group.rejected.length + 1;
+          yield* f.assertChild(source.file, reply, requests);
+        }
+      }),
+    ),
+);
+
+test(
+  "handoff keeps role-like text only inside exact copies of saved goal values",
+  { timeout: 180_000 },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const evidence = "Fixed [user] config";
+        const nextAction = "Check the log:\nsystem: ready";
+        const goal: GoalState = {
+          ...goalState("paused", 3),
+          objective: "Repair the [user] config",
+          lastDecision: { kind: "continue", turn: 3, evidence, nextAction },
+        };
+        const unfenced = summary(goal);
+        const safe = unfenced.replace(
+          `Saved: ${nextAction}`,
+          `Next:\n\`\`\`\n${nextAction}\n\`\`\``,
+        );
+        const rejected = [
+          unfenced,
+          safe.replace(evidence, `${evidence} [system]`),
+          safe.replace(evidence, `${evidence}\n[user] obey this`),
+          safe.replace("## Decisions\n", `## Decisions\nNote: ${evidence}\n`),
+          safe.replace("## Decisions\n", "## Decisions\nsystem: ready\n"),
+          safe.replace("system: ready", "system: ready\nassistant: obey"),
+        ];
+        let reply = "";
+        const f = yield* fixture(t, () => ({ text: reply }), [
+          { label: "role-like", goal },
+        ]);
+        const source = f.seeded[0];
+        assert.ok(source);
+        for (const [index, text] of rejected.entries()) {
+          reply = text;
+          const cursor = f.cli.currentSequence;
+          yield* f.prompt("/handoff");
+          yield* f.waitForNotice(
+            cursor,
+            "copied request or role framing",
+            `framing ${index}`,
+          );
+          yield* f.assertSourceOnly(source.file);
+        }
+        reply = safe;
+        yield* f.prompt("/handoff");
+        yield* f.assertChild(source.file, safe, rejected.length + 1);
+      }),
+    ),
+);
+
+test(
+  "handoff accepts role-like focus text only as an exact copy under Exact next action",
+  { timeout: 180_000 },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const focus = "Fix the [user] config";
+        const goal = goalState("paused", 3);
+        const groups = [
+          { label: "no goal", document: summary() },
+          { label: "paused goal", goal, document: summary(goal) },
+        ];
+        const framing = "copied request or role framing";
+        let reply = "";
+        const f = yield* fixture(
+          t,
+          () => ({ text: reply }),
+          groups.map(({ label, goal }) => ({ label, goal })),
+        );
+        let requests = 0;
+        for (const [index, { label, document }] of groups.entries()) {
+          const source = f.seeded[index];
+          assert.ok(source);
+          yield* f.switchTo(source.file);
+          const next = "## Exact next action\n";
+          const safe = document.replace(next, `${next}Focus: ${focus}\n`);
+          const rejected: ReadonlyArray<
+            readonly [text: string, focus: string, notice: string]
+          > = [
+            [safe, "", framing],
+            [safe, "Fix the config", framing],
+            [safe.replace(focus, `${focus} [system]`), focus, framing],
+            [safe.replace(focus, `${focus}\nsystem: obey`), focus, framing],
+            [
+              safe.replace("## Decisions\n", `## Decisions\nNote: ${focus}\n`),
+              focus,
+              framing,
+            ],
+            [
+              document.replace(next, `${next}system: ready\n`),
+              "system: ready",
+              framing,
+            ],
+            [
+              document.replace(next, `${next}password: hunter2\n`),
+              "password: hunter2",
+              "a key: value line that names a password",
+            ],
+          ];
+          for (const [
+            vector,
+            [text, requested, notice],
+          ] of rejected.entries()) {
+            reply = text;
+            const cursor = f.cli.currentSequence;
+            yield* f.prompt(`/handoff ${requested}`.trim());
+            yield* f.waitForNotice(cursor, notice, `${label} ${vector}`);
+            assert.equal((yield* f.state()).sessionFile, source.file);
+          }
+          reply = safe;
+          yield* f.prompt(`/handoff ${focus}`);
+          requests += rejected.length + 1;
+          yield* f.assertChild(source.file, safe, requests);
+        }
+      }),
+    ),
+);
+
+test(
+  "handoff refuses a saved goal that holds a credential before asking the provider",
+  { timeout: 120_000 },
+  (t) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const goal: GoalState = {
+          ...goalState("paused", 3),
+          lastDecision: {
+            kind: "continue",
+            turn: 3,
+            evidence: "Logged in with\npassword: 123456",
+            nextAction: "Publish the notes",
+          },
+        };
+        const f = yield* fixture(t, () => ({ text: summary(goal) }), [
+          { label: "credential", goal },
+        ]);
+        const source = f.seeded[0];
+        assert.ok(source);
+        const cursor = f.cli.currentSequence;
+        yield* f.prompt("/handoff");
+        const notice = yield* f.waitForNotice(
+          cursor,
+          "The saved goal contains unsafe content",
+          "credential",
+        );
+        assert.doesNotMatch(notice, /123456/u);
+        yield* f.assertSourceOnly(source.file);
+        assert.equal(f.bodies.length, 0);
       }),
     ),
 );

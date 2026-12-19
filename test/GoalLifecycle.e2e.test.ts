@@ -678,7 +678,7 @@ test(
               assert.doesNotMatch(status, /Check:/u);
               assert.equal(f.continuations().length, 1);
               assert.match(
-                f.continuations()[0] ?? "",
+                goalInstructionText(request.body),
                 /Finish the saved task/u,
               );
               assert.doesNotMatch(
@@ -750,12 +750,10 @@ test(
               );
               const continuation = f.continuations();
               assert.equal(continuation.length, 1);
-              assert.match(
-                continuation[0] ?? "",
-                /Finish the edited saved task/u,
-              );
+              const instructions = goalInstructionText(request.body);
+              assert.match(instructions, /Finish the edited saved task/u);
               assert.doesNotMatch(
-                continuation[0] ?? "",
+                instructions,
                 /Finish the original saved task/u,
               );
               assert.match(
@@ -3056,6 +3054,22 @@ function scenarioMessageText(body: Json | undefined): string {
   return JSON.stringify(body.messages);
 }
 
+function goalInstructionText(body: Json | undefined): string {
+  const instructions = records(body?.messages)
+    .map((message) =>
+      typeof message.content === "string"
+        ? message.content
+        : records(message.content ?? [])
+            .flatMap((part) =>
+              typeof part.text === "string" ? [part.text] : [],
+            )
+            .join("\n"),
+    )
+    .filter((text) => text.includes("# Active KillerOS goal"));
+  assert.equal(instructions.length, 1, "the goal instructions appear once");
+  return instructions[0];
+}
+
 function goalContinuations(file: string): string[] {
   return SessionManager.open(file)
     .getBranch()
@@ -5301,11 +5315,9 @@ test(
               String(fixture.sessionFile),
             );
             assert.equal(continuations.length, continuationCount + 1);
-            assert.match(continuations.at(-1) ?? "", new RegExp(revised, "u"));
-            assert.doesNotMatch(
-              continuations.at(-1) ?? "",
-              new RegExp(objective, "u"),
-            );
+            const instructions = goalInstructionText(editedContinuation.body);
+            assert.match(instructions, new RegExp(revised, "u"));
+            assert.doesNotMatch(instructions, new RegExp(objective, "u"));
             const finalEditCursor = rpc.currentSequence;
             editedContinuation.release.release();
             yield* scenarioRpcSettled(fixture, finalEditCursor, signal);
@@ -5718,24 +5730,7 @@ test(
                 sessionGoalEntries(fixture.sessionFile).at(-1)?.state?.status,
                 "active",
               );
-              const currentDirective = records(plans[5].body?.messages)
-                .flatMap((message) => {
-                  const text =
-                    typeof message.content === "string"
-                      ? message.content
-                      : Array.isArray(message.content)
-                        ? records(message.content)
-                            .flatMap((part) =>
-                              typeof part.text === "string" ? [part.text] : [],
-                            )
-                            .join("\n")
-                        : "";
-                  return text.includes("# KillerOS long-running goal turn")
-                    ? [text]
-                    : [];
-                })
-                .at(-1);
-              assert.ok(typeof currentDirective === "string");
+              const currentDirective = goalInstructionText(plans[5].body);
               assert.ok(currentDirective.includes(targetY));
               assert.equal(currentDirective.includes(deliverableA), false);
               writeFileSync(targetY, "re-baselined deliverable");
