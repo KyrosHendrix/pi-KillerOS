@@ -6,6 +6,9 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ### Changed
 
+- Automatic compaction now triggers by default once 75% of the context window or 400K tokens are used, whichever comes first, instead of at 15% remaining. A saved percentage still applies, including a 15% saved by an earlier `/auto-compact on` or `off`; remove `autoCompaction.percentRemaining` from `killeros.json` to use the new default.
+- `/auto-compact on` and `off` no longer save a percentage you didn't set.
+- If an automatic compaction frees less than 10% of the threshold, KillerOS waits until context grows by that much before it compacts again.
 - Task list chat notices in T3 Code now show the current step beside the count and use `✓`, `◉`, and `○` instead of a tree.
 - A rejected Task list update now tells the agent every offending step number and that the saved list was unchanged.
 - The agent is told that a Task list update does not count as a goal's turn decision.
