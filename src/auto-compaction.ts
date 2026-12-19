@@ -24,7 +24,10 @@ import {
   type SettingsFailure,
 } from "./settings.ts";
 
-export const DEFAULT_AUTO_COMPACTION_PERCENT_REMAINING = 15;
+const DEFAULT_PERCENT_REMAINING = 25;
+const DEFAULT_MAX_TOKENS_USED = 400_000;
+const DEFAULT_THRESHOLD_LABEL = `${DEFAULT_PERCENT_REMAINING}% remaining or ${DEFAULT_MAX_TOKENS_USED / 1_000}K tokens used, whichever comes first`;
+const MIN_FREED_RATIO = 0.1;
 export const AUTO_COMPACT_COMMAND_SYNTAX =
   "/auto-compact [status|on|off|<percent>]";
 const AUTO_COMPACTION_MESSAGE_TYPE = "killeros-auto-compaction";
@@ -35,7 +38,7 @@ const SESSION_TOO_SMALL_COMPACTION_ERROR =
 
 export interface AutoCompactionPreference {
   enabled: boolean;
-  percentRemaining: number;
+  percentRemaining: number | undefined;
 }
 
 export interface AutoCompactionGoalHandlers {
@@ -66,6 +69,12 @@ type AutoCompactionRequest =
       phase: "continuation-dispatched";
       goal: false;
     };
+
+interface CompactionGuard {
+  readonly threshold: number;
+  readonly tokensBefore: number;
+  readonly resumeAt?: number;
+}
 
 export class AutoCompactionSettingsError extends Schema.TaggedError<AutoCompactionSettingsError>()(
   "AutoCompactionSettingsError",
@@ -99,9 +108,8 @@ function readAutoCompactionPreference(
   settings: Readonly<Record<string, unknown>>,
 ): AutoCompactionPreference {
   const raw = savedAutoCompactionRecord(settings);
-  const percentRemaining = Option.getOrElse(
+  const percentRemaining = Option.getOrUndefined(
     Schema.decodeUnknownOption(percentRemainingSchema)(raw.percentRemaining),
-    () => DEFAULT_AUTO_COMPACTION_PERCENT_REMAINING,
   );
   return {
     enabled: Option.getOrElse(
@@ -182,11 +190,11 @@ function isSessionTooSmallCompactionError(error: unknown): boolean {
   );
 }
 
-function isAtThreshold(
+function measureThreshold(
   usage: Pick<ContextUsage, "tokens" | "contextWindow"> | undefined,
   preference: AutoCompactionPreference,
   settings: Pick<CompactionSettings, "reserveTokens">,
-): boolean | undefined {
+): { readonly tokens: number; readonly threshold: number } | undefined {
   if (
     usage?.tokens === undefined ||
     usage.tokens === null ||
@@ -195,17 +203,39 @@ function isAtThreshold(
     usage.contextWindow <= 0
   )
     return undefined;
-  const threshold = Math.max(
-    (usage.contextWindow * preference.percentRemaining) / 100,
-    reserveTokens(settings),
+  const { tokens, contextWindow } = usage;
+  const { percentRemaining = DEFAULT_PERCENT_REMAINING } = preference;
+  const threshold = Math.min(
+    contextWindow - (contextWindow * percentRemaining) / 100,
+    contextWindow - reserveTokens(settings),
+    preference.percentRemaining === undefined
+      ? DEFAULT_MAX_TOKENS_USED
+      : Infinity,
   );
-  return usage.contextWindow - usage.tokens <= threshold;
+  return { tokens, threshold: Math.max(0, threshold) };
+}
+
+function advanceGuard(
+  guard: CompactionGuard | undefined,
+  tokens: number,
+  threshold: number,
+): CompactionGuard | undefined {
+  if (guard?.threshold !== threshold) return undefined;
+  const minimum = threshold * MIN_FREED_RATIO;
+  if (guard.tokensBefore - tokens >= minimum) return undefined;
+  const resumeAt = guard.resumeAt ?? tokens + minimum;
+  return tokens < resumeAt ? { ...guard, resumeAt } : undefined;
 }
 
 function describePreference(preference: AutoCompactionPreference): string {
-  return preference.enabled
-    ? `Automatic compaction: on at ${preference.percentRemaining}% remaining`
-    : `Automatic compaction: off (threshold ${preference.percentRemaining}%)`;
+  const { enabled, percentRemaining } = preference;
+  if (percentRemaining === undefined)
+    return enabled
+      ? `Automatic compaction: on at ${DEFAULT_THRESHOLD_LABEL}`
+      : `Automatic compaction: off (threshold ${DEFAULT_THRESHOLD_LABEL})`;
+  return enabled
+    ? `Automatic compaction: on at ${percentRemaining}% remaining`
+    : `Automatic compaction: off (threshold ${percentRemaining}%)`;
 }
 
 export function registerAutoCompaction(
@@ -217,6 +247,7 @@ export function registerAutoCompaction(
   let request: AutoCompactionRequest | undefined;
   let goalRequestOwned = false;
   let armed = true;
+  let guard: CompactionGuard | undefined;
   let rearmOnNextLogicalRequest = false;
   let requestSettled = true;
   let rearmOnSettlement = false;
@@ -254,6 +285,7 @@ export function registerAutoCompaction(
     request = undefined;
     goalRequestOwned = false;
     armed = true;
+    guard = undefined;
     rearmOnNextLogicalRequest = false;
     requestSettled = true;
     rearmOnSettlement = false;
@@ -315,7 +347,10 @@ export function registerAutoCompaction(
       return;
     }
     killerosSettingsRead();
-    if (argument === "on" && !request) armed = true;
+    if (argument === "on" && !request) {
+      armed = true;
+      guard = undefined;
+    }
     const updatedPreference = updated;
     if (!updatedPreference) {
       ctx.ui.notify(
@@ -362,6 +397,7 @@ export function registerAutoCompaction(
     error: unknown,
   ): Effect.fn.Return<void> {
     request = undefined;
+    guard = undefined;
     if (requestSettled) armed = true;
     else rearmOnSettlement = true;
     if (goal) {
@@ -381,6 +417,7 @@ export function registerAutoCompaction(
     goal: boolean,
   ): Effect.fn.Return<void> {
     request = undefined;
+    guard = undefined;
     armed = true;
     if (!goal) return;
     const callbackExit = yield* Effect.exit(
@@ -456,7 +493,7 @@ export function registerAutoCompaction(
     token: symbol,
     goal: boolean,
     activeGoal: boolean,
-    percentRemaining: number,
+    percentRemaining: number | undefined,
   ): Effect.fn.Return<void> {
     preserveTerminalGoalRequestOwnership();
     if (request?.phase !== "compacting" || request.token !== token) return;
@@ -523,15 +560,20 @@ export function registerAutoCompaction(
       return;
     }
     const { preference, settings } = loadedExit.value;
-    const atThreshold = isAtThreshold(
+    const measured = measureThreshold(
       readContextUsage(ctx),
       preference,
       settings,
     );
-    if (atThreshold === false) armed = true;
-    if (!armed || !atThreshold || cancelled) return;
+    if (!measured) return;
+    const { tokens, threshold } = measured;
+    guard = advanceGuard(guard, tokens, threshold);
+    const atThreshold = tokens >= threshold;
+    if (!atThreshold) armed = true;
+    if (!armed || !atThreshold || guard || cancelled) return;
 
     armed = false;
+    guard = { threshold, tokensBefore: tokens };
     const token = Symbol();
     const activeGoal = goalHandlers.isActive(ctx);
     const goal = goalRequestOwned || activeGoal;

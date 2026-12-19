@@ -62,7 +62,7 @@ A goal gets **20 turns at a time**. Each turn can make multiple paid requests to
 
 ### Pick up where you left off
 
-**Same session, more room.** KillerOS asks Pi to compact the conversation and resume interrupted work. Compaction triggers by default at 15% tokens remaining. Want more breathing room? Set the threshold with `/auto-compact 20`.
+**Same session, more room.** KillerOS asks Pi to compact the conversation and resume interrupted work. By default, compaction triggers once 75% of the context window or 400K tokens are used, whichever comes first. Want more breathing room? Set the threshold with `/auto-compact 40`.
 
 **Fresh session, same decisions.** Once your saved session is idle and has no active goal, try:
 
@@ -119,7 +119,7 @@ For a single named file like `tour.md`, KillerOS checks that Pi created it or ch
 <details>
 <summary><b>Why did Pi compact anyway, or refuse a handoff?</b></summary>
 
-`/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction. If automatic compaction fails, KillerOS tries again in your next request.
+`/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction. If automatic compaction fails, KillerOS tries again in your next request. If a compaction frees less than 10% of the threshold, KillerOS waits until context grows by that much before it compacts again.
 
 For `/handoff`, wait until your saved session is idle and no goal is active. If there's too little context left, run `/compact` or lower `handoffMaxTokens`. If KillerOS detects a credential in the handoff summary or the saved goal, it stops before creating the linked session and names the kind of match without displaying the secret. It also stops if the summary leaves out your focus or the saved goal's last evidence, blocker, next action, or deliverable path, or changes any of them; run `/handoff` again.
 
@@ -152,11 +152,13 @@ The defaults are:
 
 ```json
 {
-  "autoCompaction": { "enabled": true, "percentRemaining": 15 },
+  "autoCompaction": { "enabled": true },
   "completionSound": false,
   "handoffMaxTokens": 8192
 }
 ```
+
+`/auto-compact <percent>` saves `autoCompaction.percentRemaining`, which replaces the default threshold. Remove that field to return to the default.
 
 `handoffMaxTokens` must be a positive integer. Other values fall back to 8192. KillerOS preserves unknown fields and won't overwrite a malformed settings file. It doesn't save fast mode.
 

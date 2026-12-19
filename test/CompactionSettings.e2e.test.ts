@@ -631,19 +631,20 @@ test(
             yield* fixture.command(
               rpc,
               "status",
-              "Automatic compaction: on at 15% remaining",
+              "Automatic compaction: on at 25% remaining or 400K tokens used, whichever comes first",
             );
             yield* fixture.command(
               rpc,
               "off",
-              "Automatic compaction: off (threshold 15%)",
+              "Automatic compaction: off (threshold 25% remaining or 400K tokens used, whichever comes first)",
             );
             assert.deepEqual(
               JSON.parse(readFileSync(fixture.settings, "utf8")),
               {
                 ...retained,
-                autoCompaction: { enabled: false, percentRemaining: 15 },
+                autoCompaction: { enabled: false },
               },
+              "Turning compaction off must not save the default as a percentage",
             );
           }
           seed({ enabled: false, percentRemaining: 22 });

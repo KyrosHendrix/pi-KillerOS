@@ -773,7 +773,7 @@ function writePiConfiguration(options: {
   providerUrl: string;
   reserveTokens: number;
   keepRecentTokens: number;
-  percentRemaining: number;
+  percentRemaining?: number;
   compactionEnabled?: boolean;
   preferenceEnabled?: boolean;
   contextWindows?: readonly number[];
@@ -888,7 +888,7 @@ function makeSession(
 
 function createBaseFixture(options: {
   label: string;
-  percentRemaining: number;
+  percentRemaining?: number;
   compactionEnabled?: boolean;
   preferenceEnabled?: boolean;
   reserveTokens: number;
@@ -2816,12 +2816,14 @@ const withTriggerFixture = (
   compactActions: string[],
   body: (fixture: RpcFixture) => Effect.Effect<void>,
   contextWindows?: readonly number[],
+  percentRemaining: number | "default" = 15,
 ) =>
   Effect.gen(function* () {
     const fixture = yield* startRpcFixture({
       label,
       contextWindows,
-      percentRemaining: 15,
+      percentRemaining:
+        percentRemaining === "default" ? undefined : percentRemaining,
       reserveTokens: 1,
       keepRecentTokens: 1,
       compactActions,
@@ -2844,6 +2846,97 @@ const withTriggerFixture = (
         details: {},
       });
   });
+
+const expectCompactions = Effect.fnUntraced(function* (
+  fixture: RpcFixture,
+  usageTokens: readonly number[],
+  compactions: number,
+  label: string,
+) {
+  for (const tokens of usageTokens)
+    fixture.provider.enqueue({
+      kind: "text",
+      content: label,
+      usageTokens: tokens,
+    });
+  const cursor = yield* submitRpcPrompt(fixture, label);
+  yield* waitForSettlements(fixture, cursor, usageTokens.length, label);
+  assert.equal(
+    probeCount(fixture, "session_before_compact"),
+    compactions,
+    label,
+  );
+});
+
+for (const { contextWindow, threshold } of [
+  { contextWindow: 100_000, threshold: 75_000 },
+  { contextWindow: 1_000_000, threshold: 400_000 },
+])
+  test(
+    `the default threshold compacts a ${contextWindow}-token window at ${threshold} tokens`,
+    { timeout: 240_000 },
+    (t: TestContext) =>
+      Effect.runPromise(
+        withTriggerFixture(
+          t,
+          `compaction-default-${contextWindow}`,
+          ["custom"],
+          (fixture) =>
+            Effect.gen(function* () {
+              yield* expectCompactions(
+                fixture,
+                [threshold - 1],
+                0,
+                "Below the default threshold.",
+              );
+              yield* expectCompactions(
+                fixture,
+                [threshold, 10_000],
+                1,
+                "At the default threshold.",
+              );
+            }),
+          [contextWindow],
+          "default",
+        ),
+      ),
+  );
+
+test(
+  "a compaction that frees little waits for context to grow before the next one",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-little-freed",
+        ["custom", "custom"],
+        (fixture) =>
+          Effect.gen(function* () {
+            yield* expectCompactions(
+              fixture,
+              [80_000, 74_000],
+              1,
+              "The first compaction frees 6k of a 75k threshold.",
+            );
+            yield* expectCompactions(
+              fixture,
+              [78_000],
+              1,
+              "Growth below 7.5k does not compact again.",
+            );
+            yield* expectCompactions(
+              fixture,
+              [82_000, 10_000],
+              2,
+              "Growth past 7.5k compacts again.",
+            );
+          }),
+        undefined,
+        "default",
+      ),
+    ),
+);
 
 test(
   "failed automatic compaction runs again in the next request and after /auto-compact on",
