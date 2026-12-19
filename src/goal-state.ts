@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, open, type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { Effect, Option, Predicate, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "./effect.ts";
 import { sameFileIdentity } from "./file-identity.ts";
 import type {
   GoalBlockerAudit,

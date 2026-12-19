@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { availableParallelism, freemem } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
@@ -9,6 +10,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const timingsFile = new URL("../test/test-timings.json", import.meta.url);
 
 export const nodeTestFlags = [
+  "--test-isolation=none",
   "--test-force-exit",
   "--experimental-strip-types",
   "--import",
@@ -39,6 +41,18 @@ export function unitTarget(
 
 export const unmeasuredSeconds = 10;
 
+const workerBytes = 600 * 1024 ** 2;
+
+export function localConcurrency(
+  threads: number = availableParallelism(),
+  freeBytes: number = freemem(),
+): number {
+  return Math.max(
+    4,
+    Math.min(8, threads - 4, Math.floor(freeBytes / workerBytes)),
+  );
+}
+
 export type Unit = TestUnit | LifecycleUnit;
 export type TestUnit = {
   kind: "tests";
@@ -55,7 +69,7 @@ export type LifecycleUnit = {
   seconds: number;
 };
 
-const cancellationCases = {
+const cancellationCases: Readonly<Record<string, string>> = {
   "test/Goals.e2e.test.ts":
     "continuation dispatch respects idle, pending, and cancellation gates",
   "test/runtime-native-provider.e2e.test.ts":
@@ -86,7 +100,7 @@ export const lifecycles = [
   {
     name: "Pi cancellation",
     files: Object.keys(cancellationCases),
-    seconds: 10,
+    seconds: 4,
     pattern: Object.values(cancellationCases).join("|"),
   },
   {
@@ -102,27 +116,24 @@ export function lifecycleUnits(
   files: readonly string[] = testFiles(),
 ): LifecycleUnit[] {
   return lifecycles.flatMap((lifecycle) => {
-    const reachable = lifecycle.files.filter((file) => files.includes(file));
-    if (!names.includes(lifecycle.name) || reachable.length === 0) return [];
-    const seconds = Math.ceil(
-      (lifecycle.seconds * reachable.length) / lifecycle.files.length,
-    );
-    const pattern =
-      lifecycle.name === "Pi cancellation"
-        ? Object.entries(cancellationCases)
-            .filter(([file]) => reachable.includes(file))
-            .map(([, title]) => title)
-            .join("|")
-        : "pattern" in lifecycle
-          ? lifecycle.pattern
-          : undefined;
-    return Array.from({ length: repeats }, (_, repeat): LifecycleUnit => ({
-      kind: "lifecycle",
-      files: reachable,
-      pattern,
-      seconds,
-      name: `${lifecycle.name} (repeat ${repeat + 1}/${repeats})`,
-    }));
+    if (!names.includes(lifecycle.name)) return [];
+    const { length } = lifecycle.files;
+    return lifecycle.files
+      .filter((file) => files.includes(file))
+      .flatMap((file) =>
+        Array.from({ length: repeats }, (_, repeat): LifecycleUnit => ({
+          kind: "lifecycle",
+          files: [file],
+          pattern:
+            lifecycle.name === "Pi cancellation"
+              ? cancellationCases[file]
+              : "pattern" in lifecycle
+                ? lifecycle.pattern
+                : undefined,
+          seconds: lifecycle.seconds,
+          name: `${lifecycle.name}${length > 1 ? `: ${unitName(file)}` : ""} (repeat ${repeat + 1}/${repeats})`,
+        })),
+      );
   });
 }
 
@@ -432,7 +443,13 @@ async function runUnit(unit: Unit): Promise<UnitResult> {
   );
   const child = spawn(process.execPath, unitArguments(unit), {
     cwd: root,
-    env,
+    env: {
+      ...env,
+      NODE_COMPILE_CACHE: path.join(
+        root,
+        "node_modules/.cache/killeros-test-compile",
+      ),
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const topLevel: TopLevel[] = [];
@@ -556,7 +573,7 @@ async function main(): Promise<number> {
     allowPositionals: true,
     options: {
       shard: { type: "string", default: "1/1" },
-      concurrency: { type: "string", default: "4" },
+      concurrency: { type: "string", default: String(localConcurrency()) },
       "dry-run": { type: "boolean", default: false },
       record: { type: "boolean", default: false },
       "lifecycle-repeats": { type: "string", default: "0" },

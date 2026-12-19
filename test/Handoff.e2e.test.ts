@@ -13,12 +13,12 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "./support/PiModules.ts";
 import { parseGoalState } from "../src/goal-state.ts";
 import type { GoalState } from "../src/goal-model.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { sharedPi } from "./support/SharedPi.ts";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const sections = [

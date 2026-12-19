@@ -15,7 +15,7 @@ import {
   type EditorTheme,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "./effect.ts";
 import { formatCwd, modelDisplayName, padRight } from "./display.ts";
 import {
   findSlashCommandTokens,

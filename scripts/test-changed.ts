@@ -7,7 +7,9 @@ import {
   assignShards,
   estimateShardWallSeconds,
   lifecycles,
+  localConcurrency,
   parseConcurrency,
+  parseShard,
   parseWholeNumber,
   runSuite,
   selectedUnits,
@@ -17,6 +19,7 @@ import {
   testUnits,
   unitTarget,
   type Timings,
+  type Unit,
 } from "./test-suite.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -41,6 +44,7 @@ export const moduleTests = {
   "codex-fast.ts": ["test/runtime-fast.e2e.test.ts"],
   "commands.ts": ["test/SlashCommands.e2e.test.ts"],
   "display.ts": ["test/Display.e2e.test.ts"],
+  "effect.ts": ["test/runtime-startup.e2e.test.ts"],
   "errors.ts": [],
   "file-identity.ts": [],
   "footer.ts": ["test/Footer.e2e.test.ts"],
@@ -117,15 +121,18 @@ export const hostFiles = [
 
 export const fullSuiteFiles = new Set([
   ...hostFiles,
+  "src/effect.ts",
   ".github/workflows/ci.yml",
   ".github/workflows/release.yml",
   "scripts/test-suite.ts",
   "scripts/test-changed.ts",
   "test/test-timings.json",
   "test/support/TestTemp.ts",
+  "test/support/PiModules.ts",
   "test/support/NodeRuntime.ts",
   "test/support/LaunchCaches.ts",
   "test/support/TimerResolution.ts",
+  "test/support/TimerResolutionPreload.mjs",
 ]);
 
 export const hostTests = [
@@ -223,6 +230,20 @@ type PlanOptions = {
   lifecycleRepeats: number;
 };
 
+function planUnits(
+  plan: { files: readonly string[]; lifecycles: readonly string[] },
+  options: PlanOptions,
+  timings: Timings = testTimings,
+): Unit[] {
+  return selectedUnits(
+    plan.files,
+    plan.lifecycles,
+    options.lifecycleRepeats,
+    options.targetSeconds,
+    timings,
+  );
+}
+
 export function ciPlan(
   changed: readonly string[],
   options: PlanOptions,
@@ -238,13 +259,7 @@ export function ciPlan(
       : "reachable tests";
   const files = fullSuite ? testFiles() : selectTests(paths);
   const names = selectLifecycles(files);
-  const units = selectedUnits(
-    files,
-    names,
-    options.lifecycleRepeats,
-    options.targetSeconds,
-    timings,
-  );
+  const units = planUnits({ files, lifecycles: names }, options, timings);
   const limit = Math.min(options.maxShards, units.length);
   let shardCount = 0;
   let estimatedMaxShardSeconds = 0;
@@ -366,6 +381,7 @@ async function main(): Promise<number> {
       },
       concurrency: { type: "string" },
       "lifecycle-repeats": { type: "string", default: "2" },
+      "ci-shard": { type: "string" },
       full: { type: "boolean", default: false },
     },
   });
@@ -384,30 +400,35 @@ async function main(): Promise<number> {
       : positionals.length || (values.full && values.base === undefined)
         ? positionals
         : changedFiles(values.base ?? "origin/main");
+  const ci = values["ci-plan"] || values["ci-shard"] !== undefined;
   const concurrency = parseConcurrency(
-    values.concurrency ?? (values["ci-plan"] ? "2" : "4"),
+    values.concurrency ?? (ci ? "2" : String(localConcurrency())),
   );
-  if (values["ci-plan"]) {
-    console.log(
-      JSON.stringify(
-        ciPlan(changed, {
-          full: values.full,
-          maxShards: parseWholeNumber("max-shards", values["max-shards"], 1),
-          targetSeconds: parseWholeNumber(
-            "target-shard-seconds",
-            values["target-shard-seconds"],
-            1,
-          ),
-          concurrency,
-          lifecycleRepeats: parseWholeNumber(
-            "lifecycle-repeats",
-            values["lifecycle-repeats"],
-            0,
-          ),
-        }),
+  if (ci) {
+    const options: PlanOptions = {
+      full: values.full,
+      maxShards: parseWholeNumber("max-shards", values["max-shards"], 1),
+      targetSeconds: parseWholeNumber(
+        "target-shard-seconds",
+        values["target-shard-seconds"],
+        1,
       ),
-    );
-    return 0;
+      concurrency,
+      lifecycleRepeats: parseWholeNumber(
+        "lifecycle-repeats",
+        values["lifecycle-repeats"],
+        0,
+      ),
+    };
+    const plan = ciPlan(changed, options);
+    if (values["ci-shard"] === undefined) {
+      console.log(JSON.stringify(plan));
+      return 0;
+    }
+    const { index, total } = parseShard(values["ci-shard"]);
+    console.log(`Shard ${index}/${total}: ${plan.reason}`);
+    const { units } = assignShards(planUnits(plan, options), total)[index - 1];
+    return await runSuite(units, concurrency, true);
   }
   const tests = values.full ? testFiles() : selectTests(changed);
   console.log(

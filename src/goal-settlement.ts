@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Schema } from "effect";
+import { Cause, Effect, Exit, Schema } from "./effect.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,

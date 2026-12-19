@@ -40,7 +40,7 @@
   },
   "packageManager": "pnpm@12.26.0",
   "scripts": {
-    "check": "tsc --noEmit -p tsconfig.json && oxlint --type-aware --max-warnings=0 . && node scripts/check-disable-directives.ts && oxfmt --check",
+    "check": "pnpm run \"/^(typecheck|lint|fmt:check)$/\"",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "lint": "oxlint --type-aware --max-warnings=0 . && node scripts/check-disable-directives.ts",

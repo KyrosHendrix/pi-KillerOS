@@ -3,7 +3,7 @@ import {
   type ExtensionContext,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { Effect, Schema } from "effect";
+import { Effect, Schema } from "./effect.ts";
 import { Type, type Static } from "typebox";
 import { BoundedText } from "./bounded-text.ts";
 import {

@@ -5,7 +5,7 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "./effect.ts";
 import { Type, type Static } from "typebox";
 import { BoundedText } from "./bounded-text.ts";
 import { isAutomationMode } from "./pi-context.ts";

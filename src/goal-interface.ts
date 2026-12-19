@@ -5,7 +5,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { Cause, Clock, Effect, Exit, Predicate, Schema } from "effect";
+import { Cause, Clock, Effect, Exit, Predicate, Schema } from "./effect.ts";
 import { BoundedText } from "./bounded-text.ts";
 import { errorMessage } from "./errors.ts";
 import { isAutomationMode } from "./pi-context.ts";

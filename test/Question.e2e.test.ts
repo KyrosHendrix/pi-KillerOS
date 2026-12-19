@@ -14,14 +14,16 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "./support/PiModules.ts";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -2512,7 +2514,7 @@ test(
 );
 
 test(
-  "Native custom answer cancellation, character limits, and selection maximum",
+  "Native custom answer cancellation and character limits",
   { timeout: 300_000 },
   (t: TestContext) =>
     Effect.runPromise(
@@ -2520,16 +2522,8 @@ test(
         yield* runNativeQuestionSelection(
           t,
           6,
-          9,
-          ({
-            terminal,
-            screens,
-            control,
-            sessionFile,
-            provider,
-            settle,
-            resizeWarningHistory,
-          }) =>
+          7,
+          ({ terminal, screens, control, sessionFile, provider, settle }) =>
             Effect.gen(function* () {
               yield* submitEditorText(terminal, "q2 turn six", {
                 signal: t.signal,
@@ -2682,7 +2676,31 @@ test(
                 /User wrote: /u,
                 "custom:4-000-astral: the custom answer publishes as written text",
               );
+            }),
+        );
+      }),
+    ),
+);
 
+test(
+  "Native custom answer control characters and selection maximum",
+  { timeout: 300_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runNativeQuestionSelection(
+          t,
+          8,
+          9,
+          ({
+            terminal,
+            screens,
+            sessionFile,
+            provider,
+            settle,
+            resizeWarningHistory,
+          }) =>
+            Effect.gen(function* () {
               yield* submitEditorText(terminal, "q2 turn eight", {
                 signal: t.signal,
               });
@@ -2702,7 +2720,11 @@ test(
                 signal: t.signal,
               });
               yield* settle("Q2T8 DONE");
-              result = singleResult(sessionFile, 2, "custom:strip-controls");
+              let result = singleResult(
+                sessionFile,
+                0,
+                "custom:strip-controls",
+              );
               assert.equal(
                 result.details?.answer,
                 "safeanswer",
@@ -2768,7 +2790,7 @@ test(
               );
               assert.equal(
                 readQuestionResults(sessionFile).length,
-                3,
+                1,
                 "custom:max-bypass: rejecting the custom answer publishes no partial result",
               );
               assert.equal(
@@ -2785,7 +2807,7 @@ test(
                 },
               );
               yield* settle("Q2T9 DONE");
-              result = singleResult(sessionFile, 3, "custom:max-bypass");
+              result = singleResult(sessionFile, 1, "custom:max-bypass");
               assert.deepEqual(
                 result.details,
                 {
@@ -2799,7 +2821,7 @@ test(
               );
 
               assert.ok(
-                terminal.screen().includes("Q2T6 DONE"),
+                terminal.screen().includes("Q2T8 DONE"),
                 "Custom-maximum warning history remains visible from the first completed turn",
               );
               assert.deepEqual(

@@ -14,7 +14,7 @@ import {
   Predicate,
   Result,
   Schema,
-} from "effect";
+} from "./effect.ts";
 import { errorMessage, reportError } from "./errors.ts";
 import {
   entryUsage,

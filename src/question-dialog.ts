@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { Effect, Schema } from "effect";
+import { Effect, Schema } from "./effect.ts";
 import {
   CUSTOM_INPUT_HISTORY_BYTES,
   FILTER_QUERY_MAX_BYTES,

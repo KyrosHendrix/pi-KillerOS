@@ -15,7 +15,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "./support/PiModules.ts";
 import { parseGoalState } from "../src/goal-state.ts";
 import { shareLaunchCaches } from "./support/LaunchCaches.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
@@ -23,7 +23,9 @@ import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
 import { sharedPi } from "./support/SharedPi.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 

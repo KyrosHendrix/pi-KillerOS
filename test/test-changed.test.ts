@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -29,7 +29,7 @@ import {
   estimateShardWallSeconds,
   selectedUnits,
 } from "../scripts/test-suite.ts";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const modules = readdirSync(new URL("../src/", import.meta.url))
@@ -384,6 +384,31 @@ test("CI packs reachable tests by recorded time and caps its shard matrix", () =
           ),
         ),
       );
+    }),
+  ));
+
+test("a CI shard plans its own share and rejects an invalid selector", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const run = (shard: string) =>
+        spawnSync(
+          process.execPath,
+          [
+            ...cli,
+            "--ci-shard",
+            shard,
+            "--diff-base",
+            "HEAD",
+            "--diff-head",
+            "HEAD",
+          ],
+          { cwd: root, encoding: "utf8" },
+        );
+      const empty = run("2/3");
+      assert.equal(empty.status, 0, empty.stderr);
+      assert.match(empty.stdout, /^Shard 2\/3: /u);
+      assert.match(empty.stdout, /0 units/u);
+      assert.notEqual(run("4/3").status, 0);
     }),
   ));
 

@@ -3,7 +3,7 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Cause, Clock, Effect, Exit, Result, Schema } from "effect";
+import { Cause, Clock, Effect, Exit, Result, Schema } from "./effect.ts";
 import { formatTime, formatTokens } from "./display.ts";
 import { errorMessage, reportError } from "./errors.ts";
 import type { GoalRuntime, GoalState, GoalStatus } from "./goal-model.ts";

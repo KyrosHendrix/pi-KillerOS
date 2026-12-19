@@ -4,7 +4,7 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { Effect } from "effect";
+import { Effect } from "./effect.ts";
 import { modelDisplayName } from "./display.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { runningTaskListStep } from "./task-list.ts";

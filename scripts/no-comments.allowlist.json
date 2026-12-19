@@ -58,7 +58,16 @@
     "// Pi keeps the run's system prompt while completion removes the tool before its follow-up."
   ],
   "test/support/TimerResolution.ts": [
+    "// Plain JavaScript spares every Pi child from loading Node's type stripper."
+  ],
+  "test/support/TestTemp.ts": [
+    "// Pi loads .agents/skills from every ancestor folder, so fixtures must not sit under the user's home."
+  ],
+  "test/support/TimerResolutionPreload.mjs": [
+    "/** @typedef {{ functions: { timeBeginPeriod(milliseconds: number): number } }} WinmmLibrary */",
+    "/** @typedef {{ dlopen(path: string, definitions: object): WinmmLibrary }} NodeFfi */",
     "// node:ffi warns that it is experimental on first load. Pi children and tests check stderr, so hide only that warning.",
-    "// A variable specifier keeps TypeScript from requiring declarations that @types/node does not ship yet."
+    "// A variable specifier keeps TypeScript from requiring declarations that @types/node does not ship yet.",
+    "/** @type {NodeFfi} */"
   ]
 }

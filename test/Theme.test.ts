@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 type ThemeJson = {
   colors: Record<string, string>;

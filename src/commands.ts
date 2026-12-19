@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import { Effect, Schema } from "effect";
+import { Effect, Schema } from "./effect.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 class SlashSuggestionsError extends Schema.TaggedError<SlashSuggestionsError>()(

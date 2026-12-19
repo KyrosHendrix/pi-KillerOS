@@ -10,12 +10,14 @@ import path from "node:path";
 import os from "node:os";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { VERSION as PI_VERSION } from "@earendil-works/pi-coding-agent";
+import { VERSION as PI_VERSION } from "./support/PiModules.ts";
 import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cli = path.join(

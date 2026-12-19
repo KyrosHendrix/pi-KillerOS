@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect } from "./effect.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type SessionEntry = ReturnType<

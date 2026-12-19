@@ -5,7 +5,7 @@ import {
   CUSTOM_INPUT_HISTORY_LIMIT,
   createCustomInputHistory,
 } from "../src/question-ui.ts";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 test("custom answer history keeps the newest hundred distinct answers", () =>
   Effect.runPromise(

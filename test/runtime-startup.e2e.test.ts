@@ -14,7 +14,9 @@ import { fileURLToPath } from "node:url";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const scenarioId = "runtime.startup-trust";
@@ -660,68 +662,28 @@ export default function (pi) {
   };
 });
 
-test(
-  "installed Pi preserves continuation, startup-abort, trust, and reload",
-  {
-    timeout: 240_000,
-  },
-  (t) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const histories: StartupHistory[] = [];
-        for (const [scenario, trusted] of [
-          ["continuation", true],
-          ["startup abort", true],
-          ["continuation", false],
-          ["startup abort", false],
-        ] as const) {
+for (const [scenario, trusted, goalRequests, ordinaryRequests] of [
+  ["continuation", true, 4, 2],
+  ["startup abort", true, 2, 1],
+  ["continuation", false, 4, 2],
+  ["startup abort", false, 2, 1],
+] as const)
+  test(
+    `installed Pi preserves ${scenario}, trust, and reload (trusted: ${trusted})`,
+    { timeout: 120_000 },
+    (t) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
           const history = yield* runHistory(scenario, trusted, t.signal);
-          histories.push(history);
           t.diagnostic(JSON.stringify({ scenarioId, ...history }));
-        }
-        assert.deepEqual(
-          histories.map(({ scenario, trusted }) => [scenario, trusted]),
-          [
-            ["continuation", true],
-            ["startup abort", true],
-            ["continuation", false],
-            ["startup abort", false],
-          ],
-        );
-        assert.deepEqual(
-          histories.map(({ goalRequests, ordinaryRequests }) => [
+          const { requests: _requests, ...counts } = history;
+          assert.deepEqual(counts, {
+            scenario,
+            trusted,
             goalRequests,
             ordinaryRequests,
-          ]),
-          [
-            [4, 2],
-            [2, 1],
-            [4, 2],
-            [2, 1],
-          ],
-        );
-        assert.deepEqual(
-          histories.reduce(
-            (counts, history) => ({
-              pi: counts.pi + history.processCounts.pi,
-              git: counts.git + history.processCounts.git,
-              other: counts.other + history.processCounts.other,
-            }),
-            { pi: 0, git: 0, other: 0 },
-          ),
-          { pi: 4, git: 4, other: 0 },
-        );
-        t.diagnostic(
-          JSON.stringify({
-            scenarioId,
-            histories: histories.length,
-            providerRequests: histories.reduce(
-              (count, history) => count + history.requests.length,
-              0,
-            ),
-            processCounts: { pi: 4, fixtureGit: 4, other: 0 },
-          }),
-        );
-      }),
-    ),
-);
+            processCounts: { pi: 1, git: 1, other: 0 },
+          });
+        }),
+      ),
+  );

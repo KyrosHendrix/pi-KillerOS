@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 function isRecord(value: unknown): value is Record<string, unknown> {

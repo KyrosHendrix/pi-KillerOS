@@ -20,13 +20,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "./support/PiModules.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -3366,625 +3368,642 @@ test(
     ),
 );
 
+const runCancellation = Effect.fnUntraced(function* (
+  scenario: (
+    fixtures: Fixture[],
+    parsers: Map<TuiFixture, PiTerminalProcess>,
+  ) => Effect.Effect<JsonObject>,
+  t: TestContext,
+) {
+  assert.equal(process.platform, "win32", "KillerOS supports Windows only");
+  const environmentBefore = captureEnvironment();
+  const fixtures: Fixture[] = [];
+  const parsers = new Map<TuiFixture, PiTerminalProcess>();
+  let primaryError: unknown;
+  let stageEvidence: JsonObject | undefined;
+  const outcome = yield* Effect.exit(
+    Effect.gen(function* () {
+      stageEvidence = yield* scenario(fixtures, parsers);
+      assert.equal(
+        captureEnvironment(),
+        environmentBefore,
+        "TUI and RPC fixtures must not mutate the runner environment",
+      );
+    }),
+  );
+  if (Exit.isFailure(outcome)) primaryError = Cause.squash(outcome.cause);
+
+  const evidence = captureFailureEvidence(fixtures);
+  const cleanupErrors: unknown[] = [];
+  for (const [fixture] of parsers) {
+    const closeErrors = yield* closeFixture(fixture);
+    cleanupErrors.push(...closeErrors);
+    const removeErrors = yield* removeFixture(fixture);
+    cleanupErrors.push(...removeErrors);
+  }
+  for (const fixture of fixtures) {
+    if (parsers.has(fixture as TuiFixture)) continue;
+    if (fixture.kind === "rpc" && existsSync(fixture.directory)) {
+      const closeErrors = yield* closeFixture(fixture);
+      cleanupErrors.push(...closeErrors);
+      const removeErrors = yield* removeFixture(fixture);
+      cleanupErrors.push(...removeErrors);
+    }
+  }
+  if (primaryError !== undefined || cleanupErrors.length > 0) {
+    yield* reportFailure({
+      scenarioId: "compaction-cancellation-aborted-settlement",
+      message:
+        "Compaction cancellation E2E scenario failed or did not clean up naturally",
+      errors: [
+        ...(primaryError === undefined ? [] : [primaryError]),
+        ...cleanupErrors,
+      ],
+      evidence,
+      details: { stage: stageEvidence },
+    });
+  }
+  assert.equal(fixtures.length, 1);
+  t.diagnostic(
+    JSON.stringify({
+      scenarioId: "compaction-cancellation-aborted-settlement",
+      piLaunches: fixtures.length,
+      stageEvidence,
+    }),
+  );
+});
+
 test(
-  "Cancelled ordinary and goal compaction cannot recover after an aborted settlement",
-  { timeout: 420_000 },
+  "Cancelled ordinary and goal compaction cannot recover after an aborted settlement (RPC)",
+  { timeout: 240_000 },
   (t: TestContext) =>
     Effect.runPromise(
-      Effect.gen(function* () {
-        assert.equal(
-          process.platform,
-          "win32",
-          "KillerOS supports Windows only",
-        );
-        const environmentBefore = captureEnvironment();
-        const fixtures: Fixture[] = [];
-        const parsers = new Map<TuiFixture, PiTerminalProcess>();
-        let primaryError: unknown;
-        const stageEvidence: JsonObject[] = [];
-
-        const scenario = Effect.gen(function* () {
-          const rpc = yield* startRpcFixture({
-            label: "cancel-rpc-controls",
-            percentRemaining: 15,
-            reserveTokens: 1,
-            keepRecentTokens: 1,
-            compactActions: ["cancel-on-abort", "custom", "cancel-on-abort"],
-            signal: t.signal,
-            tools: "killeros_goal_update",
-          });
-          fixtures.push(rpc);
-          rpc.provider.enqueue({
-            kind: "text",
-            content: "The ordinary compaction is cancelled.",
-            usageTokens: 90_000,
-          });
-          rpc.provider.enqueue({
-            kind: "text",
-            content: "The context drops below the trigger before rearming.",
-            usageTokens: 10_000,
-          });
-          rpc.provider.enqueue({
-            kind: "text",
-            content: "A later ordinary prompt proves compaction can run again.",
-            usageTokens: 90_000,
-          });
-          rpc.provider.enqueue({
-            kind: "text",
-            content: "The later ordinary continuation finished.",
-            usageTokens: 10_000,
-          });
-          rpc.provider.enqueue({
-            kind: "goal",
-            decision: {
-              status: "continue",
-              evidence: "The first authorized step completed.",
-              nextAction: "Continue the original objective.",
-            },
-            usageTokens: 90_000,
-          });
-
-          let cursor = yield* submitRpcPrompt(
-            rpc,
-            "Cancel this ordinary context recovery.",
-          );
-          yield* waitForProviderRequest(rpc, 1);
-          yield* waitForProbe(
-            rpc,
-            (event) =>
-              event.type === "session_before_compact" &&
-              event.action === "cancel-on-abort",
-            "ordinary RPC compaction hook",
-          );
-          yield* rpcCommand(rpc, "abort");
-          yield* waitForSettlements(
-            rpc,
-            cursor,
-            1,
-            "cancelled ordinary RPC compaction",
-          );
-          assert.equal(probeCount(rpc, "compaction_cancel_signal"), 1);
-          assert.equal(
-            customMessageStarts(rpc, "killeros-auto-compaction").length,
-            0,
-            "a cancelled ordinary compaction cannot send a hidden recovery message",
-          );
-          assert.equal(rpc.provider.requests.length, 1);
-          acknowledgeRpcBatch(rpc, "cancelled ordinary RPC compaction");
-
-          cursor = yield* submitRpcPrompt(
-            rpc,
-            "Drop context usage below the threshold to rearm compaction.",
-          );
-          yield* waitForProviderRequest(rpc, 2);
-          yield* waitForSettlements(
-            rpc,
-            cursor,
-            1,
-            "below-threshold rearm after cancellation",
-          );
-          assert.equal(probeCount(rpc, "session_before_compact"), 1);
-          acknowledgeRpcBatch(rpc, "below-threshold rearm after cancellation");
-
-          cursor = yield* submitRpcPrompt(
-            rpc,
-            "A later ordinary prompt can request fresh compaction.",
-          );
-          yield* waitForProviderRequest(rpc, 3);
-          yield* waitForSettlements(
-            rpc,
-            cursor,
-            2,
-            "later ordinary successful compaction",
-          );
-          assert.equal(probeCount(rpc, "session_before_compact"), 2);
-          assert.equal(
-            customMessageStarts(rpc, "killeros-auto-compaction").length,
-            1,
-            "a later request can create a new successful continuation after cancellation",
-          );
-          assert.equal(rpc.provider.requests.length, 4);
-          acknowledgeRpcBatch(
-            rpc,
-            "fresh ordinary compaction after cancellation",
-          );
-
-          const goalProbeAfter = readProbeEvents(rpc).at(-1)?.sequence ?? 0;
-          cursor = yield* submitRpcPrompt(
-            rpc,
-            "/goal Continue after the cancelled goal compaction.",
-            "handled",
-          );
-          yield* waitForProviderRequest(rpc, 5);
-          yield* waitForProbe(
-            rpc,
-            (event) =>
-              event.type === "session_before_compact" &&
-              event.action === "cancel-on-abort",
-            "goal RPC compaction hook",
-            goalProbeAfter,
-          );
-          yield* rpcCommand(rpc, "abort");
-          yield* waitForSettlements(
-            rpc,
-            cursor,
-            1,
-            "cancelled goal compaction",
-          );
-          const rpcEntries = yield* getRpcEntries(rpc);
-          const finalGoal = last(
-            goalStates(rpcEntries),
-            "cancelled goal RPC history",
-          );
-          assert.equal(finalGoal.status, "paused");
-          assert.equal(finalGoal.turns, 1);
-          assert.notEqual(finalGoal.resumeAfterManualCompaction, true);
-          assert.equal(
-            customMessageStarts(rpc, "killeros-auto-compaction").length,
-            1,
-            "goal compaction cancellation must not add another ordinary continuation",
-          );
-          assert.equal(
-            rpc.provider.requests.length,
-            5,
-            "only one provider request belongs to the cancelled goal turn",
-          );
-          const rpcStateAfterGoalCancellation = yield* getRpcState(rpc);
-          assert.equal(
-            record(
-              rpcStateAfterGoalCancellation,
-              "RPC state after goal cancellation",
-            ).pendingMessageCount,
-            0,
-          );
-          acknowledgeRpcBatch(rpc, "cancelled goal RPC compaction");
-          stageEvidence.push({
-            kind: "rpc-controls",
-            providerRequests: rpc.provider.requests.length,
-            compactionAttempts: probeCount(rpc, "session_before_compact"),
-            hiddenContinuations: customMessageStarts(
-              rpc,
-              "killeros-auto-compaction",
-            ).length,
-            goalState: finalGoal,
-          });
-
-          const stages = [
-            {
-              kind: "normal-result",
-              name: "final normal-result boundary",
-              compactionAction: "none",
-              prompt: "/goal Verify the result boundary.",
-              usage: 10_000,
-              requests: 2,
-            },
-            {
-              kind: "provider-retry",
-              name: "provider retry pending",
-              compactionAction: "none",
-              prompt: "/goal Verify retry cancellation.",
-              usage: 10_000,
-              requests: 1,
-            },
-            {
-              kind: "goal-compaction",
-              name: "goal compaction pending",
-              compactionAction: "cancel-on-abort",
-              prompt: "/goal Verify goal compaction cancellation.",
-              usage: 50_000,
-              requests: 1,
-            },
-            {
-              kind: "ordinary-compaction",
-              name: "ordinary compaction pending",
-              compactionAction: "cancel-on-abort",
-              prompt: "Verify ordinary compaction cancellation.",
-              usage: 50_000,
-              requests: 1,
-            },
-            {
-              kind: "production-entrypoint",
-              name: "production entrypoint",
-              compactionAction: "none",
-              prompt: "/goal Verify the full production extension entrypoint.",
-              usage: 10_000,
-              requests: 2,
-            },
-          ] satisfies CancellationStage[];
-
-          for (const [index, stage] of stages.entries()) {
-            const tui = yield* startTuiFixture({
-              label: `cancel-stage-${index + 1}`,
-              percentRemaining: 100,
+      runCancellation(
+        (fixtures) =>
+          Effect.gen(function* () {
+            const rpc = yield* startRpcFixture({
+              label: "cancel-rpc-controls",
+              percentRemaining: 15,
               reserveTokens: 1,
               keepRecentTokens: 1,
-              compactActions:
-                stage.compactionAction === "none"
-                  ? []
-                  : [stage.compactionAction],
-              compactionEnabled: stage.compactionAction !== "none",
-              holdAtAgentEnd:
-                stage.kind === "normal-result" ||
-                stage.kind === "production-entrypoint",
-              completionSound: true,
-              retry: stage.kind === "provider-retry" ? "slow" : "off",
+              compactActions: ["cancel-on-abort", "custom", "cancel-on-abort"],
               signal: t.signal,
               tools: "killeros_goal_update",
             });
-            fixtures.push(tui);
-            const parser = tui.terminal;
-            parsers.set(tui, parser);
-            yield* waitForTerminalScreen(
-              tui,
-              (screen) => screen.includes("❯"),
-              `${stage.name} TUI ready`,
-              -1,
+            fixtures.push(rpc);
+            rpc.provider.enqueue({
+              kind: "text",
+              content: "The ordinary compaction is cancelled.",
+              usageTokens: 90_000,
+            });
+            rpc.provider.enqueue({
+              kind: "text",
+              content: "The context drops below the trigger before rearming.",
+              usageTokens: 10_000,
+            });
+            rpc.provider.enqueue({
+              kind: "text",
+              content:
+                "A later ordinary prompt proves compaction can run again.",
+              usageTokens: 90_000,
+            });
+            rpc.provider.enqueue({
+              kind: "text",
+              content: "The later ordinary continuation finished.",
+              usageTokens: 10_000,
+            });
+            rpc.provider.enqueue({
+              kind: "goal",
+              decision: {
+                status: "continue",
+                evidence: "The first authorized step completed.",
+                nextAction: "Continue the original objective.",
+              },
+              usageTokens: 90_000,
+            });
+
+            let cursor = yield* submitRpcPrompt(
+              rpc,
+              "Cancel this ordinary context recovery.",
             );
-            const soundDialogAfter = tui.terminal.sequence;
-            yield* Effect.promise(() =>
-              tui.terminal.submitEditorText("/notification", {
-                signal: t.signal,
-              }),
+            yield* waitForProviderRequest(rpc, 1);
+            yield* waitForProbe(
+              rpc,
+              (event) =>
+                event.type === "session_before_compact" &&
+                event.action === "cancel-on-abort",
+              "ordinary RPC compaction hook",
             );
-            yield* waitForTerminalScreen(
-              tui,
-              (screen) =>
-                screen.includes("Completion sound") &&
-                screen.includes("↑↓ navigate"),
-              `${stage.name} completion sound dialog`,
-              soundDialogAfter,
+            yield* rpcCommand(rpc, "abort");
+            yield* waitForSettlements(
+              rpc,
+              cursor,
+              1,
+              "cancelled ordinary RPC compaction",
             );
-            const soundEnabledAfter = tui.terminal.sequence;
-            tui.terminal.write("\x1b[13u");
-            yield* waitForTerminalScreen(
-              tui,
-              (screen) => screen.includes("Completion sound: On"),
-              `${stage.name} completion sound enabled`,
-              soundEnabledAfter,
+            assert.equal(probeCount(rpc, "compaction_cancel_signal"), 1);
+            assert.equal(
+              customMessageStarts(rpc, "killeros-auto-compaction").length,
+              0,
+              "a cancelled ordinary compaction cannot send a hidden recovery message",
             );
-            assert.ok(
-              parser.titles.some((title) => title.includes("󰂚")),
-              `${stage.name}: completion sound preference appears in the parsed title`,
+            assert.equal(rpc.provider.requests.length, 1);
+            acknowledgeRpcBatch(rpc, "cancelled ordinary RPC compaction");
+
+            cursor = yield* submitRpcPrompt(
+              rpc,
+              "Drop context usage below the threshold to rearm compaction.",
+            );
+            yield* waitForProviderRequest(rpc, 2);
+            yield* waitForSettlements(
+              rpc,
+              cursor,
+              1,
+              "below-threshold rearm after cancellation",
+            );
+            assert.equal(probeCount(rpc, "session_before_compact"), 1);
+            acknowledgeRpcBatch(
+              rpc,
+              "below-threshold rearm after cancellation",
+            );
+
+            cursor = yield* submitRpcPrompt(
+              rpc,
+              "A later ordinary prompt can request fresh compaction.",
+            );
+            yield* waitForProviderRequest(rpc, 3);
+            yield* waitForSettlements(
+              rpc,
+              cursor,
+              2,
+              "later ordinary successful compaction",
+            );
+            assert.equal(probeCount(rpc, "session_before_compact"), 2);
+            assert.equal(
+              customMessageStarts(rpc, "killeros-auto-compaction").length,
+              1,
+              "a later request can create a new successful continuation after cancellation",
+            );
+            assert.equal(rpc.provider.requests.length, 4);
+            acknowledgeRpcBatch(
+              rpc,
+              "fresh ordinary compaction after cancellation",
+            );
+
+            const goalProbeAfter = readProbeEvents(rpc).at(-1)?.sequence ?? 0;
+            cursor = yield* submitRpcPrompt(
+              rpc,
+              "/goal Continue after the cancelled goal compaction.",
+              "handled",
+            );
+            yield* waitForProviderRequest(rpc, 5);
+            yield* waitForProbe(
+              rpc,
+              (event) =>
+                event.type === "session_before_compact" &&
+                event.action === "cancel-on-abort",
+              "goal RPC compaction hook",
+              goalProbeAfter,
+            );
+            yield* rpcCommand(rpc, "abort");
+            yield* waitForSettlements(
+              rpc,
+              cursor,
+              1,
+              "cancelled goal compaction",
+            );
+            const rpcEntries = yield* getRpcEntries(rpc);
+            const finalGoal = last(
+              goalStates(rpcEntries),
+              "cancelled goal RPC history",
+            );
+            assert.equal(finalGoal.status, "paused");
+            assert.equal(finalGoal.turns, 1);
+            assert.notEqual(finalGoal.resumeAfterManualCompaction, true);
+            assert.equal(
+              customMessageStarts(rpc, "killeros-auto-compaction").length,
+              1,
+              "goal compaction cancellation must not add another ordinary continuation",
             );
             assert.equal(
-              parser.bellCount,
+              rpc.provider.requests.length,
+              5,
+              "only one provider request belongs to the cancelled goal turn",
+            );
+            const rpcStateAfterGoalCancellation = yield* getRpcState(rpc);
+            assert.equal(
+              record(
+                rpcStateAfterGoalCancellation,
+                "RPC state after goal cancellation",
+              ).pendingMessageCount,
               0,
-              `${stage.name}: startup title BEL does not count as a completion bell`,
             );
+            acknowledgeRpcBatch(rpc, "cancelled goal RPC compaction");
+            return {
+              kind: "rpc-controls",
+              providerRequests: rpc.provider.requests.length,
+              compactionAttempts: probeCount(rpc, "session_before_compact"),
+              hiddenContinuations: customMessageStarts(
+                rpc,
+                "killeros-auto-compaction",
+              ).length,
+              goalState: finalGoal,
+            };
+          }),
+        t,
+      ),
+    ),
+);
 
-            if (
-              stage.kind === "normal-result" ||
-              stage.kind === "production-entrypoint"
-            ) {
-              tui.provider.enqueue({
-                kind: "goal",
-                decision: {
-                  status: "continue",
-                  evidence: "The first authorized step passed.",
-                  nextAction: "Verify the final response.",
-                },
-                usageTokens: stage.usage,
-              });
-              tui.provider.enqueue({
-                kind: "text",
-                content: "The normal assistant result reached agent_end.",
-                usageTokens: stage.usage,
-              });
-            } else if (stage.kind === "provider-retry") {
-              tui.provider.enqueue({
-                kind: "error",
-                status: 429,
-                message: "controlled retry cancellation",
-              });
-            } else if (stage.kind === "goal-compaction") {
-              tui.provider.enqueue({
-                kind: "goal",
-                decision: {
-                  status: "continue",
-                  evidence: "The first compaction-stage step passed.",
-                  nextAction: "Continue after compaction.",
-                },
-                usageTokens: stage.usage,
-              });
-            } else {
-              tui.provider.enqueue({
-                kind: "text",
-                content: `${stage.name} response reached its cancellation boundary.`,
-                usageTokens: stage.usage,
-              });
-            }
+const cancellationStages = [
+  {
+    kind: "normal-result",
+    name: "final normal-result boundary",
+    compactionAction: "none",
+    prompt: "/goal Verify the result boundary.",
+    usage: 10_000,
+    requests: 2,
+  },
+  {
+    kind: "provider-retry",
+    name: "provider retry pending",
+    compactionAction: "none",
+    prompt: "/goal Verify retry cancellation.",
+    usage: 10_000,
+    requests: 1,
+  },
+  {
+    kind: "goal-compaction",
+    name: "goal compaction pending",
+    compactionAction: "cancel-on-abort",
+    prompt: "/goal Verify goal compaction cancellation.",
+    usage: 50_000,
+    requests: 1,
+  },
+  {
+    kind: "ordinary-compaction",
+    name: "ordinary compaction pending",
+    compactionAction: "cancel-on-abort",
+    prompt: "Verify ordinary compaction cancellation.",
+    usage: 50_000,
+    requests: 1,
+  },
+  {
+    kind: "production-entrypoint",
+    name: "production entrypoint",
+    compactionAction: "none",
+    prompt: "/goal Verify the full production extension entrypoint.",
+    usage: 10_000,
+    requests: 2,
+  },
+] satisfies CancellationStage[];
 
-            const before = tui.terminal.sequence;
-            yield* Effect.promise(() =>
-              tui.terminal.submitEditorText(stage.prompt, { signal: t.signal }),
-            );
-            const firstRequest = yield* waitForProviderRequest(tui, 1);
-            if (
-              stage.kind === "normal-result" ||
-              stage.kind === "production-entrypoint"
-            ) {
-              const agentEnd = yield* waitForFileChange(
-                path.join(tui.directory, "agent-end.ack"),
-                t.signal,
-                `${stage.name} observed agent_end boundary`,
-                () =>
-                  existsSync(path.join(tui.directory, "agent-end.ack"))
-                    ? readFileSync(
-                        path.join(tui.directory, "agent-end.ack"),
-                        "utf8",
-                      )
-                    : undefined,
-              );
-              assert.equal(agentEnd, "agent-end-control-token\n");
-              assert.equal(
-                tui.provider.requests.length,
-                2,
-                `${stage.name}: normal-result workflow uses exactly two model calls`,
-              );
-              const secondRequest = yield* waitForProviderRequest(tui, 2);
-              assert.equal(secondRequest.index, 2);
-              tui.terminal.write("/fixture-compaction-abort\r");
-              yield* waitForProbe(
-                tui,
-                (event) => event.type === "abort_requested",
-                `${stage.name} public abort request`,
-              );
-            } else if (stage.kind === "provider-retry") {
-              yield* Effect.promise(() => firstRequest.completion);
+for (const [index, stage] of cancellationStages.entries())
+  test(
+    `Cancelled ordinary and goal compaction cannot recover after an aborted settlement (${stage.kind})`,
+    { timeout: 240_000 },
+    (t: TestContext) =>
+      Effect.runPromise(
+        runCancellation(
+          (fixtures, parsers) =>
+            Effect.gen(function* () {
+              const tui = yield* startTuiFixture({
+                label: `cancel-stage-${index + 1}`,
+                percentRemaining: 100,
+                reserveTokens: 1,
+                keepRecentTokens: 1,
+                compactActions:
+                  stage.compactionAction === "none"
+                    ? []
+                    : [stage.compactionAction],
+                compactionEnabled: stage.compactionAction !== "none",
+                holdAtAgentEnd:
+                  stage.kind === "normal-result" ||
+                  stage.kind === "production-entrypoint",
+                completionSound: true,
+                retry: stage.kind === "provider-retry" ? "slow" : "off",
+                signal: t.signal,
+                tools: "killeros_goal_update",
+              });
+              fixtures.push(tui);
+              const parser = tui.terminal;
+              parsers.set(tui, parser);
               yield* waitForTerminalScreen(
                 tui,
-                (screen) => screen.includes("Retrying (1/1) in"),
-                "native Pi provider retry pending",
-                before,
+                (screen) => screen.includes("❯"),
+                `${stage.name} TUI ready`,
+                -1,
               );
-              tui.terminal.write("/fixture-compaction-abort\r");
-            } else {
-              yield* waitForProbe(
-                tui,
-                (event) =>
-                  event.type === "session_before_compact" &&
-                  event.action === "cancel-on-abort",
-                `${stage.name} real compaction hook`,
+              const soundDialogAfter = tui.terminal.sequence;
+              yield* Effect.promise(() =>
+                tui.terminal.submitEditorText("/notification", {
+                  signal: t.signal,
+                }),
               );
-              tui.terminal.write("/fixture-compaction-abort\r");
-            }
-
-            const settledEvents = yield* waitForFileChange(
-              tui.observerFile,
-              t.signal,
-              `${stage.name} aborted agent_settled`,
-              () =>
-                readProbeEvents(tui).find(
-                  (event) =>
-                    event.type === "agent_settled" && event.aborted === true,
-                ),
-            );
-            assert.equal(
-              settledEvents.idle,
-              true,
-              `${stage.name}: Pi reports idle at aborted settlement`,
-            );
-            assert.equal(
-              settledEvents.pending,
-              false,
-              `${stage.name}: no follow-up remains queued`,
-            );
-            assert.equal(
-              tui.provider.requests.length,
-              stage.requests,
-              `${stage.name}: exact model request count`,
-            );
-            assert.equal(
-              parser.bellCount,
-              0,
-              `${stage.name}: aborted settlement does not ring the parsed terminal bell`,
-            );
-            if (stage.compactionAction !== "none") {
-              yield* waitForProbe(
+              yield* waitForTerminalScreen(
                 tui,
-                (event) => event.type === "compaction_cancel_signal",
-                `${stage.name} acknowledged compaction abort signal`,
+                (screen) =>
+                  screen.includes("Completion sound") &&
+                  screen.includes("↑↓ navigate"),
+                `${stage.name} completion sound dialog`,
+                soundDialogAfter,
               );
-              const compactFailure = yield* waitForProbe(
+              const soundEnabledAfter = tui.terminal.sequence;
+              tui.terminal.write("\x1b[13u");
+              yield* waitForTerminalScreen(
                 tui,
-                (event) => event.type === "session_compact_failed",
-                `${stage.name} native compaction cancellation completion`,
+                (screen) => screen.includes("Completion sound: On"),
+                `${stage.name} completion sound enabled`,
+                soundEnabledAfter,
+              );
+              assert.ok(
+                parser.titles.some((title) => title.includes("󰂚")),
+                `${stage.name}: completion sound preference appears in the parsed title`,
               );
               assert.equal(
-                compactFailure.aborted,
-                true,
-                `${stage.name}: Pi confirms native compaction cancellation`,
-              );
-              assert.equal(
-                probeCount(tui, "compaction_cancel_signal"),
-                1,
-                `${stage.name}: native abort reaches the compaction hook signal`,
-              );
-              assert.equal(
-                probeCount(tui, "session_compact"),
+                parser.bellCount,
                 0,
-                `${stage.name}: cancellation never claims compaction succeeded`,
+                `${stage.name}: startup title BEL does not count as a completion bell`,
               );
-            }
 
-            if (stage.kind !== "ordinary-compaction") {
-              const pendingGoalState = last(
-                goalStates(sessionFileEntries(tui)),
-                `${stage.name} persisted goal state`,
+              if (
+                stage.kind === "normal-result" ||
+                stage.kind === "production-entrypoint"
+              ) {
+                tui.provider.enqueue({
+                  kind: "goal",
+                  decision: {
+                    status: "continue",
+                    evidence: "The first authorized step passed.",
+                    nextAction: "Verify the final response.",
+                  },
+                  usageTokens: stage.usage,
+                });
+                tui.provider.enqueue({
+                  kind: "text",
+                  content: "The normal assistant result reached agent_end.",
+                  usageTokens: stage.usage,
+                });
+              } else if (stage.kind === "provider-retry") {
+                tui.provider.enqueue({
+                  kind: "error",
+                  status: 429,
+                  message: "controlled retry cancellation",
+                });
+              } else if (stage.kind === "goal-compaction") {
+                tui.provider.enqueue({
+                  kind: "goal",
+                  decision: {
+                    status: "continue",
+                    evidence: "The first compaction-stage step passed.",
+                    nextAction: "Continue after compaction.",
+                  },
+                  usageTokens: stage.usage,
+                });
+              } else {
+                tui.provider.enqueue({
+                  kind: "text",
+                  content: `${stage.name} response reached its cancellation boundary.`,
+                  usageTokens: stage.usage,
+                });
+              }
+
+              const before = tui.terminal.sequence;
+              yield* Effect.promise(() =>
+                tui.terminal.submitEditorText(stage.prompt, {
+                  signal: t.signal,
+                }),
+              );
+              const firstRequest = yield* waitForProviderRequest(tui, 1);
+              if (
+                stage.kind === "normal-result" ||
+                stage.kind === "production-entrypoint"
+              ) {
+                const agentEnd = yield* waitForFileChange(
+                  path.join(tui.directory, "agent-end.ack"),
+                  t.signal,
+                  `${stage.name} observed agent_end boundary`,
+                  () =>
+                    existsSync(path.join(tui.directory, "agent-end.ack"))
+                      ? readFileSync(
+                          path.join(tui.directory, "agent-end.ack"),
+                          "utf8",
+                        )
+                      : undefined,
+                );
+                assert.equal(agentEnd, "agent-end-control-token\n");
+                assert.equal(
+                  tui.provider.requests.length,
+                  2,
+                  `${stage.name}: normal-result workflow uses exactly two model calls`,
+                );
+                const secondRequest = yield* waitForProviderRequest(tui, 2);
+                assert.equal(secondRequest.index, 2);
+                tui.terminal.write("/fixture-compaction-abort\r");
+                yield* waitForProbe(
+                  tui,
+                  (event) => event.type === "abort_requested",
+                  `${stage.name} public abort request`,
+                );
+              } else if (stage.kind === "provider-retry") {
+                yield* Effect.promise(() => firstRequest.completion);
+                yield* waitForTerminalScreen(
+                  tui,
+                  (screen) => screen.includes("Retrying (1/1) in"),
+                  "native Pi provider retry pending",
+                  before,
+                );
+                tui.terminal.write("/fixture-compaction-abort\r");
+              } else {
+                yield* waitForProbe(
+                  tui,
+                  (event) =>
+                    event.type === "session_before_compact" &&
+                    event.action === "cancel-on-abort",
+                  `${stage.name} real compaction hook`,
+                );
+                tui.terminal.write("/fixture-compaction-abort\r");
+              }
+
+              const settledEvents = yield* waitForFileChange(
+                tui.observerFile,
+                t.signal,
+                `${stage.name} aborted agent_settled`,
+                () =>
+                  readProbeEvents(tui).find(
+                    (event) =>
+                      event.type === "agent_settled" && event.aborted === true,
+                  ),
               );
               assert.equal(
-                pendingGoalState.status,
-                "paused",
-                `${stage.name}: interrupted goal remains paused`,
-              );
-              assert.equal(
-                pendingGoalState.turns,
-                1,
-                `${stage.name}: interrupted goal records one turn`,
-              );
-              assert.equal(pendingGoalState.maxTurns, 20);
-              assert.notEqual(
-                pendingGoalState.resumeAfterManualCompaction,
+                settledEvents.idle,
                 true,
+                `${stage.name}: Pi reports idle at aborted settlement`,
               );
-            }
+              assert.equal(
+                settledEvents.pending,
+                false,
+                `${stage.name}: no follow-up remains queued`,
+              );
+              assert.equal(
+                tui.provider.requests.length,
+                stage.requests,
+                `${stage.name}: exact model request count`,
+              );
+              assert.equal(
+                parser.bellCount,
+                0,
+                `${stage.name}: aborted settlement does not ring the parsed terminal bell`,
+              );
+              if (stage.compactionAction !== "none") {
+                yield* waitForProbe(
+                  tui,
+                  (event) => event.type === "compaction_cancel_signal",
+                  `${stage.name} acknowledged compaction abort signal`,
+                );
+                const compactFailure = yield* waitForProbe(
+                  tui,
+                  (event) => event.type === "session_compact_failed",
+                  `${stage.name} native compaction cancellation completion`,
+                );
+                assert.equal(
+                  compactFailure.aborted,
+                  true,
+                  `${stage.name}: Pi confirms native compaction cancellation`,
+                );
+                assert.equal(
+                  probeCount(tui, "compaction_cancel_signal"),
+                  1,
+                  `${stage.name}: native abort reaches the compaction hook signal`,
+                );
+                assert.equal(
+                  probeCount(tui, "session_compact"),
+                  0,
+                  `${stage.name}: cancellation never claims compaction succeeded`,
+                );
+              }
 
-            if (
-              stage.kind === "normal-result" ||
-              stage.kind === "production-entrypoint"
-            ) {
-              const entriesAtBoundary = sessionFileEntries(tui);
-              assertOnlySettledReceipts(
-                entriesAtBoundary,
-                "stopped",
-                stage.name,
+              if (stage.kind !== "ordinary-compaction") {
+                const pendingGoalState = last(
+                  goalStates(sessionFileEntries(tui)),
+                  `${stage.name} persisted goal state`,
+                );
+                assert.equal(
+                  pendingGoalState.status,
+                  "paused",
+                  `${stage.name}: interrupted goal remains paused`,
+                );
+                assert.equal(
+                  pendingGoalState.turns,
+                  1,
+                  `${stage.name}: interrupted goal records one turn`,
+                );
+                assert.equal(pendingGoalState.maxTurns, 20);
+                assert.notEqual(
+                  pendingGoalState.resumeAfterManualCompaction,
+                  true,
+                );
+              }
+
+              if (
+                stage.kind === "normal-result" ||
+                stage.kind === "production-entrypoint"
+              ) {
+                const entriesAtBoundary = sessionFileEntries(tui);
+                assertOnlySettledReceipts(
+                  entriesAtBoundary,
+                  "stopped",
+                  stage.name,
+                );
+                assert.equal(
+                  customMessageStarts(tui, "killeros-auto-compaction").length,
+                  0,
+                );
+                assert.equal(
+                  customMessageStarts(tui, "killeros-goal-continuation").length,
+                  1,
+                  "only the initial authorized goal message is dispatched before cancellation",
+                );
+                assert.ok(
+                  probeCount(tui, "agent_end") >= 1,
+                  `${stage.name}: public agent_end was observed before PTY abort`,
+                );
+              }
+
+              const closed = yield* closeFixture(tui);
+              assert.deepEqual(
+                closed,
+                [],
+                `${stage.name}: terminal and provider close naturally`,
+              );
+              const savedEntries = sessionFileEntries(tui);
+              assert.deepEqual(
+                readProbeEvents(tui)
+                  .filter((event) => event.type === "agent_settled")
+                  .map((event) => event.aborted),
+                [true],
+                `${stage.name}: exactly one aborted settlement and no later successful settlement`,
               );
               assert.equal(
                 customMessageStarts(tui, "killeros-auto-compaction").length,
                 0,
+                `${stage.name}: cancellation must never dispatch an ordinary recovery`,
               );
               assert.equal(
                 customMessageStarts(tui, "killeros-goal-continuation").length,
-                1,
-                "only the initial authorized goal message is dispatched before cancellation",
+                stage.kind === "ordinary-compaction" ? 0 : 1,
+                `${stage.name}: only the initial authorized goal message may dispatch`,
               );
-              assert.ok(
-                probeCount(tui, "agent_end") >= 1,
-                `${stage.name}: public agent_end was observed before PTY abort`,
+              assert.equal(
+                tui.provider.requests.length,
+                stage.requests,
+                `${stage.name}: shutdown must not dispatch another provider request`,
               );
-            }
-
-            const closed = yield* closeFixture(tui);
-            assert.deepEqual(
-              closed,
-              [],
-              `${stage.name}: terminal and provider close naturally`,
-            );
-            const savedEntries = sessionFileEntries(tui);
-            assert.deepEqual(
-              readProbeEvents(tui)
-                .filter((event) => event.type === "agent_settled")
-                .map((event) => event.aborted),
-              [true],
-              `${stage.name}: exactly one aborted settlement and no later successful settlement`,
-            );
-            assert.equal(
-              customMessageStarts(tui, "killeros-auto-compaction").length,
-              0,
-              `${stage.name}: cancellation must never dispatch an ordinary recovery`,
-            );
-            assert.equal(
-              customMessageStarts(tui, "killeros-goal-continuation").length,
-              stage.kind === "ordinary-compaction" ? 0 : 1,
-              `${stage.name}: only the initial authorized goal message may dispatch`,
-            );
-            assert.equal(
-              tui.provider.requests.length,
-              stage.requests,
-              `${stage.name}: shutdown must not dispatch another provider request`,
-            );
-            assertOnlySettledReceipts(savedEntries, "stopped", stage.name);
-            if (stage.kind !== "ordinary-compaction") {
-              const finalState = last(
-                goalStates(savedEntries),
-                `${stage.name} final goal state`,
+              assertOnlySettledReceipts(savedEntries, "stopped", stage.name);
+              if (stage.kind !== "ordinary-compaction") {
+                const finalState = last(
+                  goalStates(savedEntries),
+                  `${stage.name} final goal state`,
+                );
+                assert.equal(finalState.status, "paused");
+                assert.equal(finalState.turns, 1);
+              }
+              assert.equal(
+                parser.bellCount,
+                0,
+                `${stage.name}: no final completion bell after saved settlement`,
               );
-              assert.equal(finalState.status, "paused");
-              assert.equal(finalState.turns, 1);
-            }
-            assert.equal(
-              parser.bellCount,
-              0,
-              `${stage.name}: no final completion bell after saved settlement`,
-            );
-            assert.equal(
-              tui.provider.remainingPlans,
-              0,
-              `${stage.name}: all planned external responses were consumed`,
-            );
-            stageEvidence.push({
-              stage: stage.name,
-              mode: "tui",
-              providerRequests: tui.provider.requests.length,
-              settledAborted: true,
-              receipts: savedEntries.filter(
-                (entry) =>
-                  entry.type === "custom" &&
-                  entry.customType === "killeros-worked-for",
-              ).length,
-              parserBells: parser.bellCount,
-              compactionCancelSignals: probeCount(
-                tui,
-                "compaction_cancel_signal",
-              ),
-              cleanup: "natural",
-            });
-            parsers.delete(tui);
-            const removeFixtureErrors = yield* removeFixture(tui);
-            cleanupErrorsForFixture(tui, removeFixtureErrors);
-          }
-
-          assert.equal(
-            captureEnvironment(),
-            environmentBefore,
-            "TUI and RPC fixtures must not mutate the runner environment",
-          );
-        });
-        const outcome = yield* Effect.exit(scenario);
-        if (Exit.isFailure(outcome)) primaryError = Cause.squash(outcome.cause);
-
-        const evidence = captureFailureEvidence(fixtures);
-        const cleanupErrors: unknown[] = [];
-        for (const [fixture] of parsers) {
-          const closeErrors = yield* closeFixture(fixture);
-          cleanupErrors.push(...closeErrors);
-          const removeErrors = yield* removeFixture(fixture);
-          cleanupErrors.push(...removeErrors);
-        }
-        for (const fixture of fixtures) {
-          if (parsers.has(fixture as TuiFixture)) continue;
-          if (fixture.kind === "rpc" && existsSync(fixture.directory)) {
-            const closeErrors = yield* closeFixture(fixture);
-            cleanupErrors.push(...closeErrors);
-            const removeErrors = yield* removeFixture(fixture);
-            cleanupErrors.push(...removeErrors);
-          }
-        }
-        if (primaryError !== undefined || cleanupErrors.length > 0) {
-          yield* reportFailure({
-            scenarioId: "compaction-cancellation-aborted-settlement",
-            message:
-              "Compaction cancellation E2E scenario failed or did not clean up naturally",
-            errors: [
-              ...(primaryError === undefined ? [] : [primaryError]),
-              ...cleanupErrors,
-            ],
-            evidence,
-            details: { stages: stageEvidence },
-          });
-        }
-        assert.equal(
-          fixtures.filter((fixture) => fixture.kind === "tui").length,
-          5,
-        );
-        assert.equal(
-          fixtures.filter((fixture) => fixture.kind === "rpc").length,
-          1,
-        );
-        assert.deepEqual(
-          stageEvidence.slice(1).map((stage) => stage.providerRequests),
-          [2, 1, 1, 1, 2],
-        );
-        t.diagnostic(
-          JSON.stringify({
-            scenarioId: "compaction-cancellation-aborted-settlement",
-            piLaunches: fixtures.length,
-            stageEvidence,
-          }),
-        );
-      }),
-    ),
-);
+              assert.equal(
+                tui.provider.remainingPlans,
+                0,
+                `${stage.name}: all planned external responses were consumed`,
+              );
+              const evidence = {
+                stage: stage.name,
+                mode: "tui",
+                providerRequests: tui.provider.requests.length,
+                settledAborted: true,
+                receipts: savedEntries.filter(
+                  (entry) =>
+                    entry.type === "custom" &&
+                    entry.customType === "killeros-worked-for",
+                ).length,
+                parserBells: parser.bellCount,
+                compactionCancelSignals: probeCount(
+                  tui,
+                  "compaction_cancel_signal",
+                ),
+                cleanup: "natural",
+              };
+              parsers.delete(tui);
+              const removeFixtureErrors = yield* removeFixture(tui);
+              cleanupErrorsForFixture(tui, removeFixtureErrors);
+              return evidence;
+            }),
+          t,
+        ),
+      ),
+  );
 
 function cleanupErrorsForFixture(_fixture: Fixture, errors: unknown[]): void {
   if (errors.length > 0)

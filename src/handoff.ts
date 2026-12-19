@@ -1,4 +1,4 @@
-import { Cause, Clock, Effect, Exit, Option, Schema } from "effect";
+import { Cause, Clock, Effect, Exit, Option, Schema } from "./effect.ts";
 import { contentText } from "@earendil-works/pi-ai";
 import {
   BorderedLoader,

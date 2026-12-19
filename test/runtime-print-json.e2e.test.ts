@@ -17,7 +17,9 @@ import { shareLaunchCaches } from "./support/LaunchCaches.ts";
 import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const scenarioId = "runtime.print-json-trust";
@@ -31,20 +33,6 @@ type ProviderObservation = {
   personalMarkerCount: number;
   toolNames: string[];
   questionErrorObserved: boolean;
-};
-
-type HistoryResult = {
-  mode: OutputMode;
-  trusted: boolean;
-  fixtureDirectory: string;
-  providerRequests: number;
-  piLaunches: number;
-  naturalExits: number;
-  fixtureGitInitializations: number;
-  gitCommands: number;
-  sessionEntries: number;
-  jsonSettlementObserved: boolean;
-  observations: ProviderObservation[];
 };
 
 function isUnknownRecord(value: unknown): value is Record<string, unknown> {
@@ -707,88 +695,52 @@ const runHistory = Effect.fnUntraced(function* (
   };
 });
 
-test(
-  "installed Pi print and JSON preserve trust and reject interactive workflows",
-  { timeout: 60_000 },
-  (t) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const processEnvironmentBefore = JSON.stringify(
-          Object.entries(process.env).sort(([left], [right]) =>
-            left.localeCompare(right),
-          ),
-        );
-        const histories: HistoryResult[] = [];
-        for (const mode of ["print", "json"] as const) {
-          for (const trusted of [true, false] as const) {
-            const history = yield* runHistory(mode, trusted, t.signal);
-            histories.push(history);
-            t.diagnostic(
-              JSON.stringify({
-                scenarioId,
-                mode: history.mode,
-                trusted: history.trusted,
-                providerRequests: history.providerRequests,
-                piLaunches: history.piLaunches,
-                naturalExits: history.naturalExits,
-                fixtureGitInitializations: history.fixtureGitInitializations,
-                gitCommands: history.gitCommands,
-                sessionEntries: history.sessionEntries,
-                jsonSettlementObserved: history.jsonSettlementObserved,
-                observations: history.observations,
-              }),
-            );
-          }
-        }
+const fixtureDirectories = new Set<string>();
 
-        assert.deepEqual(
-          histories.map((history) => [
-            history.mode,
-            history.trusted,
-            history.providerRequests,
-            history.piLaunches,
-            history.naturalExits,
-            history.fixtureGitInitializations,
-          ]),
-          [
-            ["print", true, 2, 2, 2, 1],
-            ["print", false, 2, 2, 2, 1],
-            ["json", true, 2, 2, 2, 1],
-            ["json", false, 2, 2, 2, 1],
-          ],
-        );
-        assert.equal(
-          new Set(histories.map((history) => history.fixtureDirectory)).size,
-          4,
-          "Each mode/trust history must own a fresh fixture directory",
-        );
-        assert.equal(
-          histories.reduce((total, history) => total + history.piLaunches, 0),
-          8,
-        );
-        assert.equal(
-          histories.reduce(
-            (total, history) => total + history.fixtureGitInitializations,
-            0,
-          ),
-          4,
-        );
-        assert.equal(
-          histories.filter(
-            (history) =>
-              history.mode === "json" && history.jsonSettlementObserved,
-          ).length,
-          2,
-        );
-        assert.equal(
-          JSON.stringify(
-            Object.entries(process.env).sort(([left], [right]) =>
-              left.localeCompare(right),
-            ),
-          ),
-          processEnvironmentBefore,
-          "Fixture setup must not mutate the runner environment",
-        );
-      }),
-    ),
-);
+for (const mode of ["print", "json"] as const)
+  for (const trusted of [true, false] as const)
+    test(
+      `installed Pi ${mode} mode preserves trust and rejects interactive workflows (trusted: ${trusted})`,
+      { timeout: 60_000 },
+      (t) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const runnerEnvironment = () =>
+              JSON.stringify(
+                Object.entries(process.env).sort(([left], [right]) =>
+                  left.localeCompare(right),
+                ),
+              );
+            const processEnvironmentBefore = runnerEnvironment();
+            const { fixtureDirectory, ...history } = yield* runHistory(
+              mode,
+              trusted,
+              t.signal,
+            );
+            t.diagnostic(JSON.stringify({ scenarioId, ...history }));
+            assert.deepEqual(
+              [
+                history.mode,
+                history.trusted,
+                history.providerRequests,
+                history.piLaunches,
+                history.naturalExits,
+                history.fixtureGitInitializations,
+                history.jsonSettlementObserved,
+              ],
+              [mode, trusted, 2, 2, 2, 1, mode === "json"],
+            );
+            assert.equal(
+              fixtureDirectories.has(fixtureDirectory),
+              false,
+              "Each mode/trust history must own a fresh fixture directory",
+            );
+            fixtureDirectories.add(fixtureDirectory);
+            assert.equal(
+              runnerEnvironment(),
+              processEnvironmentBefore,
+              "Fixture setup must not mutate the runner environment",
+            );
+          }),
+        ),
+    );

@@ -12,7 +12,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { Cause, Clock, Effect, Exit, Option, Schema, type Scope } from "effect";
+import {
+  Cause,
+  Clock,
+  Effect,
+  Exit,
+  Option,
+  Schema,
+  type Scope,
+} from "./effect.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { errorMessage, hasErrorCode } from "./errors.ts";
 

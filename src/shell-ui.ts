@@ -2,7 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Effect, Schema } from "effect";
+import { Effect, Schema } from "./effect.ts";
 import type { SlashCommandResolver } from "./commands.ts";
 import { reportErrorEffect } from "./errors.ts";
 import type { ShellUi } from "./shell-ui-view.ts";

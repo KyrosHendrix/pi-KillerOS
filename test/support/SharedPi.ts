@@ -10,7 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { after } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { Effect, Exit } from "effect";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import { removeDirectoryEventually } from "./FileCleanup.ts";
 import { PiRpcProcess } from "./PiRpcProcess.ts";
 

@@ -6,7 +6,7 @@ import {
   readSync,
   type BigIntStats,
 } from "node:fs";
-import { Cause, Effect, Exit, Schema } from "effect";
+import { Cause, Effect, Exit, Schema } from "./effect.ts";
 
 export function sameFileIdentity(
   left: BigIntStats,
