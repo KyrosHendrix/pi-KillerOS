@@ -539,7 +539,7 @@ jobs:
     name: Quality
     needs: [plan, static-checks, publication-lifecycle, quality-tests, push-tests, pi-latest-check, pi-latest-tests]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'ubuntu-slim' }}
     timeout-minutes: 5
     steps:
       - name: Require every quality job

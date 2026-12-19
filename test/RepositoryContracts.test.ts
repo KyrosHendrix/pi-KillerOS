@@ -212,11 +212,9 @@ test("Oxlint lint enforces repository rules and ignores", () =>
           const grouped = new Map<string, string>();
           const known = new Set(knownFiles);
           const clean = output.replace(/\u001B\[[0-9;]*m/gu, "");
-          for (const block of clean.split(/\n\n(?=  [xÃ—] )/u)) {
+          for (const block of clean.split(/\n\n(?=  [x×] )/u)) {
             if (block.trim() === "") continue;
-            const location = /(?:,-|â•­â”€)\[([^:\]]+):\d+:\d+\]/u.exec(
-              block,
-            )?.[1];
+            const location = /(?:,-|╭─)\[([^:\]]+):\d+:\d+\]/u.exec(block)?.[1];
             if (location === undefined || !known.has(location)) {
               assert.fail(
                 `Unknown oxlint diagnostic location: ${location ?? "missing"}\n${clean}`,
