@@ -26,6 +26,6 @@
 - Use real Pi CLI via `test/support/`. Split independent scenarios into top-level tests. Map new modules/tests in `scripts/test-changed.ts`.
 - Investigate CI reports. Rerun failures. Fix, never mask. Link unresolved issues with reports in PRs. Restore manifest and lockfile after compatibility installs.
 - For persistently uneven shards, save `gh run view <run> --log`, then run `node scripts/test-suite.ts --record <green-log>`.
-- Follow [root checks and CI reuse](README.md#build-from-source). Install for fresh checkouts/lockfile changes. Code: affected tests, then `pnpm run check` and `pnpm run test:changed`. Full local suite by request only.
-- README/changelog: verify paths/examples and run RepositoryContracts. Release metadata: also run verify-release and release-notes tests.
-- `AGENTS.md`/`docs/` alone: verify paths, headings and commands. Skip runtime tests.
+- Leave checks and tests to [PR CI](README.md#build-from-source). Run them locally only by request or to reproduce a CI failure, limited to the failing check or test. Report local checks as `SKIPPED` until CI runs. Install for fresh checkouts/lockfile changes.
+- README/changelog: verify paths/examples.
+- `AGENTS.md`/`docs/` alone: verify paths, headings and commands.
