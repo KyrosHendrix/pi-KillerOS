@@ -9,7 +9,7 @@ export function isAutomationMode(ctx: Pick<ExtensionContext, "mode">): boolean {
   return ctx.mode === "tui" || ctx.mode === "rpc";
 }
 
-export const readContextUsageEffect = Effect.fnUntraced(function* (
+const readContextUsageEffect = Effect.fnUntraced(function* (
   ctx: Pick<ExtensionContext, "getContextUsage">,
 ): Effect.fn.Return<ReturnType<ExtensionContext["getContextUsage"]>> {
   return yield* Effect.try({

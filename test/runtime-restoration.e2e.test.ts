@@ -1,3 +1,4 @@
+import { record, records } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -12,17 +13,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function record(value: unknown): Record<string, unknown> {
-  assert.ok(isRecord(value));
-  return value;
-}
-function records(value: unknown): Record<string, unknown>[] {
-  assert.ok(Array.isArray(value));
-  return value.map(record);
-}
 type ToolTraceEvent = { kind: "start" | "end"; toolName: string };
 
 test(

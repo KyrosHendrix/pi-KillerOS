@@ -11,7 +11,7 @@ import { BoundedText } from "./bounded-text.ts";
 import { isAutomationMode } from "./pi-context.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
-export const TASK_LIST_TOOL = "killeros_task_list";
+const TASK_LIST_TOOL = "killeros_task_list";
 const WIDGET_KEY = "killeros-task-list";
 const STATUS_KEY = "killeros-task-list";
 const MAX_TASK_LIST_ROWS = 9;
@@ -30,7 +30,7 @@ const TaskListDetails = Schema.Struct({
   ),
   explanation: Schema.optional(Schema.String),
 });
-export type TaskListDetails = typeof TaskListDetails.Type;
+type TaskListDetails = typeof TaskListDetails.Type;
 const decodeTaskListDetails = Schema.decodeUnknownOption(TaskListDetails);
 
 class TaskListError extends Schema.TaggedError<TaskListError>()(

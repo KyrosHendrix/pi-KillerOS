@@ -1,3 +1,8 @@
+import {
+  makeBarrier,
+  type Barrier as ProviderBarrier,
+} from "./support/Barrier.ts";
+import { isRecord as isRecordValue } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -70,7 +75,7 @@ type ProviderRequest = {
   body: RecordValue;
   completion: Promise<ProviderOutcome>;
 };
-type ProviderBarrier = { released: Promise<void>; release(): void };
+
 type ProviderToolCall = { name: string; arguments: RecordValue };
 type ProviderPlan =
   | { kind: "stop" }
@@ -98,10 +103,6 @@ type RpcWaiter = {
 };
 type NotificationObservation = { count(): number; stop(): void };
 
-function isRecordValue(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function record(value: unknown, label: string): RecordValue {
   if (!isRecordValue(value))
     throw new Error(`Expected ${label} to be an object`);
@@ -119,22 +120,6 @@ function stringField(value: RecordValue, key: string): string {
   if (typeof field !== "string")
     throw new Error(`Expected ${key} to be a string`);
   return field;
-}
-
-function makeBarrier(): ProviderBarrier {
-  let resolveRelease: () => void = () => {};
-  let isReleased = false;
-  const released = new Promise<void>((resolve) => {
-    resolveRelease = resolve;
-  });
-  return {
-    released,
-    release() {
-      if (isReleased) return;
-      isReleased = true;
-      resolveRelease();
-    },
-  };
 }
 
 function waitWithTimeout<T>(

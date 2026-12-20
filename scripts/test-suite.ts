@@ -54,14 +54,14 @@ export function localConcurrency(
 }
 
 export type Unit = TestUnit | LifecycleUnit;
-export type TestUnit = {
+type TestUnit = {
   kind: "tests";
   name: string;
   file: string;
   seconds: number;
   select?: { mode: "only" | "skip"; tests: readonly string[] };
 };
-export type LifecycleUnit = {
+type LifecycleUnit = {
   kind: "lifecycle";
   name: string;
   files: readonly string[];
@@ -264,7 +264,7 @@ export function selectedUnits(
   ];
 }
 
-export type Shard = { units: Unit[]; seconds: number };
+type Shard = { units: Unit[]; seconds: number };
 
 export function assignShards(units: readonly Unit[], total: number): Shard[] {
   const shards: Shard[] = Array.from({ length: total }, () => ({
@@ -344,9 +344,9 @@ export function unitArguments(unit: Unit): string[] {
 const unitFiles = (unit: Unit): readonly string[] =>
   unit.kind === "lifecycle" ? unit.files : [unit.file];
 
-export type TopLevel = { name: string; milliseconds: number };
+type TopLevel = { name: string; milliseconds: number };
 
-export type UnitResult = {
+type UnitResult = {
   unit: Unit;
   code: number | null;
   topLevel: TopLevel[];

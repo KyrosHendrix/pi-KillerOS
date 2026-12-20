@@ -601,14 +601,14 @@ export function parseGoalState(value: unknown): GoalState | undefined {
   }
 }
 
-export class GoalDeliverableChangedError extends Schema.TaggedError<GoalDeliverableChangedError>()(
+class GoalDeliverableChangedError extends Schema.TaggedError<GoalDeliverableChangedError>()(
   "GoalDeliverableChangedError",
   {
     message: Schema.String,
   },
 ) {}
 
-export class GoalFileError extends Schema.TaggedError<GoalFileError>()(
+class GoalFileError extends Schema.TaggedError<GoalFileError>()(
   "GoalFileError",
   {
     message: Schema.String,
@@ -621,7 +621,7 @@ class GoalFileMissingError extends Schema.TaggedError<GoalFileMissingError>()(
   {},
 ) {}
 
-export class GoalVerificationError extends Schema.TaggedError<GoalVerificationError>()(
+class GoalVerificationError extends Schema.TaggedError<GoalVerificationError>()(
   "GoalVerificationError",
   {
     message: Schema.String,

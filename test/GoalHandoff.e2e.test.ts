@@ -1,3 +1,5 @@
+import { goalState } from "./support/GoalFixtures.ts";
+import { record, records } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -24,36 +26,6 @@ const usage = {
 };
 
 type RecordValue = Record<string, unknown>;
-function isRecord(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function record(value: unknown): RecordValue {
-  assert.ok(isRecord(value));
-  return value;
-}
-function records(value: unknown): RecordValue[] {
-  assert.ok(Array.isArray(value));
-  return value.map(record);
-}
-function goalState(status: "active" | "paused" = "paused", turns = 0) {
-  const now = Date.now();
-  const common = {
-    version: 1,
-    revision: 1,
-    objective: "Old objective before the user edit",
-    createdAt: now,
-    updatedAt: now,
-    activeMilliseconds: 0,
-    turns,
-    blockedAuditStartTurn: 0,
-    baselineTokens: 0,
-    maxTurns: 20,
-    turnPhase: "ready",
-  } satisfies Partial<GoalState>;
-  return status === "active"
-    ? { ...common, status, activeStartedAt: now }
-    : { ...common, status };
-}
 const until = Effect.fnUntraced(function* (
   predicate: () => boolean | Promise<boolean>,
 ) {

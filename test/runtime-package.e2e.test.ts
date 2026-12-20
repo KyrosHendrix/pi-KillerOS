@@ -1,3 +1,4 @@
+import { record } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -31,15 +32,6 @@ const cliPath = path.join(
   root,
   "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
 );
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function record(value: unknown): Record<string, unknown> {
-  assert.ok(isRecord(value));
-  return value;
-}
 
 function readHistory(file: string): Record<string, unknown>[] {
   return readFileSync(file, "utf8")

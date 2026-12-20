@@ -1,3 +1,4 @@
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -243,10 +244,6 @@ export default function settingsExternalIoFixture(pi) {
   });
 }
 `;
-
-function isRecord(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function requireRecord(value: unknown, label: string): RecordValue {
   if (!isRecord(value)) throw new Error(`${label} must be an object`);

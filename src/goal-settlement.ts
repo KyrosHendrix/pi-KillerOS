@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Schema } from "./effect.ts";
+import { Cause, Effect, Exit } from "./effect.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -7,6 +7,7 @@ import type { AutoCompactionGoalHandlers } from "./auto-compaction.ts";
 import { errorMessage, reportError } from "./errors.ts";
 import { isAutomationMode, wasAborted } from "./pi-context.ts";
 import {
+  GoalTransitionError,
   isSavedSession,
   pauseGoal,
   pauseGoalAfterFailure,
@@ -21,14 +22,6 @@ import {
 import { boundGoalText } from "./goal-state.ts";
 import type { GoalRuntime, GoalState } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
-
-export class GoalTransitionError extends Schema.TaggedError<GoalTransitionError>()(
-  "GoalTransitionError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
 
 const deferGoalTurnWorkEffect = (work: () => void): Effect.Effect<void> =>
   Effect.sync(() => {

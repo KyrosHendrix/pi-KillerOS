@@ -1,3 +1,4 @@
+import { isRecord as isUnknownRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import {
@@ -33,10 +34,6 @@ type ProviderObservation = {
   personalMarkerCount: number;
   toolNames: string[];
 };
-
-function isUnknownRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isUnknownArray(value: unknown): value is unknown[] {
   return Array.isArray(value);

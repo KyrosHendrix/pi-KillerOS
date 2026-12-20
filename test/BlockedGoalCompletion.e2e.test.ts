@@ -1,4 +1,17 @@
 "use strict";
+import {
+  type SavedGoalEntry,
+  record,
+  records,
+  parseJson,
+  stringField,
+  numberField,
+  savedGoalEntries,
+  providerBodyIncludes,
+  assertGoalIdle,
+  probeEventCount,
+} from "./support/GoalFixtures.ts";
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -68,7 +81,6 @@ type ProviderRequest = {
   body: RecordValue;
   completion: Promise<"finished" | "closed">;
 };
-type SavedGoalEntry = { id: string; event: string; state: RecordValue | null };
 type FixturePlan = {
   status: string;
   verification?: {
@@ -115,40 +127,6 @@ const repositoryCliPath = path.join(
   repositoryRoot,
   "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
 );
-
-function isRecord(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function record(value: unknown, label = "JSON object"): RecordValue {
-  if (!isRecord(value))
-    throw new Error(`Expected ${label} to be a JSON object`);
-  return value;
-}
-
-function records(value: unknown, label = "JSON array"): RecordValue[] {
-  if (!Array.isArray(value))
-    throw new Error(`Expected ${label} to be a JSON array`);
-  return value.map((entry) => record(entry, label));
-}
-
-function parseJson(value: string): unknown {
-  return JSON.parse(value);
-}
-
-function stringField(value: RecordValue, name: string): string {
-  const field = value[name];
-  if (typeof field !== "string")
-    throw new Error(`Expected string field ${name}`);
-  return field;
-}
-
-function numberField(value: RecordValue, name: string): number {
-  const field = value[name];
-  if (typeof field !== "number" || !Number.isFinite(field))
-    throw new Error(`Expected numeric field ${name}`);
-  return field;
-}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -1086,23 +1064,6 @@ const goalEntriesOf = Effect.fnUntraced(function* (
   return records(data.entries, "saved session entries");
 });
 
-function savedGoalEntries(entries: RecordValue[]): SavedGoalEntry[] {
-  return entries.flatMap((entry) => {
-    if (entry.type !== "custom" || entry.customType !== "killeros-goal")
-      return [];
-    const data = record(entry.data, "saved goal entry data");
-    const state =
-      data.state === null ? null : record(data.state, "saved goal state");
-    return [
-      {
-        id: stringField(entry, "id"),
-        event: stringField(data, "event"),
-        state,
-      },
-    ];
-  });
-}
-
 function lastSavedGoal(
   entries: SavedGoalEntry[],
   label: string,
@@ -1171,11 +1132,6 @@ function savedGoalEntriesFromSessionFile(
   return savedGoalEntries(lines);
 }
 
-function providerBodyIncludes(body: RecordValue, text: string): boolean {
-  const raw = JSON.stringify(body);
-  return raw.includes(text) || raw.includes(JSON.stringify(text).slice(1, -1));
-}
-
 function acknowledgeGoalBatch(
   fixture: BlockedGoalFixture,
   label: string,
@@ -1203,24 +1159,6 @@ function acknowledgeGoalBatch(
   );
   fixture.batches.push({ label, first, through, records: count });
   fixture.acknowledgedSequence = through;
-}
-
-function assertGoalIdle(state: RecordValue, label: string): void {
-  assert.equal(
-    state.isStreaming,
-    false,
-    `${label}: Pi must not still be streaming`,
-  );
-  assert.equal(
-    state.isCompacting,
-    false,
-    `${label}: Pi must not still be compacting`,
-  );
-  assert.equal(
-    state.pendingMessageCount,
-    0,
-    `${label}: no follow-up may remain queued`,
-  );
 }
 
 const waitForGoalSettled = Effect.fnUntraced(function* (
@@ -1513,10 +1451,6 @@ function readProbeEvents(observerPath: string, label: string): RecordValue[] {
     .split(/\r?\n/u)
     .filter(Boolean)
     .map((line, index) => record(parseJson(line), `${label}[${index}]`));
-}
-
-function probeEventCount(events: RecordValue[], type: string): number {
-  return events.filter((event) => event.type === type).length;
 }
 
 const waitForPlanJson = Effect.fnUntraced(function* (

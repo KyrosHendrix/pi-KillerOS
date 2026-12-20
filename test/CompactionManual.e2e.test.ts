@@ -1,3 +1,5 @@
+import { makeBarrier, type Barrier } from "./support/Barrier.ts";
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -45,7 +47,7 @@ type ProviderReply =
   | { kind: "text"; content: string; usageTokens?: number }
   | { kind: "complete"; evidence: string; usageTokens?: number }
   | { kind: "error"; status: number; message: string; errorType?: string };
-type Barrier = { released: Promise<void>; release(): void };
+
 type ProviderPlan =
   | ProviderReply
   | { kind: "held"; barrier: Barrier; fallback: ProviderReply };
@@ -93,10 +95,6 @@ type Fixture = FixtureBase & {
   pendingRpcCursors: Map<symbol, number>;
 };
 
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function record(value: unknown, label: string): JsonObject {
   if (!isRecord(value)) throw new Error(`${label} must be a JSON object`);
   return value;
@@ -120,22 +118,6 @@ function errorText(error: unknown): string {
   return error instanceof Error
     ? (error.stack ?? error.message)
     : String(error);
-}
-
-function makeBarrier(): Barrier {
-  let releasePromise: () => void = () => {};
-  let released = false;
-  const promise = new Promise<void>((resolve) => {
-    releasePromise = resolve;
-  });
-  return {
-    released: promise,
-    release() {
-      if (released) return;
-      released = true;
-      releasePromise();
-    },
-  };
 }
 
 class LocalProvider {

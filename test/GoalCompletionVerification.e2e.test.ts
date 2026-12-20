@@ -1,3 +1,19 @@
+import {
+  type SavedGoalEntry,
+  record,
+  records,
+  parseJson,
+  stringField,
+  numberField,
+  savedGoalEntries,
+  providerBodyIncludes,
+  assertGoalIdle,
+  probeEventCount,
+} from "./support/GoalFixtures.ts";
+import {
+  makeBarrier,
+  type Barrier as ProviderBarrier,
+} from "./support/Barrier.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -50,41 +66,6 @@ type RecordValue = Record<string, unknown>;
 type PromiseOutcome<T> =
   | { kind: "resolved"; value: T }
   | { kind: "rejected"; error: unknown };
-
-function isRecord(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function record(value: unknown, label = "JSON object"): RecordValue {
-  if (!isRecord(value))
-    throw new Error(`Expected ${label} to be a JSON object`);
-  return value;
-}
-
-function records(value: unknown, label = "JSON array"): RecordValue[] {
-  if (!Array.isArray(value))
-    throw new Error(`Expected ${label} to be a JSON array`);
-  return value.map((entry) => record(entry, label));
-}
-
-function parseJson(value: string): unknown {
-  const parsed: unknown = JSON.parse(value);
-  return parsed;
-}
-
-function stringField(value: RecordValue, name: string): string {
-  const field = value[name];
-  if (typeof field !== "string")
-    throw new Error(`Expected string field ${name}`);
-  return field;
-}
-
-function numberField(value: RecordValue, name: string): number {
-  const field = value[name];
-  if (typeof field !== "number" || !Number.isFinite(field))
-    throw new Error(`Expected numeric field ${name}`);
-  return field;
-}
 
 function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
@@ -1200,12 +1181,11 @@ type ProviderRequest = {
   body: RecordValue;
   completion: Promise<ProviderOutcome>;
 };
-type ProviderBarrier = { released: Promise<void>; release(): void };
+
 type ProviderPlan =
   | { kind: "stop" }
   | { kind: "goal"; decision: RecordValue }
   | { kind: "held"; barrier: ProviderBarrier; decision?: RecordValue };
-type SavedGoalEntry = { id: string; event: string; state: RecordValue | null };
 type ProviderWaiter = {
   count: number;
   resolve(request: ProviderRequest): void;
@@ -1222,22 +1202,6 @@ const goalReplaceNotice =
 const goalFixtureProvider = "goal-verification-local";
 const goalFixtureModel = "local";
 const abortedToolResultText = "This operation was aborted";
-
-function makeBarrier(): ProviderBarrier {
-  let resolveRelease: () => void = () => {};
-  let isReleased = false;
-  const released = new Promise<void>((resolve) => {
-    resolveRelease = resolve;
-  });
-  return {
-    released,
-    release() {
-      if (isReleased) return;
-      isReleased = true;
-      resolveRelease();
-    },
-  };
-}
 
 class LocalProvider {
   readonly faults: string[] = [];
@@ -1864,23 +1828,6 @@ const initializeGoalFixture = Effect.fnUntraced(function* (
   acknowledgeGoalBatch(fixture, `${label}: startup`);
 });
 
-function savedGoalEntries(entries: RecordValue[]): SavedGoalEntry[] {
-  return entries.flatMap((entry) => {
-    if (entry.type !== "custom" || entry.customType !== "killeros-goal")
-      return [];
-    const data = record(entry.data, "saved goal entry data");
-    const state =
-      data.state === null ? null : record(data.state, "saved goal state");
-    return [
-      {
-        id: stringField(entry, "id"),
-        event: stringField(data, "event"),
-        state,
-      },
-    ];
-  });
-}
-
 function savedGoalEvent(
   entries: SavedGoalEntry[],
   event: string,
@@ -1939,11 +1886,6 @@ function toolResultText(message: RecordValue): string {
   return content.map((part) => stringField(part, "text")).join("\n");
 }
 
-function providerBodyIncludes(body: RecordValue, text: string): boolean {
-  const raw = JSON.stringify(body);
-  return raw.includes(text) || raw.includes(JSON.stringify(text).slice(1, -1));
-}
-
 function acknowledgeGoalBatch(fixture: GoalFixture, label: string): void {
   const through = fixture.rpc.currentSequence;
   const first = fixture.rpc.firstSequence;
@@ -1966,24 +1908,6 @@ function acknowledgeGoalBatch(fixture: GoalFixture, label: string): void {
   );
   fixture.batches.push({ label, first, through, records: count });
   fixture.acknowledgedSequence = through;
-}
-
-function assertGoalIdle(state: RecordValue, label: string): void {
-  assert.equal(
-    state.isStreaming,
-    false,
-    `${label}: Pi must not still be streaming`,
-  );
-  assert.equal(
-    state.isCompacting,
-    false,
-    `${label}: Pi must not still be compacting`,
-  );
-  assert.equal(
-    state.pendingMessageCount,
-    0,
-    `${label}: no follow-up may remain queued`,
-  );
 }
 
 const waitForGoalSettled = Effect.fnUntraced(function* (
@@ -2223,10 +2147,6 @@ function readProbeEvents(observerPath: string): RecordValue[] {
     .split(/\r?\n/u)
     .filter(Boolean)
     .map((line, index) => record(parseJson(line), `observer[${index}]`));
-}
-
-function probeEventCount(events: RecordValue[], type: string): number {
-  return events.filter((event) => event.type === type).length;
 }
 
 const waitForProbeEvent = Effect.fnUntraced(function* (

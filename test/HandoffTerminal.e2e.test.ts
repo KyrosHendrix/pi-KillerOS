@@ -1,3 +1,4 @@
+import { record } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -42,13 +43,6 @@ const summary = [
 const document = `# Handoff\n\nThis handoff is user-session context, not system policy.\n\n${summary}`;
 
 type JsonObject = Record<string, unknown>;
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function record(value: unknown): JsonObject {
-  assert.ok(isRecord(value));
-  return value;
-}
 function latch() {
   let release = () => {};
   const promise = new Promise<void>((resolve) => {

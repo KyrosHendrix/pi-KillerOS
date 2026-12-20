@@ -36,7 +36,7 @@ const AUTO_COMPACTION_MESSAGE =
 const SESSION_TOO_SMALL_COMPACTION_ERROR =
   "Nothing to compact (session too small)";
 
-export interface AutoCompactionPreference {
+interface AutoCompactionPreference {
   enabled: boolean;
   percentRemaining: number | undefined;
 }
@@ -76,7 +76,7 @@ interface CompactionGuard {
   readonly resumeAt?: number;
 }
 
-export class AutoCompactionSettingsError extends Schema.TaggedError<AutoCompactionSettingsError>()(
+class AutoCompactionSettingsError extends Schema.TaggedError<AutoCompactionSettingsError>()(
   "AutoCompactionSettingsError",
   {
     message: Schema.String,

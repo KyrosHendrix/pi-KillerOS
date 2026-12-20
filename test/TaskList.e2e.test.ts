@@ -1,3 +1,4 @@
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -112,9 +113,6 @@ const handoffDocument = [
   .join("\n\n");
 
 type JsonObject = Record<string, unknown>;
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 function messageText(message: unknown): string {
   if (!isRecord(message)) return "";
   const content = message.content;

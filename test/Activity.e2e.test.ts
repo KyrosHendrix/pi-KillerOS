@@ -1,3 +1,4 @@
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile, type ChildProcess } from "node:child_process";
 import {
@@ -142,10 +143,6 @@ function deferred<T>(): Gate<T> {
       resolvePromise(value);
     },
   };
-}
-
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function record(value: unknown, label: string): JsonObject {

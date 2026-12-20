@@ -1,3 +1,4 @@
+import { record } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -72,15 +73,6 @@ type OwnedPi = {
   process: PiRpcProcess;
   result?: Awaited<ReturnType<PiRpcProcess["close"]>>;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function record(value: unknown): Record<string, unknown> {
-  assert.ok(isRecord(value));
-  return value;
-}
 
 function isErrorCode(
   error: unknown,

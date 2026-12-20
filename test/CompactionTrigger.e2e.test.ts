@@ -1,3 +1,5 @@
+import { makeBarrier, type Barrier } from "./support/Barrier.ts";
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -61,7 +63,7 @@ type ProviderObservation = {
   body: JsonObject;
   completion: Promise<ProviderOutcome>;
 };
-type Barrier = { released: Promise<void>; release(): void };
+
 type ProbeEvent = JsonObject & { sequence: number; type: string };
 type FixtureBase = {
   directory: string;
@@ -120,10 +122,6 @@ type FixtureEvidence = {
   captureErrors: string[];
 };
 
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function record(value: unknown, label: string): JsonObject {
   if (!isRecord(value)) throw new Error(`${label} must be a JSON object`);
   return value;
@@ -158,22 +156,6 @@ function readJsonLines(filePath: string, label: string): JsonObject[] {
     .split(/\r?\n/u)
     .filter(Boolean)
     .map((line, index) => record(JSON.parse(line), `${label}[${index + 1}]`));
-}
-
-function makeBarrier(): Barrier {
-  let resolveRelease: () => void = () => {};
-  let released = false;
-  const promise = new Promise<void>((resolve) => {
-    resolveRelease = resolve;
-  });
-  return {
-    released: promise,
-    release() {
-      if (released) return;
-      released = true;
-      resolveRelease();
-    },
-  };
 }
 
 function errorText(error: unknown): string {

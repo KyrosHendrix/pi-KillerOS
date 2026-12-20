@@ -1,3 +1,4 @@
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import {
@@ -3197,10 +3198,6 @@ test(
       }),
     ),
 );
-
-function isRecord(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function record(value: unknown, label: string): RecordValue {
   assert.ok(isRecord(value), `Expected ${label} to be an object`);

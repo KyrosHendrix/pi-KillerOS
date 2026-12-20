@@ -1,3 +1,4 @@
+import { isRecord as isUnknownRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -1663,6 +1664,3 @@ test(
       }),
     ),
 );
-function isUnknownRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}

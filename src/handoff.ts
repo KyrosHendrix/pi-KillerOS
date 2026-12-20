@@ -73,13 +73,10 @@ type HandoffGenerationResult =
   | { kind: "cancelled" }
   | { kind: "error"; error: unknown };
 
-export class HandoffError extends Schema.TaggedError<HandoffError>()(
-  "HandoffError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
+class HandoffError extends Schema.TaggedError<HandoffError>()("HandoffError", {
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
 
 function handoffError(message: string): HandoffError {
   return new HandoffError({ message, cause: new Error(message) });

@@ -40,15 +40,12 @@ import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export const GOAL_COMMAND_SYNTAX = "/goal [objective|edit|pause|resume|clear]";
 
-export class GoalUiError extends Schema.TaggedError<GoalUiError>()(
-  "GoalUiError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
+class GoalUiError extends Schema.TaggedError<GoalUiError>()("GoalUiError", {
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
 
-export class GoalWaitError extends Schema.TaggedError<GoalWaitError>()(
+class GoalWaitError extends Schema.TaggedError<GoalWaitError>()(
   "GoalWaitError",
   {
     message: Schema.String,
@@ -56,7 +53,7 @@ export class GoalWaitError extends Schema.TaggedError<GoalWaitError>()(
   },
 ) {}
 
-export class GoalVerificationError extends Schema.TaggedError<GoalVerificationError>()(
+class GoalVerificationError extends Schema.TaggedError<GoalVerificationError>()(
   "GoalVerificationError",
   {
     message: Schema.String,
@@ -64,7 +61,7 @@ export class GoalVerificationError extends Schema.TaggedError<GoalVerificationEr
   },
 ) {}
 
-export class GoalEditStateError extends Schema.TaggedError<GoalEditStateError>()(
+class GoalEditStateError extends Schema.TaggedError<GoalEditStateError>()(
   "GoalEditStateError",
   {
     message: Schema.String,

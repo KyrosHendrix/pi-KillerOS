@@ -1,3 +1,4 @@
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import {
@@ -30,9 +31,6 @@ import * as Exit from "effect/Exit";
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 type Json = Record<string, unknown>;
-function isRecord(value: unknown): value is Json {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 function record(value: unknown): Json {
   assert.ok(isRecord(value), "Expected a JSON object");
   return value;

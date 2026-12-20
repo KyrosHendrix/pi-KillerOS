@@ -1,3 +1,4 @@
+import { isRecord as isUnknownRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { Session } from "node:inspector";
@@ -19,10 +20,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
 import Killeros from "../Killeros.ts";
 import * as Effect from "effect/Effect";
-
-function isUnknownRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 const ci = readFileSync(
   new URL("../.github/workflows/ci.yml", import.meta.url),

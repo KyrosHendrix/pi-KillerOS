@@ -10,7 +10,7 @@ import { lastAssistantMessage, wasAborted } from "./pi-context.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { createKillerosSettingsStore } from "./settings.ts";
 
-export interface NotificationPreferenceStore {
+interface NotificationPreferenceStore {
   load(): boolean;
   save(enabled: boolean): void;
 }

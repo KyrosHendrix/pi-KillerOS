@@ -133,7 +133,7 @@ interface GoalTurnExecution {
   revision: number;
 }
 
-export type BlockedGoalCompletion =
+type BlockedGoalCompletion =
   | {
       kind: "eligible";
       state: Extract<GoalState, { status: "blocked" }>;

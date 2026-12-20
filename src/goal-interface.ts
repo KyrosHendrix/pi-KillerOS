@@ -81,7 +81,7 @@ interface GoalUpdateDetails {
   streak?: number;
 }
 
-export class GoalUpdateError extends Schema.TaggedError<GoalUpdateError>()(
+class GoalUpdateError extends Schema.TaggedError<GoalUpdateError>()(
   "GoalUpdateError",
   {
     message: Schema.String,

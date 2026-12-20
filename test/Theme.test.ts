@@ -1,3 +1,4 @@
+import { isRecord as isUnknownRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -7,10 +8,6 @@ type ThemeJson = {
   colors: Record<string, string>;
   vars: Record<string, string>;
 };
-
-function isUnknownRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isStringRecord(value: unknown): value is Record<string, string> {
   return (

@@ -1,3 +1,4 @@
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -37,10 +38,6 @@ type ProviderStep =
   | { kind: "text"; content: string }
   | { kind: "calls"; calls: ProviderCall[] };
 type FixtureEvent = JsonRecord;
-
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function record(value: unknown, label: string): JsonRecord {
   assert.ok(isRecord(value), `${label} must be an object`);
