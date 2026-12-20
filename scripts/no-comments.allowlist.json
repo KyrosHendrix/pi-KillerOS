@@ -44,11 +44,6 @@
   "test/PiExtensionContract.test.ts": [
     "// Observe input while the probe is alive; native PTY exit can discard unread final bytes."
   ],
-  "test/Question.e2e.test.ts": [
-    "/** CSI-u Enter: a bare CR can arrive as Shift+Enter through ConPTY in the main editor. */",
-    "// Pi adds one column on each side of tool output and three blank rows between",
-    "// the user message and the renderer. Keep every renderer row, including blanks."
-  ],
   "test/ShellUi.e2e.test.ts": ["// ConPTY's physical minimum is two columns."],
   "test/runtime-native-provider.e2e.test.ts": [
     "// Paste keeps argument autocomplete from consuming Enter instead of submitting the command."

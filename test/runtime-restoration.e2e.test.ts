@@ -23,9 +23,7 @@ function records(value: unknown): Record<string, unknown>[] {
   assert.ok(Array.isArray(value));
   return value.map(record);
 }
-type ToolTraceEvent =
-  | { kind: "start" | "end"; toolName: string }
-  | { kind: "question-result"; toolName: "question"; isError: true };
+type ToolTraceEvent = { kind: "start" | "end"; toolName: string };
 
 test(
   "installed Pi restores saved tools without reviving goals",
@@ -68,19 +66,11 @@ test(
           "PATH",
         ])
           env[key] = inherited.get(key.toLowerCase());
-        let expectedTools = ["read", "grep", "question"];
+        let expectedTools = ["read", "grep"];
         let count = 0;
         const faults: string[] = [];
         const requestTools: string[][] = [];
         const toolTrace: ToolTraceEvent[] = [];
-        let questionBarrierStartedTools: string[] | undefined;
-        let resolveQuestionResult:
-          | ((startedTools: string[]) => void)
-          | undefined;
-        const questionResultObserved = new Promise<string[]>((resolve) => {
-          resolveQuestionResult = resolve;
-        });
-        let releaseQuestionResult: (() => void) | undefined;
         const server = createServer((request, response) => {
           void Effect.runPromise(
             Effect.gen(function* () {
@@ -103,27 +93,9 @@ test(
                 const toolName = body.toolName;
                 if (typeof kind !== "string" || typeof toolName !== "string")
                   throw new Error("Malformed fixture event");
-                if (kind === "start" || kind === "end") {
-                  toolTrace.push({ kind, toolName });
-                } else if (kind === "question-result") {
-                  assert.equal(toolName, "question");
-                  assert.ok(body.isError === true);
-                  toolTrace.push({
-                    kind,
-                    toolName: "question",
-                    isError: true,
-                  });
-                  const startedTools = toolTrace
-                    .filter((event) => event.kind === "start")
-                    .map((event) => event.toolName);
-                  const released = new Promise<void>((resolve) => {
-                    releaseQuestionResult = resolve;
-                  });
-                  resolveQuestionResult?.(startedTools);
-                  yield* Effect.promise(() => released);
-                } else {
+                if (kind !== "start" && kind !== "end")
                   assert.fail(`Unexpected fixture event: ${String(kind)}`);
-                }
+                toolTrace.push({ kind, toolName });
                 response.writeHead(204, { connection: "close" });
                 response.end();
                 return;
@@ -139,8 +111,8 @@ test(
               requestTools.push(names);
               assert.deepEqual(
                 names,
-                expectedTools.filter((name) => name !== "question").sort(),
-                "RPC keeps question active but leaves out its declaration",
+                [...expectedTools].sort(),
+                "RPC declares the restored active tools",
               );
               const last = records(body.messages).at(-1);
               assert.ok(last);
@@ -162,18 +134,6 @@ test(
                   tool_calls: [
                     {
                       index: 0,
-                      id: "restore-question",
-                      type: "function",
-                      function: {
-                        name: "question",
-                        arguments: JSON.stringify({
-                          question: "Confirm the restored tool decision flow",
-                          options: [{ label: "Continue" }],
-                        }),
-                      },
-                    },
-                    {
-                      index: 1,
                       id: "restore-complete",
                       type: "function",
                       function: {
@@ -203,7 +163,7 @@ test(
                       function: {
                         name: "codemode",
                         arguments: JSON.stringify({
-                          code: 'for (const name of ["question", "killeros_goal_update", "killeros_task_list"]) { try { await tools[name]({}); text("Unexpected nested call"); } catch(error) { text(error.message); } }',
+                          code: 'for (const name of ["killeros_goal_update", "killeros_task_list"]) { try { await tools[name]({}); text("Unexpected nested call"); } catch(error) { text(error.message); } }',
                         }),
                       },
                     },
@@ -281,54 +241,9 @@ test(
             const currentRpc = rpc;
             toolTrace.length = 0;
             const after = currentRpc.currentSequence;
-            const prompt = currentRpc.command(
-              "prompt",
-              { message },
-              { signal: t.signal },
+            yield* Effect.promise(() =>
+              currentRpc.command("prompt", { message }, { signal: t.signal }),
             );
-            type PromptOutcome =
-              | { kind: "success" }
-              | { kind: "failure"; error: unknown };
-            const promptOutcome: Promise<PromptOutcome> = prompt.then(
-              (): PromptOutcome => ({ kind: "success" }),
-              (error: unknown): PromptOutcome => ({ kind: "failure", error }),
-            );
-            let barrierTimer: ReturnType<typeof setTimeout> | undefined;
-            yield* Effect.gen(function* () {
-              const startedTools = yield* Effect.promise(() =>
-                Promise.race([
-                  questionResultObserved,
-                  new Promise<never>((_resolve, reject) => {
-                    barrierTimer = setTimeout(
-                      () =>
-                        reject(
-                          new Error(
-                            "Question result barrier was not acknowledged",
-                          ),
-                        ),
-                      15_000,
-                    );
-                  }),
-                ]),
-              );
-              questionBarrierStartedTools = startedTools;
-              assert.deepEqual(
-                startedTools,
-                ["question"],
-                "The following goal update must not start while the question result is held",
-              );
-            }).pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  if (barrierTimer !== undefined) clearTimeout(barrierTimer);
-                  const release = releaseQuestionResult;
-                  releaseQuestionResult = undefined;
-                  release?.();
-                }),
-              ),
-            );
-            const promptResult = yield* Effect.promise(() => promptOutcome);
-            if (promptResult.kind === "failure") throw promptResult.error;
             yield* Effect.promise(() =>
               currentRpc.waitFor((event) => event.type === "agent_settled", {
                 after,
@@ -337,13 +252,6 @@ test(
             );
             yield* assertIdle();
             assert.deepEqual(toolTrace, [
-              { kind: "start", toolName: "question" },
-              {
-                kind: "question-result",
-                toolName: "question",
-                isError: true,
-              },
-              { kind: "end", toolName: "question" },
               { kind: "start", toolName: "killeros_goal_update" },
               { kind: "end", toolName: "killeros_goal_update" },
             ]);
@@ -426,10 +334,7 @@ test(
             assert.deepEqual(
               records(data.tools).map((tool) => [tool.name, tool.exposure]),
               decisionsRegistered
-                ? [
-                    ["killeros_goal_update", "model-only"],
-                    ["question", "model-only"],
-                  ]
+                ? [["killeros_goal_update", "model-only"]]
                 : [],
             );
             assert.ok(Array.isArray(data.active));
@@ -452,8 +357,8 @@ test(
           writeFileSync(
             probe,
             `export default function(pi) {
-    pi.registerCommand("restore-loadout", {description:"Set native tools",handler:async()=>{pi.setActiveTools(["read","grep","question"]);}});
-    pi.registerCommand("restore-inspect", {description:"Inspect native tools",handler:async()=>{pi.appendEntry("restore-inventory",{active:pi.getActiveTools(),tools:pi.getAllTools().filter(t=>["question","killeros_goal_update"].includes(t.name)).map(t=>({name:t.name,exposure:t.exposure}))});}});
+    pi.registerCommand("restore-loadout", {description:"Set native tools",handler:async()=>{pi.setActiveTools(["read","grep"]);}});
+    pi.registerCommand("restore-inspect", {description:"Inspect native tools",handler:async()=>{pi.appendEntry("restore-inventory",{active:pi.getActiveTools(),tools:pi.getAllTools().filter(t=>t.name === "killeros_goal_update").map(t=>({name:t.name,exposure:t.exposure}))});}});
     pi.registerCommand("restore-reload", {description:"Reload",handler:async(_args,ctx)=>{await ctx.reload();}});
     const fixtureUrl = process.env.RESTORATION_FIXTURE_URL;
     if (typeof fixtureUrl !== "string") throw new Error("RESTORATION_FIXTURE_URL is required");
@@ -463,8 +368,6 @@ test(
     };
     pi.on("tool_execution_start", event => report({kind:"start",toolName:event.toolName}));
     pi.on("tool_execution_end", event => report({kind:"end",toolName:event.toolName}));
-    pi.on("tool_result", event => event.toolName === "question" && event.parentToolCallId === undefined
-      ? report({kind:"question-result",toolName:event.toolName,isError:event.isError}) : undefined);
   }`,
           );
           yield* Effect.promise(
@@ -519,12 +422,7 @@ test(
           yield* run("Save native tools");
           assert.equal(count, 1);
           yield* close();
-          expectedTools = [
-            "grep",
-            "question",
-            "killeros_task_list",
-            "codemode",
-          ];
+          expectedTools = ["grep", "killeros_task_list", "codemode"];
           yield* start(["--tools", "+codemode,-read"]);
           yield* inventory();
           assert.equal(
@@ -553,17 +451,13 @@ test(
               )).data,
             ).messages,
           );
-          const questionResult = decisionMessages.find(
+          const completionResult = decisionMessages.find(
             (message) =>
               message.role === "toolResult" &&
-              message.toolCallId === "restore-question",
+              message.toolCallId === "restore-complete",
           );
-          assert.ok(questionResult);
-          assert.equal(questionResult.isError, true);
-          assert.match(
-            JSON.stringify(questionResult.content),
-            /question tool requires interactive TUI/u,
-          );
+          assert.ok(completionResult);
+          assert.equal(completionResult.isError, false);
           const completedRequests = count;
           assert.ok(rpc);
           const reloadRpc = rpc;
@@ -610,7 +504,6 @@ test(
           assert.ok(nested);
           assert.equal(nested.isError, false);
           const output = JSON.stringify(nested.content);
-          assert.match(output, /tools\.question does not exist/u);
           assert.match(output, /tools\.killeros_goal_update does not exist/u);
           assert.match(output, /tools\.killeros_task_list does not exist/u);
           assert.doesNotMatch(output, /Unexpected nested call/u);
@@ -707,7 +600,6 @@ test(
                 node: process.version,
                 requests: count,
                 requestTools,
-                questionBarrierStartedTools,
                 toolTrace,
                 faults,
                 rpc: rpc?.diagnostics(),
@@ -735,7 +627,6 @@ test(
             node: process.version,
             requests: count,
             requestTools,
-            questionBarrierStartedTools,
             toolTrace,
           }),
         );

@@ -32,7 +32,6 @@ type ProviderObservation = {
   lastRole: unknown;
   personalMarkerCount: number;
   toolNames: string[];
-  questionErrorObserved: boolean;
 };
 
 function isUnknownRecord(value: unknown): value is Record<string, unknown> {
@@ -281,25 +280,20 @@ const runHistory = Effect.fnUntraced(function* (
             "Noninteractive modes must not start compaction continuations",
           );
 
-          let questionErrorObserved = false;
           if (step === 0) {
             assert.equal(last.role, "user");
           } else {
             assert.equal(last.role, "tool");
+            assert.equal(last.tool_call_id, "noninteractive-task-list");
             const toolContent = JSON.stringify(last.content);
             assert.ok(typeof toolContent === "string");
-            assert.match(
-              toolContent,
-              /The question tool requires interactive TUI mode/u,
-            );
-            questionErrorObserved = true;
+            assert.match(toolContent, /Task list updated: 1\/1 completed\./u);
           }
           observations.push({
             step,
             lastRole: last.role,
             personalMarkerCount,
             toolNames,
-            questionErrorObserved,
           });
 
           const delta =
@@ -308,13 +302,18 @@ const runHistory = Effect.fnUntraced(function* (
                   tool_calls: [
                     {
                       index: 0,
-                      id: "noninteractive-question",
+                      id: "noninteractive-task-list",
                       type: "function",
                       function: {
-                        name: "question",
+                        name: "killeros_task_list",
                         arguments: JSON.stringify({
-                          question: "Choose",
-                          options: [{ label: "Alpha" }],
+                          steps: [
+                            {
+                              text: "Verify noninteractive restrictions",
+                              status: "completed",
+                            },
+                          ],
+                          explanation: "Check the noninteractive restriction",
                         }),
                       },
                     },
@@ -452,7 +451,7 @@ const runHistory = Effect.fnUntraced(function* (
       "--thinking",
       "off",
       "--tools",
-      "question,killeros_*",
+      "killeros_*",
       "--session",
       session,
       trusted ? "--approve" : "--no-approve",
@@ -537,10 +536,7 @@ const runHistory = Effect.fnUntraced(function* (
       "Each ordinary prompt must make exactly two provider requests",
     );
     assert.deepEqual(faults, []);
-    assert.ok(
-      observations[1]?.questionErrorObserved,
-      "The question tool error must reach the provider follow-up",
-    );
+    assert.equal(observations[1]?.lastRole, "tool");
 
     const entries = sessionEntries(session);
     assert.ok(

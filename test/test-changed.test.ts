@@ -103,7 +103,6 @@ test("changed-test selection follows importers, support files, host files, and p
     Effect.gen(function* () {
       const shared = selectTests(["src/safe-terminal-text.ts"]);
       for (const file of [
-        "test/Question.e2e.test.ts",
         "test/Footer.e2e.test.ts",
         "test/Handoff.e2e.test.ts",
       ])
@@ -112,7 +111,6 @@ test("changed-test selection follows importers, support files, host files, and p
       for (const file of [
         "test/BoundedText.e2e.test.ts",
         "test/Goals.e2e.test.ts",
-        "test/Question.e2e.test.ts",
       ])
         assert.ok(bounded.includes(file), file);
       assert.ok(

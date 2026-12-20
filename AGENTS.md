@@ -5,7 +5,7 @@
 ## Pi
 
 - Check each entry point against installed Pi docs/types and [mode rules](README.md#pi-modes-and-settings). Keep RPC TUI-free. Preserve fullscreen transcript navigation and Pi preferences. Never migrate credentials.
-- Keep `question` and `killeros_goal_update` sequential and `model-only`. Retest changed labels/notices/questions in T3 Code desktop. Preserve Task list `notify` and U+3000 padding, never `pi.sendMessage`.
+- Keep `killeros_goal_update` sequential and `model-only`. Retest changed labels/notices in T3 Code desktop. Preserve Task list `notify` and U+3000 padding, never `pi.sendMessage`.
 - Finalize receipts and completion sounds at `agent_settled`. Preserve goal ownership through settlement.
 - Invalidate pending work and contexts on committed navigation, never cancelled navigation. Recheck goal commands after each await for session, branch or goal changes.
 - Active goals require `killeros_goal_update`; continuation requires accepted turn decisions. Compaction and retries neither grant turns nor restart blocked or completed goals.

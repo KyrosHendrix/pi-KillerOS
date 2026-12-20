@@ -28,8 +28,6 @@ const cliPath = path.join(
   "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
 );
 const fixtureKey = "runtime-tools-fixture-key";
-const editorEnter = "\x1b[13u";
-const dialogEnter = editorEnter;
 
 type JsonRecord = Record<string, unknown>;
 type SessionMode = "tui" | "rpc";
@@ -76,7 +74,7 @@ function completionCall(evidence: string): ProviderCall {
 
 function codemodeDecisionProbe(): ProviderCall {
   return toolCall("codemode", {
-    code: 'for (const [name, args] of [["question", { question: "Nested question", options: [{ label: "Alpha" }] }], ["killeros_goal_update", { status: "complete", evidence: "Nested completion" }]]) { try { await tools[name](args); text("Unexpected call: " + name); } catch (error) { text(error.message); } }',
+    code: 'for (const [name, args] of [["killeros_goal_update", { status: "complete", evidence: "Nested completion" }]]) { try { await tools[name](args); text("Unexpected call: " + name); } catch (error) { text(error.message); } }',
   });
 }
 
@@ -559,49 +557,6 @@ class PiFamily {
     assert.ok(
       !/\bExtension\s+"[\s\S]*?\berror:/u.test(screen),
       `native TUI rendered an extension error: ${screen}`,
-    );
-  }
-
-  answerDirectQuestion(
-    cursor: number,
-    signal: AbortSignal,
-  ): Effect.Effect<void> {
-    return Effect.gen(
-      function* (this: PiFamily) {
-        assert.ok(
-          this.terminal,
-          "a direct interactive question requires the native TUI",
-        );
-        const terminal = this.terminal;
-        const dialog = yield* Effect.promise(() =>
-          terminal.waitForScreen(
-            (screen) =>
-              screen.includes("Choose one answer") &&
-              screen.includes("Direct question") &&
-              screen.includes("Alpha"),
-            {
-              after: cursor,
-              signal,
-              timeoutMs: 30_000,
-            },
-          ),
-        );
-        assert.ok(
-          dialog.includes("Direct question"),
-          `only the direct model question may open a dialog: ${terminal.diagnostics()}`,
-        );
-        assert.ok(
-          dialog.includes("Alpha"),
-          "the native question dialog must offer Alpha",
-        );
-        const state = lastGoalState(yield* this.entries());
-        assert.equal(
-          state?.status,
-          "active",
-          "the sequential goal update must wait while the native question is open",
-        );
-        terminal.write(dialogEnter);
-      }.bind(this),
     );
   }
 
@@ -1120,8 +1075,8 @@ class PiFamily {
     const selection =
       this.options.tools ??
       (this.options.codemode === "disabled"
-        ? "question,killeros_*,exposure_probe,parallel_probe,unrelated,read,write"
-        : "+codemode,+exposure_probe,+parallel_probe,+unrelated,+question");
+        ? "killeros_*,exposure_probe,parallel_probe,unrelated,read,write"
+        : "+codemode,+exposure_probe,+parallel_probe,+unrelated");
     return [
       ...(this.options.mode === "rpc" ? ["--mode", "rpc"] : []),
       "--model",
@@ -1170,12 +1125,12 @@ async function report(event) {
 export default function runtimeToolsProbe(pi) {
   pi.on("session_start", async () => {
     await report({ type: "tool-metadata", activeTools: pi.getActiveTools(), tools: pi.getAllTools()
-      .filter((tool) => ["question", "killeros_goal_update"].includes(tool.name))
+      .filter((tool) => tool.name === "killeros_goal_update")
       .map((tool) => ({ name: tool.name, exposure: tool.exposure })) });
   });
   for (const event of ["tool_execution_start", "tool_execution_end"]) {
     pi.on(event, async (data) => {
-      if (!data.parentToolCallId && ["question", "killeros_goal_update"].includes(data.toolName)) {
+      if (!data.parentToolCallId && data.toolName === "killeros_goal_update") {
         await report({ type: event, name: data.toolName });
       }
     });
@@ -1200,7 +1155,6 @@ export default function runtimeToolsProbe(pi) {
       await report({ type: "probe-start", index, callable: ctx.tools.map((tool) => tool.name) });
       const nested = [];
       for (const [name, args] of [
-        ["question", { question: "Nested question", options: [{ label: "Alpha" }] }],
         ["killeros_goal_update", { status: "complete", evidence: "Nested completion" }],
       ]) {
         const outcome = await ctx.executeTool(name, args);
@@ -1281,7 +1235,6 @@ function assertDeclarations(
   options: {
     codemode: CodemodeMode;
     activeGoal: boolean;
-    question?: boolean;
     goalTool?: boolean;
     exposureProbe?: boolean;
     unrelated?: boolean;
@@ -1308,18 +1261,9 @@ function assertDeclarations(
       systemMessages.length > 0,
       "the provider must receive native system instructions",
     );
-    const systemPrompt = systemMessages
-      .map((message) => textContent(message.content))
-      .join("\n");
-    const question = options.question ?? family.mode === "tui";
     const goalTool = options.goalTool ?? options.activeGoal;
     const exposureProbe = options.exposureProbe ?? true;
     const unrelated = options.unrelated ?? options.codemode !== "only";
-    assert.equal(
-      names.includes("question"),
-      question,
-      `request ${start + offset + 1}: question exposure`,
-    );
     assert.equal(
       names.includes("killeros_goal_update"),
       goalTool,
@@ -1353,13 +1297,6 @@ function assertDeclarations(
         `request ${start + offset + 1}: write selection`,
       );
     assert.equal(
-      systemPrompt.includes(
-        "Use question only when user input is required to choose between concrete alternatives",
-      ),
-      question,
-      `request ${start + offset + 1}: question guidance follows its declaration`,
-    );
-    assert.equal(
       prompt.includes("Active KillerOS goal"),
       options.activeGoal,
       `request ${start + offset + 1}: active-goal prompt`,
@@ -1386,14 +1323,7 @@ function assertCodemodeNativeDefaults(
   );
   for (const [offset, request] of requests.entries()) {
     const names = requestToolNames(request);
-    for (const name of [
-      "read",
-      "bash",
-      "edit",
-      "write",
-      "codemode",
-      "question",
-    ]) {
+    for (const name of ["read", "bash", "edit", "write", "codemode"]) {
       assert.ok(
         names.includes(name),
         `request ${start + offset + 1}: +codemode must retain ${name}`,
@@ -1464,7 +1394,7 @@ function assertNestedRejections(
     const nested = records(event.nested, "nested tool outcomes");
     assert.deepEqual(
       nested.map((item) => item.name),
-      ["question", "killeros_goal_update"],
+      ["killeros_goal_update"],
     );
     for (const item of nested) {
       assert.equal(
@@ -1483,7 +1413,6 @@ function assertNestedRejections(
     assert.ok(callable);
     const callableNames = callable.callable;
     assert.ok(Array.isArray(callableNames));
-    assert.equal(callableNames.includes("question"), false);
     assert.equal(callableNames.includes("killeros_goal_update"), false);
     assert.deepEqual(
       event.before,
@@ -1510,20 +1439,16 @@ function assertCodemodeRejections(
   ).find((message) => (message.tool_call_id ?? message.toolCallId) === callId);
   assert.ok(script, "the follow-up must contain the codemode tool result");
   const output = textContent(script.content);
-  assert.match(output, /tools\.question does not exist/u);
   assert.match(output, /tools\.killeros_goal_update does not exist/u);
   assert.doesNotMatch(output, /Unexpected call/u);
 }
 
-function completeQuestionTurn(
+function completeDecisionTurn(
   family: PiFamily,
   run: PromptRun,
   marker: string,
-  signal: AbortSignal,
 ): Effect.Effect<void> {
   return Effect.gen(function* () {
-    if (family.mode === "tui")
-      yield* family.answerDirectQuestion(run.cursor, signal);
     yield* run.finish(marker);
     const messages = yield* family.messages();
     const completion = messages
@@ -1538,32 +1463,6 @@ function completeQuestionTurn(
       "the native session must retain the direct completion result",
     );
     assert.equal(completion.isError, false, JSON.stringify(completion.content));
-    const question = messages
-      .filter(
-        (message) =>
-          message.role === "toolResult" && message.toolName === "question",
-      )
-      .at(-1);
-    assert.ok(
-      question,
-      "the native session must retain the direct question result",
-    );
-    assert.equal(question.isError, family.mode !== "tui");
-    assert.equal(
-      textContent(question.content),
-      family.mode === "tui"
-        ? "User selected: Alpha"
-        : "The question tool requires interactive TUI mode",
-    );
-    if (family.mode === "tui") {
-      assert.deepEqual(question.details, {
-        question: "Direct question",
-        options: ["Alpha"],
-        answer: "Alpha",
-        selectedIndex: 1,
-        wasCustom: false,
-      });
-    }
   });
 }
 
@@ -1648,19 +1547,8 @@ function runMatrixFamily(
           kind: "calls",
           calls: [
             toolCall("parallel_probe", {}),
-            toolCall("question", {
-              question: "Direct question",
-              options: [{ label: "Alpha" }],
-            }),
-            toolCall("parallel_probe", {}),
-          ],
-        },
-        {
-          kind: "calls",
-          calls: [
-            toolCall("parallel_probe", {}),
             completionCall(
-              "Direct goal decision accepted after the question result",
+              "Direct goal decision accepted between parallel operations",
             ),
             toolCall("parallel_probe", {}),
           ],
@@ -1692,16 +1580,11 @@ function runMatrixFamily(
       );
       yield* family.provider.waitForEvent(
         (event) => event.type === "parallel-start" && event.index === 1,
-        "parallel operation before the question",
+        "parallel operation before the goal decision",
         signal,
       );
       family.provider.releaseParallelProbe();
-      yield* completeQuestionTurn(
-        family,
-        activeRun,
-        `ACTIVE_GOAL_${name}`,
-        signal,
-      );
+      yield* completeDecisionTurn(family, activeRun, `ACTIVE_GOAL_${name}`);
 
       const metadata = family.provider.events.find(
         (event) => event.type === "tool-metadata",
@@ -1714,10 +1597,7 @@ function runMatrixFamily(
         records(metadata.tools, "decision metadata").sort((left, right) =>
           String(left.name).localeCompare(String(right.name)),
         ),
-        [
-          { name: "killeros_goal_update", exposure: "model-only" },
-          { name: "question", exposure: "model-only" },
-        ],
+        [{ name: "killeros_goal_update", exposure: "model-only" }],
       );
       const executionOrder = family.provider.events
         .slice(activeEventStart)
@@ -1735,21 +1615,15 @@ function runMatrixFamily(
         [
           ["parallel-start", 1],
           ["parallel-end", 1],
-          ["tool_execution_start", "question"],
-          ["tool_execution_end", "question"],
-          ["parallel-start", 2],
-          ["parallel-end", 2],
-          ["parallel-start", 3],
-          ["parallel-end", 3],
           ["tool_execution_start", "killeros_goal_update"],
           ["tool_execution_end", "killeros_goal_update"],
-          ["parallel-start", 4],
-          ["parallel-end", 4],
+          ["parallel-start", 2],
+          ["parallel-end", 2],
         ],
         "each decision tool must execute sequentially between independent parallel operations",
       );
 
-      assert.equal(family.provider.requests.length, activeRequestStart + 4);
+      assert.equal(family.provider.requests.length, activeRequestStart + 3);
       assertDeclarations(
         family,
         activeRequestStart,
@@ -1759,7 +1633,7 @@ function runMatrixFamily(
           read: codemode === "only" ? false : undefined,
           write: codemode === "only" ? false : undefined,
         },
-        activeRequestStart + 3,
+        activeRequestStart + 2,
       );
       if (withReloadDefaults)
         assertCodemodeNativeDefaults(
@@ -1768,22 +1642,19 @@ function runMatrixFamily(
           activeRequestStart + 1,
         );
       // Pi keeps the run's system prompt while completion removes the tool before its follow-up.
-      assertDeclarations(family, activeRequestStart + 3, {
+      assertDeclarations(family, activeRequestStart + 2, {
         codemode,
         activeGoal: true,
         goalTool: false,
         read: codemode === "only" ? false : undefined,
         write: codemode === "only" ? false : undefined,
       });
-      const activeFollowUp = family.provider.requests[activeRequestStart + 3];
+      const activeFollowUp = family.provider.requests[activeRequestStart + 2];
       assert.ok(activeFollowUp);
       const expectedOrder = [
         "exposure_probe",
         "exposure_probe",
         ...(codemode === "disabled" ? [] : ["codemode"]),
-        "parallel_probe",
-        "question",
-        "parallel_probe",
         "parallel_probe",
         "killeros_goal_update",
         "parallel_probe",
@@ -2144,10 +2015,6 @@ function runMatrixFamily(
           calls: [
             toolCall("exposure_probe", {}),
             ...(codemode === "disabled" ? [] : [codemodeDecisionProbe()]),
-            toolCall("question", {
-              question: "Direct question",
-              options: [{ label: "Alpha" }],
-            }),
             completionCall("Resumed goal completed after one accepted turn"),
           ],
         },
@@ -2195,7 +2062,7 @@ function runMatrixFamily(
       const resumeStart = family.provider.requests.length;
       const resumeEventStart = family.provider.events.length;
       const resumeRun = yield* family.beginPrompt("/goal resume");
-      yield* completeQuestionTurn(family, resumeRun, `RESUMED_${name}`, signal);
+      yield* completeDecisionTurn(family, resumeRun, `RESUMED_${name}`);
       assertNestedRejections(
         family.provider.events.slice(resumeEventStart),
         [1],
@@ -2241,10 +2108,6 @@ function runMatrixFamily(
           calls: [
             toolCall("exposure_probe", {}),
             ...(codemode === "disabled" ? [] : [codemodeDecisionProbe()]),
-            toolCall("question", {
-              question: "Direct question",
-              options: [{ label: "Alpha" }],
-            }),
             completionCall(
               "Restored active goal completed through native reload",
             ),
@@ -2255,11 +2118,10 @@ function runMatrixFamily(
       const restoreStart = family.provider.requests.length;
       const restoreEventStart = family.provider.events.length;
       const restoredRun = yield* family.beginPrompt("/runtime-restore-active");
-      yield* completeQuestionTurn(
+      yield* completeDecisionTurn(
         family,
         restoredRun,
         `RESTORED_ACTIVE_${name}`,
-        signal,
       );
       assertNestedRejections(
         family.provider.events.slice(restoreEventStart),
@@ -2391,7 +2253,7 @@ function runMatrixFamily(
 
 function runExclusionFamily(
   mode: SessionMode,
-  excluded: "killeros_goal_update" | "question",
+  excluded: "killeros_goal_update",
   signal: AbortSignal,
 ): Effect.Effect<JsonRecord> {
   return Effect.gen(function* () {
@@ -2401,7 +2263,7 @@ function runExclusionFamily(
       mode,
       codemode: "only",
       signal,
-      tools: "question,killeros_*,codemode",
+      tools: "killeros_*,codemode",
       excludeTools: excluded,
     });
     const errors: unknown[] = [];
@@ -2409,27 +2271,24 @@ function runExclusionFamily(
     let outcome: JsonRecord | undefined;
     const body = Effect.gen(function* () {
       yield* family.start();
-      const goalToolExcluded = excluded !== "question";
-      if (goalToolExcluded) {
-        yield* family.runCommand(
-          "/goal Verify exclusions through native selection",
-          mode === "tui"
-            ? { screenText: "killeros_goal_update is unavailable" }
-            : {},
-        );
-        const paused = assertGoalStatus(
-          yield* family.entries(),
-          "paused",
-          `${excluded} must not be bypassed by goal activation`,
-        );
-        assert.equal(paused.turns, 0);
-        assert.equal(paused.stopReason, "killeros_goal_update is unavailable");
-        assert.equal(
-          family.provider.requests.length,
-          0,
-          "an excluded goal tool must prevent the initial provider request",
-        );
-      }
+      yield* family.runCommand(
+        "/goal Verify exclusions through native selection",
+        mode === "tui"
+          ? { screenText: "killeros_goal_update is unavailable" }
+          : {},
+      );
+      const paused = assertGoalStatus(
+        yield* family.entries(),
+        "paused",
+        `${excluded} must not be bypassed by goal activation`,
+      );
+      assert.equal(paused.turns, 0);
+      assert.equal(paused.stopReason, "killeros_goal_update is unavailable");
+      assert.equal(
+        family.provider.requests.length,
+        0,
+        "an excluded goal tool must prevent the initial provider request",
+      );
 
       family.provider.plan(
         { kind: "calls", calls: [codemodeDecisionProbe()] },
@@ -2437,17 +2296,14 @@ function runExclusionFamily(
       );
       const requestStart = family.provider.requests.length;
       yield* family.runPrompt(
-        goalToolExcluded
-          ? "Inspect the remaining declarations"
-          : "/goal Verify exclusions through native selection",
+        "Inspect the remaining declarations",
         `EXCLUSION_DONE_${name}`,
       );
       assert.equal(family.provider.requests.length - requestStart, 2);
       assertDeclarations(family, requestStart, {
         codemode: "only",
-        activeGoal: !goalToolExcluded,
-        question: excluded !== "question",
-        goalTool: !goalToolExcluded,
+        activeGoal: false,
+        goalTool: false,
         exposureProbe: false,
         unrelated: false,
         read: false,
@@ -2457,27 +2313,19 @@ function runExclusionFamily(
       assert.ok(followUp);
       assertCodemodeRejections(family.provider, followUp, requestStart, 0);
       assert.equal(lastGoalState(yield* family.entries())?.status, "paused");
-      if (goalToolExcluded) {
-        const state = lastGoalState(yield* family.entries());
-        assert.equal(state?.turns, 0, "codemode cannot authorize a goal turn");
-        assert.equal(
-          state?.lastDecision,
-          undefined,
-          "codemode cannot append a goal decision",
-        );
-        assert.equal(
-          state?.turnDecision,
-          undefined,
-          "codemode cannot leave a pending goal decision",
-        );
-        assert.equal(state?.stopReason, "killeros_goal_update is unavailable");
-      }
-      if (mode === "tui") {
-        assert.ok(
-          !family.screen().includes("Choose one answer"),
-          "a nested question must not open TUI input",
-        );
-      }
+      const state = lastGoalState(yield* family.entries());
+      assert.equal(state?.turns, 0, "codemode cannot authorize a goal turn");
+      assert.equal(
+        state?.lastDecision,
+        undefined,
+        "codemode cannot append a goal decision",
+      );
+      assert.equal(
+        state?.turnDecision,
+        undefined,
+        "codemode cannot leave a pending goal decision",
+      );
+      assert.equal(state?.stopReason, "killeros_goal_update is unavailable");
 
       const beforeBlockedReload = family.provider.requests.length;
       yield* family.runCommand("/runtime-restore-blocked", {
@@ -2512,8 +2360,7 @@ function runExclusionFamily(
       assertDeclarations(family, blockedStart, {
         codemode: "only",
         activeGoal: false,
-        question: excluded !== "question",
-        goalTool: !goalToolExcluded,
+        goalTool: false,
         exposureProbe: false,
         unrelated: false,
         read: false,
@@ -2547,11 +2394,6 @@ function runExclusionFamily(
         ),
         blocked,
       );
-      if (mode === "tui")
-        assert.ok(
-          !family.screen().includes("Choose one answer"),
-          "blocked nested calls cannot open question UI",
-        );
       assertNoFixtureFaults(family.provider);
       outcome = {
         name,
@@ -2629,10 +2471,10 @@ function runExclusionFamily(
 }
 
 for (const [mode, codemode, expectedRequests] of [
-  ["tui", "on", 25],
-  ["tui", "only", 23],
-  ["rpc", "disabled", 24],
-  ["rpc", "only", 23],
+  ["tui", "on", 24],
+  ["tui", "only", 22],
+  ["rpc", "disabled", 23],
+  ["rpc", "only", 22],
 ] as const) {
   test(
     `real Pi ${mode} keeps model-only decisions sequential across codemode settings (${codemode})`,
@@ -2652,7 +2494,7 @@ for (const [mode, codemode, expectedRequests] of [
   );
 }
 
-const exclusions = ["killeros_goal_update", "question"] as const;
+const exclusions = ["killeros_goal_update"] as const;
 
 for (const excluded of exclusions) {
   test(

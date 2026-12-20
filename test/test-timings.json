@@ -214,27 +214,7 @@
   },
   "test/PiExtensionContract.test.ts": {
     "installed Pi CLI completes a goal and restores it without unsolicited model work": 7.3,
-    "installed Pi terminal accepts resized questions, cancels partial selections, and preserves editor navigation": 6.7
-  },
-  "test/Question.e2e.test.ts": {
-    "Historical question transcript renderers strip controls and expand completely": 1.5,
-    "Native custom answer cancellation and character limits": 7.4,
-    "Native custom answer control characters and selection maximum": 4.7,
-    "Native question description filtering and oversized input": 10.4,
-    "Native question selection, filtering, and count limits": 4.8,
-    "Question cancellation never publishes a late answer": 1.8,
-    "Question deferred shutdown waits for a pending answer": 1.2,
-    "Question fresh answer publishes after a hard shutdown": 1.9,
-    "Question RPC hides the question tool and asks in chat": 3.5,
-    "Question schema and bounds in the TUI": 3.3,
-    "Question session replacement invalidates a pending answer": 1.4,
-    "Question transcript renderers strip controls, bound collapsed rows, and expand completely": 7.2,
-    "Question tree navigation and history invalidation": 2.1
-  },
-  "test/QuestionHistory.test.ts": {
-    "custom answer history bounds total bytes and rejects one oversized answer": 0,
-    "custom answer history keeps the newest hundred distinct answers": 0,
-    "custom answer history moves a repeated answer to the newest slot without growing": 0
+    "installed Pi terminal preserves drafts, transcript navigation, and session history": 6.7
   },
   "test/release-notes.test.ts": {
     "release-notes CLI extracts BOM-safe sections and prints current notes": 0.7,
@@ -311,7 +291,6 @@
   },
   "test/runtime-tools.e2e.test.ts": {
     "real Pi enforces tool exclusions in TUI (killeros_goal_update)": 3.2,
-    "real Pi enforces tool exclusions in TUI (question)": 1.8,
     "real Pi rpc keeps model-only decisions sequential across codemode settings (disabled)": 3.3,
     "real Pi rpc keeps model-only decisions sequential across codemode settings (only)": 5.7,
     "real Pi tui keeps model-only decisions sequential across codemode settings (on)": 6.8,

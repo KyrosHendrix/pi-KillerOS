@@ -106,7 +106,7 @@ function isUnknownArray(value: unknown): value is unknown[] {
 }
 
 test(
-  "installed Pi terminal accepts resized questions, cancels partial selections, and preserves editor navigation",
+  "installed Pi terminal preserves drafts, transcript navigation, and session history",
   { timeout: 120_000 },
   (t) =>
     Effect.runPromise(
@@ -167,15 +167,6 @@ test(
               const messages = body.messages.filter(isUnknownRecord);
               const last = messages.at(-1);
               assert.ok(last);
-              const tools = isUnknownArray(body.tools) ? body.tools : [];
-              assert.ok(
-                tools.some(
-                  (tool) =>
-                    isUnknownRecord(tool) &&
-                    isUnknownRecord(tool.function) &&
-                    tool.function.name === "question",
-                ),
-              );
               const content =
                 typeof last.content === "string"
                   ? last.content
@@ -194,63 +185,18 @@ test(
               const step = requests.length;
               requests.push(JSON.stringify(last).slice(0, 4_000));
               let delta: Record<string, unknown>;
-              let finishReason = "stop";
-              if (step === 0 || step === 2) {
+              if (step === 0) {
                 assert.equal(last.role, "user");
-                assert.equal(
-                  content,
-                  step === 0
-                    ? "terminal single question"
-                    : "terminal cancel question",
-                );
-                delta = {
-                  tool_calls: [
-                    {
-                      index: 0,
-                      id: step === 0 ? "single" : "multiple",
-                      type: "function",
-                      function: {
-                        name: "question",
-                        arguments: JSON.stringify({
-                          question:
-                            step === 0
-                              ? "Resize question"
-                              : "Cancel partial question",
-                          options: [
-                            { label: "First choice" },
-                            { label: "Second choice" },
-                          ],
-                          ...(step === 2
-                            ? {
-                                mode: "multiple",
-                                minSelections: 1,
-                                maxSelections: 2,
-                              }
-                            : {}),
-                        }),
-                      },
-                    },
-                  ],
-                };
-                finishReason = "tool_calls";
-              } else if (step === 1) {
-                assert.equal(last.role, "tool");
-                assert.equal(last.tool_call_id, "single");
-                assert.equal(content, "User selected: Second choice");
+                assert.equal(content, "terminal transcript history");
                 delta = {
                   content:
                     Array.from(
                       { length: 60 },
                       (_, i) =>
                         `Transcript marker ${String(i).padStart(2, "0")}`,
-                    ).join("\n") + "\nSingle interaction done",
+                    ).join("\n") + "\nEditor transcript ready",
                 };
-              } else if (step === 3) {
-                assert.equal(last.role, "tool");
-                assert.equal(last.tool_call_id, "multiple");
-                assert.equal(content, "User cancelled the question");
-                delta = { content: "Cancellation interaction done" };
-              } else if (step === 4) {
+              } else if (step === 1) {
                 assert.equal(last.role, "user");
                 assert.equal(
                   content,
@@ -267,7 +213,7 @@ test(
                 connection: "close",
               });
               response.end(
-                `data: ${JSON.stringify({ id: `terminal-${step}`, model: "local", choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\ndata: [DONE]\n\n`,
+                `data: ${JSON.stringify({ id: `terminal-${step}`, model: "local", choices: [{ index: 0, delta, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
               );
             }),
           ).catch((error: unknown) => {
@@ -405,8 +351,6 @@ test(
             "killeros-terminal/local",
             "--thinking",
             "off",
-            "--tools",
-            "question",
             "--session",
             sessionFile,
             "--offline",
@@ -442,70 +386,30 @@ test(
             ),
           );
           yield* Effect.promise(() =>
-            activeTerminal.submitEditorText("terminal single question", {
+            activeTerminal.submitEditorText("terminal transcript history", {
               signal: t.signal,
             }),
           );
-          screens.singleBeforeResize = yield* Effect.promise(() =>
+          screens.transcript = yield* Effect.promise(() =>
             activeTerminal.waitForScreen(
               (screen) =>
-                screen.includes("Resize question") &&
-                screen.includes("Second choice"),
+                screen.includes("Transcript marker 59") &&
+                screen.includes("Editor transcript ready"),
               { signal: t.signal },
             ),
           );
           const beforeResize = activeTerminal.sequence;
           activeTerminal.resize(80, 24);
-          screens.singleAfterResize = yield* Effect.promise(() =>
+          screens.resized = yield* Effect.promise(() =>
             activeTerminal.waitForScreen(
               (screen) =>
-                screen.includes("Resize question") &&
-                screen.includes("Second choice"),
+                screen.includes("Transcript marker 59") &&
+                screen.includes("Editor transcript ready"),
               { signal: t.signal, after: beforeResize },
             ),
           );
-          activeTerminal.write("\x1b[B\x1b[13u");
-          yield* Effect.promise(() =>
-            activeTerminal.waitForScreen(
-              (screen) => screen.includes("Single interaction done"),
-              { signal: t.signal },
-            ),
-          );
           assert.deepEqual(faults, []);
-          assert.equal(requests.length, 2);
-          yield* Effect.promise(() =>
-            activeTerminal.submitEditorText("terminal cancel question", {
-              signal: t.signal,
-            }),
-          );
-          yield* Effect.promise(() =>
-            activeTerminal.waitForScreen(
-              (screen) =>
-                screen.includes("Cancel partial question") &&
-                screen.includes("Selected 0"),
-              { signal: t.signal },
-            ),
-          );
-          activeTerminal.write("\x1b[13u");
-          screens.partialSelection = yield* Effect.promise(() =>
-            activeTerminal.waitForScreen(
-              (screen) =>
-                screen.includes("Selected 1") &&
-                screen.includes("[x] First choice"),
-              { signal: t.signal },
-            ),
-          );
-          activeTerminal.write("\x1b");
-          screens.cancelled = yield* Effect.promise(() =>
-            activeTerminal.waitForScreen(
-              (screen) =>
-                screen.includes("Cancellation interaction done") &&
-                !screen.includes("Selected 1"),
-              { signal: t.signal },
-            ),
-          );
-          assert.deepEqual(faults, []);
-          assert.equal(requests.length, 4);
+          assert.equal(requests.length, 1);
           activeTerminal.write("\x1b[200~alpha\nbeta\x1b[201~");
           yield* Effect.promise(() =>
             activeTerminal.waitForScreen(
@@ -536,10 +440,10 @@ test(
           screens.customTop = yield* Effect.promise(() =>
             activeTerminal.waitForScreen(
               (screen) =>
-                screen.includes("terminal single question") &&
+                screen.includes("terminal transcript history") &&
                 screen.includes("KillerOS") &&
                 screen.includes("Jump to latest message") &&
-                !screen.includes("Cancellation interaction done"),
+                !screen.includes("Editor interaction done"),
               { signal: t.signal },
             ),
           );
@@ -547,7 +451,7 @@ test(
           screens.bottom = yield* Effect.promise(() =>
             activeTerminal.waitForScreen(
               (screen) =>
-                screen.includes("Cancellation interaction done") &&
+                screen.includes("Editor transcript ready") &&
                 screen.includes("edited alpha") &&
                 screen.includes("beta"),
               { signal: t.signal },
@@ -572,28 +476,47 @@ test(
             .trim()
             .split("\n")
             .map((line): unknown => JSON.parse(line));
-          const questionResults = savedEntries.flatMap((entry) =>
-            isUnknownRecord(entry) &&
-            isUnknownRecord(entry.message) &&
-            entry.message.role === "toolResult" &&
-            entry.message.toolName === "question"
+          const savedMessages = savedEntries.flatMap((entry) =>
+            isUnknownRecord(entry) && isUnknownRecord(entry.message)
               ? [entry.message]
               : [],
           );
-          assert.equal(
-            questionResults.length,
-            2,
-            "Exactly two native question executions must persist",
+          assert.deepEqual(
+            savedMessages
+              .filter((message) => message.role === "user")
+              .map((message) =>
+                typeof message.content === "string"
+                  ? message.content
+                  : (isUnknownArray(message.content) ? message.content : [])
+                      .flatMap((part) =>
+                        isUnknownRecord(part) && typeof part.text === "string"
+                          ? [part.text]
+                          : [],
+                      )
+                      .join(""),
+              ),
+            ["terminal transcript history", "edited alpha\nbeta"],
+            "Saved user prompts must preserve the draft and edited text",
           );
-          assert.ok(isUnknownRecord(questionResults[0]?.details));
-          assert.equal(questionResults[0].isError, false);
-          assert.equal(questionResults[0].details.answer, "Second choice");
-          assert.equal(questionResults[0].details.selectedIndex, 2);
-          assert.ok(isUnknownRecord(questionResults[1]?.details));
-          assert.equal(questionResults[1].isError, false);
-          assert.equal(questionResults[1].details.cancelled, true);
-          assert.deepEqual(questionResults[1].details.answers, []);
-          assert.deepEqual(questionResults[1].details.selectedIndices, []);
+          const finalAssistant = savedMessages
+            .filter((message) => message.role === "assistant")
+            .at(-1);
+          assert.ok(isUnknownRecord(finalAssistant));
+          const finalText = (
+            isUnknownArray(finalAssistant.content) ? finalAssistant.content : []
+          )
+            .flatMap((part) =>
+              isUnknownRecord(part) && typeof part.text === "string"
+                ? [part.text]
+                : [],
+            )
+            .join("");
+          assert.equal(finalText, "Editor interaction done");
+          assert.equal(
+            savedMessages.some((message) => message.role === "toolResult"),
+            false,
+            "The editor flow needs no tool execution",
+          );
         });
         const outcome = yield* Effect.exit(body);
         if (Exit.isFailure(outcome)) failure = Cause.squash(outcome.cause);
@@ -653,10 +576,10 @@ test(
           }
         }
         if (faults.length) cleanupFailures.push(new Error(faults.join("\n")));
-        if (requests.length !== 5)
+        if (requests.length !== 2)
           cleanupFailures.push(
             new Error(
-              `Expected five terminal requests, received ${requests.length}`,
+              `Expected two terminal requests, received ${requests.length}`,
             ),
           );
         if (sockets.size !== 0)

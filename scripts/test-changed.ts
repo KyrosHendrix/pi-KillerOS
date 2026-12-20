@@ -84,12 +84,6 @@ export const moduleTests = {
   "notifications.ts": ["test/Notifications.e2e.test.ts"],
   "personal-instructions.ts": ["test/PersonalInstructions.e2e.test.ts"],
   "pi-context.ts": [],
-  "question-dialog.ts": ["test/Question.e2e.test.ts"],
-  "question-ui.ts": [
-    "test/Question.e2e.test.ts",
-    "test/QuestionHistory.test.ts",
-  ],
-  "question.ts": ["test/Question.e2e.test.ts", "test/QuestionHistory.test.ts"],
   "safe-terminal-text.ts": [],
   "secret-detector.ts": [
     "test/Handoff.e2e.test.ts",

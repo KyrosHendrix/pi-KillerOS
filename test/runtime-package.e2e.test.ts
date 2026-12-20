@@ -212,8 +212,8 @@ export default function(pi) {
     const commands = pi.getCommands().map(command=>command.name);
     assert.ok(commands.includes("goal"));
     assert.equal(new Set(commands).size, commands.length);
-    const tools = pi.getAllTools().filter(tool=>["question","killeros_goal_update"].includes(tool.name)).map(tool=>({name:tool.name,exposure:tool.exposure}));
-    assert.deepEqual(tools.map(tool=>tool.name).sort(), ["killeros_goal_update","question"]);
+    const tools = pi.getAllTools().filter(tool=>tool.name === "killeros_goal_update").map(tool=>({name:tool.name,exposure:tool.exposure}));
+    assert.deepEqual(tools.map(tool=>tool.name), ["killeros_goal_update"]);
     assert.ok(tools.every(tool=>tool.exposure === "model-only"));
     save({kind:"start",reason:event.reason,mode:ctx.mode,commands,tools,settings,publicVectors:true});
     if(ctx.mode === "tui") ctx.ui.notify("PACKAGE_READY_"+event.reason,"info");
