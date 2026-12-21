@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect } from "./effect.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type SessionEntry = ReturnType<
@@ -9,7 +9,7 @@ export function isAutomationMode(ctx: Pick<ExtensionContext, "mode">): boolean {
   return ctx.mode === "tui" || ctx.mode === "rpc";
 }
 
-export const readContextUsageEffect = Effect.fnUntraced(function* (
+const readContextUsageEffect = Effect.fnUntraced(function* (
   ctx: Pick<ExtensionContext, "getContextUsage">,
 ): Effect.fn.Return<ReturnType<ExtensionContext["getContextUsage"]>> {
   return yield* Effect.try({

@@ -6,6 +6,10 @@ inputs:
     description: Install pnpm and configure the pnpm store.
     required: false
     default: "true"
+  install:
+    description: Install locked dependencies while Node.js is still unpacking. Requires pnpm.
+    required: false
+    default: "false"
   publishing-npm:
     description: Provision release-pinned npm@11.5.1 into $RUNNER_TEMP/killeros-publishing-npm/node_modules/npm.
     required: false
@@ -18,6 +22,7 @@ runs:
       shell: bash
       env:
         INSTALL_PNPM: ${{ inputs.pnpm }}
+        INSTALL_DEPENDENCIES: ${{ inputs.install }}
         INSTALL_PUBLISHING_NPM: ${{ inputs.publishing-npm }}
       run: |
         set -euo pipefail
@@ -138,16 +143,19 @@ runs:
           fi
         }
         extract_pnpm() {
-          local stage_dir="$pnpm_dir/staging"
-          mkdir -p "$stage_dir"
-          tar -xzf "$download_dir/$pnpm_archive" -C "$stage_dir"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            cp "$stage_dir/package/pnpm.exe" "$pnpm_exe"
+            /c/Windows/System32/tar.exe -xzf "$(cygpath -w "$download_dir/$pnpm_archive")" -C "$(cygpath -w "$pnpm_dir/bin")" --strip-components 1 package/pnpm.exe
           else
-            cp "$stage_dir/package/pnpm" "$pnpm_exe"
+            tar -xzf "$download_dir/$pnpm_archive" -C "$pnpm_dir/bin" --strip-components=1 package/pnpm
+            chmod +x "$pnpm_exe"
           fi
-          chmod +x "$pnpm_exe"
-          rm -rf "$stage_dir"
+          if [[ "$INSTALL_DEPENDENCIES" == true ]]; then
+            local store_dir="$pnpm_store_dir"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              store_dir=$(cygpath -w "$pnpm_store_dir")
+            fi
+            pnpm_config_store_dir="$store_dir" "$pnpm_exe" install --frozen-lockfile --ignore-scripts
+          fi
         }
         extract_publishing_npm() {
           mkdir -p "$pub_npm_target"

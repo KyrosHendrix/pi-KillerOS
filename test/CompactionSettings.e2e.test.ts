@@ -1,3 +1,4 @@
+import { record } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -18,7 +19,9 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -26,15 +29,6 @@ const cliPath = path.join(
   "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
 );
 const usage = "Usage: /auto-compact [status|on|off|<percent 0-100>]";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function record(value: unknown): Record<string, unknown> {
-  assert.ok(isRecord(value));
-  return value;
-}
 
 const adapterSource = String.raw`import fs from "node:fs";
 import path from "node:path";

@@ -12,7 +12,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const failureReporter = new URL("./support/ScenarioFailure.ts", import.meta.url)

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -22,14 +22,14 @@ import {
   moduleTests,
   parseNameStatus,
   selectLifecycles,
-  selectTests,
+  createTestSelector,
 } from "../scripts/test-changed.ts";
 import {
   assignShards,
   estimateShardWallSeconds,
   selectedUnits,
 } from "../scripts/test-suite.ts";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const modules = readdirSync(new URL("../src/", import.meta.url))
@@ -40,6 +40,7 @@ const testFiles = readdirSync(new URL("./", import.meta.url))
   .map((file) => `test/${file}`)
   .sort();
 const cli = ["scripts/test-changed.ts"];
+const selectTests = createTestSelector();
 
 test("changed-test selection maps every KillerOS module to existing tests", () =>
   Effect.runPromise(
@@ -102,7 +103,6 @@ test("changed-test selection follows importers, support files, host files, and p
     Effect.gen(function* () {
       const shared = selectTests(["src/safe-terminal-text.ts"]);
       for (const file of [
-        "test/Question.e2e.test.ts",
         "test/Footer.e2e.test.ts",
         "test/Handoff.e2e.test.ts",
       ])
@@ -111,7 +111,6 @@ test("changed-test selection follows importers, support files, host files, and p
       for (const file of [
         "test/BoundedText.e2e.test.ts",
         "test/Goals.e2e.test.ts",
-        "test/Question.e2e.test.ts",
       ])
         assert.ok(bounded.includes(file), file);
       assert.ok(
@@ -384,6 +383,58 @@ test("CI packs reachable tests by recorded time and caps its shard matrix", () =
           ),
         ),
       );
+    }),
+  ));
+
+test("a CI shard plans its own share and rejects an invalid selector", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const run = (shard: string) =>
+        spawnSync(
+          process.execPath,
+          [
+            ...cli,
+            "--ci-shard",
+            shard,
+            "--diff-base",
+            "HEAD",
+            "--diff-head",
+            "HEAD",
+          ],
+          { cwd: root, encoding: "utf8" },
+        );
+      const empty = run("2/3");
+      assert.equal(empty.status, 0, empty.stderr);
+      assert.match(empty.stdout, /^Shard 2\/3: /u);
+      assert.match(empty.stdout, /0 units/u);
+      assert.notEqual(run("4/3").status, 0);
+    }),
+  ));
+
+test("a CI shard dry run lists units without executing them", () =>
+  Effect.runSync(
+    Effect.sync(() => {
+      const output = execFileSync(
+        process.execPath,
+        [...cli, "--ci-shard", "1/1", "--dry-run", "test/Theme.test.ts"],
+        { cwd: root, encoding: "utf8" },
+      );
+      assert.match(output, /^  Theme ~\d+s\r?$/mu);
+      assert.doesNotMatch(output, /top-level tests/u);
+    }),
+  ));
+
+test("CI plan and shard execution are mutually exclusive", () =>
+  Effect.runSync(
+    Effect.sync(() => {
+      const result = spawnSync(
+        process.execPath,
+        [...cli, "--ci-plan", "--ci-shard", "2/3", "README.md"],
+        { cwd: root, encoding: "utf8" },
+      );
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Use either --ci-plan or --ci-shard/u);
+      assert.equal(result.stdout, "");
     }),
   ));
 

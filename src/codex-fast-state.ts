@@ -1,4 +1,4 @@
-import { Option, Predicate, Schema } from "effect";
+import { Option, Predicate, Schema } from "./effect.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 type CodexFastStateListener = () => void;

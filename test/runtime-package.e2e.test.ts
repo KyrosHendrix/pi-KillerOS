@@ -1,3 +1,4 @@
+import { record } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -22,22 +23,15 @@ import {
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
   root,
   "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
 );
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function record(value: unknown): Record<string, unknown> {
-  assert.ok(isRecord(value));
-  return value;
-}
 
 function readHistory(file: string): Record<string, unknown>[] {
   return readFileSync(file, "utf8")
@@ -210,8 +204,8 @@ export default function(pi) {
     const commands = pi.getCommands().map(command=>command.name);
     assert.ok(commands.includes("goal"));
     assert.equal(new Set(commands).size, commands.length);
-    const tools = pi.getAllTools().filter(tool=>["question","killeros_goal_update"].includes(tool.name)).map(tool=>({name:tool.name,exposure:tool.exposure}));
-    assert.deepEqual(tools.map(tool=>tool.name).sort(), ["killeros_goal_update","question"]);
+    const tools = pi.getAllTools().filter(tool=>tool.name === "killeros_goal_update").map(tool=>({name:tool.name,exposure:tool.exposure}));
+    assert.deepEqual(tools.map(tool=>tool.name), ["killeros_goal_update"]);
     assert.ok(tools.every(tool=>tool.exposure === "model-only"));
     save({kind:"start",reason:event.reason,mode:ctx.mode,commands,tools,settings,publicVectors:true});
     if(ctx.mode === "tui") ctx.ui.notify("PACKAGE_READY_"+event.reason,"info");

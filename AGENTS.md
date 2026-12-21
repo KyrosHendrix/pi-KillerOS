@@ -5,7 +5,7 @@
 ## Pi
 
 - Check each entry point against installed Pi docs/types and [mode rules](README.md#pi-modes-and-settings). Keep RPC TUI-free. Preserve fullscreen transcript navigation and Pi preferences. Never migrate credentials.
-- Keep `question` and `killeros_goal_update` sequential and `model-only`. Retest changed labels/notices/questions in T3 Code desktop. Preserve Task list `notify` and U+3000 padding, never `pi.sendMessage`.
+- Keep `killeros_goal_update` sequential and `model-only`. Retest changed labels/notices in T3 Code desktop. Preserve Task list `notify` and U+3000 padding, never `pi.sendMessage`.
 - Finalize receipts and completion sounds at `agent_settled`. Preserve goal ownership through settlement.
 - Invalidate pending work and contexts on committed navigation, never cancelled navigation. Recheck goal commands after each await for session, branch or goal changes.
 - Active goals require `killeros_goal_update`; continuation requires accepted turn decisions. Compaction and retries neither grant turns nor restart blocked or completed goals.
@@ -26,6 +26,6 @@
 - Use real Pi CLI via `test/support/`. Split independent scenarios into top-level tests. Map new modules/tests in `scripts/test-changed.ts`.
 - Investigate CI reports. Rerun failures. Fix, never mask. Link unresolved issues with reports in PRs. Restore manifest and lockfile after compatibility installs.
 - For persistently uneven shards, save `gh run view <run> --log`, then run `node scripts/test-suite.ts --record <green-log>`.
-- Follow [root checks and CI reuse](README.md#build-from-source). Install for fresh checkouts/lockfile changes. Code: affected tests, then `pnpm run check` and `pnpm run test:changed`. Full local suite by request only.
-- README/changelog: verify paths/examples and run RepositoryContracts. Release metadata: also run verify-release and release-notes tests.
-- `AGENTS.md`/`docs/` alone: verify paths, headings and commands. Skip runtime tests.
+- Leave checks and tests to [PR CI](README.md#build-from-source). Run them locally only by request or to reproduce a CI failure, limited to the failing check or test. Report local checks as `SKIPPED` until CI runs. Install for fresh checkouts/lockfile changes.
+- README/changelog: verify paths/examples.
+- `AGENTS.md`/`docs/` alone: verify paths, headings and commands.

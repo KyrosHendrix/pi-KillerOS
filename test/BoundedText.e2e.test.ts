@@ -15,12 +15,14 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "./support/PiModules.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const sources = [
@@ -162,55 +164,47 @@ const runBoundedScenario = Effect.fnUntraced(function* (t: TestContext) {
         timestamp: 1,
       });
       session.appendCustomMessageEntry("bounded-marker", "§", true);
-      for (const [toolName, after] of [
-        ["question", "¶"],
-        ["killeros_goal_update", "¤"],
-      ] as const) {
-        const id = `${toolName}-${index}`;
-        session.appendMessage({
-          role: "assistant",
-          content: [
-            {
-              type: "toolCall",
-              id,
-              name: toolName,
-              arguments:
-                toolName === "question"
-                  ? { question: "Q", options: [{ label: "Yes" }] }
-                  : { status: "complete" },
-            },
-          ],
-          api: "openai-completions",
-          provider: "bounded-fixture",
-          model: "local",
-          stopReason: "toolUse",
-          timestamp: 1,
-          usage: {
+      const id = `killeros_goal_update-${index}`;
+      session.appendMessage({
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            id,
+            name: "killeros_goal_update",
+            arguments: { status: "complete" },
+          },
+        ],
+        api: "openai-completions",
+        provider: "bounded-fixture",
+        model: "local",
+        stopReason: "toolUse",
+        timestamp: 1,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: {
             input: 0,
             output: 0,
             cacheRead: 0,
             cacheWrite: 0,
-            totalTokens: 0,
-            cost: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              total: 0,
-            },
+            total: 0,
           },
-        });
-        session.appendMessage({
-          role: "toolResult",
-          toolCallId: id,
-          toolName,
-          content: [{ type: "text", text: source }],
-          details: undefined,
-          isError: toolName === "killeros_goal_update",
-          timestamp: 1,
-        });
-        session.appendCustomMessageEntry("bounded-marker", after, true);
-      }
+        },
+      });
+      session.appendMessage({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "killeros_goal_update",
+        content: [{ type: "text", text: source }],
+        details: undefined,
+        isError: true,
+        timestamp: 1,
+      });
+      session.appendCustomMessageEntry("bounded-marker", "¤", true);
       session.appendCustomMessageEntry("bounded-width", "width", true);
       const file = session.getSessionFile();
       assert.ok(file);
@@ -233,7 +227,7 @@ export default function(pi) {
   });
   pi.registerToolRenderer((name, next) => {
     const renderer = next();
-    if (!["question", "killeros_goal_update"].includes(name) || !renderer?.renderResult) return renderer;
+    if (name !== "killeros_goal_update" || !renderer?.renderResult) return renderer;
     return { ...renderer, renderResult(result, options, theme, context) {
       const component = renderer.renderResult(result, options, theme, context);
       return { render(width) {
@@ -241,8 +235,7 @@ export default function(pi) {
         observed[name] = { width, columns: process.stdout.columns, expanded: options.expanded,
           rows: rows.map(stripTerminalSequences), widths: rows.map(visibleWidth) };
         const key = sourceIndex + "-" + options.expanded + "-" + process.stdout.columns;
-        const complete = sourceIndex >= 0 && ["question", "killeros_goal_update"].every(tool =>
-          observed[tool]?.columns === process.stdout.columns && observed[tool]?.expanded === options.expanded);
+        const complete = sourceIndex >= 0 && observed[name]?.columns === process.stdout.columns && observed[name]?.expanded === options.expanded;
         if (complete && !published.has(key)) {
           const file = ${JSON.stringify(path.join(directory, "producer-"))} + key + "-" + randomUUID() + ".json";
           writeFileSync(file + ".tmp", JSON.stringify(observed), { flag: "wx" });
@@ -318,7 +311,7 @@ export default function(pi) {
         "--thinking",
         "off",
         "--tools",
-        "question,killeros_*",
+        "killeros_*",
         "--session",
         first,
         "--session-dir",
@@ -399,95 +392,85 @@ export default function(pi) {
                 );
                 if (typeof observed !== "object" || observed === null)
                   return false;
-                for (const name of ["question", "killeros_goal_update"]) {
-                  if (!(name in observed)) return false;
-                  const item: unknown = Reflect.get(observed, name);
-                  if (
-                    typeof item !== "object" ||
-                    item === null ||
-                    !("columns" in item) ||
-                    item.columns !== width ||
-                    !("expanded" in item) ||
-                    item.expanded !== expanded
-                  )
-                    return false;
-                  assert.ok("width" in item && typeof item.width === "number");
-                  const contentWidth = item.width;
+                const name = "killeros_goal_update";
+                if (!(name in observed)) return false;
+                const item: unknown = Reflect.get(observed, name);
+                if (
+                  typeof item !== "object" ||
+                  item === null ||
+                  !("columns" in item) ||
+                  item.columns !== width ||
+                  !("expanded" in item) ||
+                  item.expanded !== expanded
+                )
+                  return false;
+                assert.ok("width" in item && typeof item.width === "number");
+                const contentWidth = item.width;
+                assert.ok(
+                  "rows" in item &&
+                    Array.isArray(item.rows) &&
+                    item.rows.every((row: unknown) => typeof row === "string"),
+                );
+                producerRows.set(name, item.rows);
+                assert.ok("widths" in item && Array.isArray(item.widths));
+                assert.ok(
+                  item.widths.every(
+                    (size: unknown) =>
+                      typeof size === "number" && size <= contentWidth,
+                  ),
+                  "producer rows fit their actual native content width",
+                );
+                if (!expanded)
                   assert.ok(
-                    "rows" in item &&
-                      Array.isArray(item.rows) &&
-                      item.rows.every(
-                        (row: unknown) => typeof row === "string",
+                    item.rows.length <= 1,
+                    "producer obeys its collapsed row limit",
+                  );
+                if (index === 6 && width === 22) {
+                  assert.equal(
+                    contentWidth,
+                    20,
+                    "The multiline source reaches its original 20-cell renderer width",
+                  );
+                  assert.equal(item.rows.length, expanded ? 20 : 1);
+                  if (expanded) {
+                    assert.deepEqual(
+                      item.rows.map((row: string) => row.trimEnd()),
+                      Array.from(
+                        { length: 20 },
+                        (_, index) => `line ${index + 1}`,
                       ),
-                  );
-                  producerRows.set(name, item.rows);
-                  assert.ok("widths" in item && Array.isArray(item.widths));
-                  assert.ok(
-                    item.widths.every(
-                      (size: unknown) =>
-                        typeof size === "number" && size <= contentWidth,
-                    ),
-                    "producer rows fit their actual native content width",
-                  );
-                  if (!expanded)
-                    assert.ok(
-                      item.rows.length <= (name === "question" ? 3 : 1),
-                      "producer obeys its collapsed row limit",
                     );
-                  if (index === 6 && width === 22 && name === "question") {
-                    assert.equal(
-                      contentWidth,
-                      20,
-                      "The multiline source reaches its original 20-cell renderer width",
-                    );
-                    assert.equal(item.rows.length, expanded ? 20 : 3);
-                    if (expanded) {
-                      assert.deepEqual(
-                        item.rows.map((row) => row.trimEnd()),
-                        Array.from(
-                          { length: 20 },
-                          (_, index) => `line ${index + 1}`,
-                        ),
-                      );
-                    } else {
-                      assert.deepEqual(
-                        item.rows.slice(0, 2).map((row) => row.trimEnd()),
-                        ["line 1", "line 2"],
-                      );
-                      assert.match(
-                        item.rows.at(-1)?.trimEnd() ?? "",
-                        /^line 3 +…$/u,
-                      );
-                    }
+                  } else {
+                    assert.match(item.rows[0].trimEnd(), /^line 1 +…$/u);
                   }
-                  if (expanded && width === 80) {
-                    const compact = (text: string): string =>
-                      text.replace(/\s/gu, "");
+                }
+                if (expanded && width === 80) {
+                  const compact = (text: string): string =>
+                    text.replace(/\s/gu, "");
+                  assert.equal(
+                    compact(item.rows.join("")),
+                    compact(source),
+                    "producer preserves every expanded source character before terminal cell parsing",
+                  );
+                  if (index === 3)
                     assert.equal(
-                      compact(item.rows.join("")),
-                      compact(source),
-                      "producer preserves every expanded source character before terminal cell parsing",
+                      item.rows.map((row: string) => row.trimEnd()).join(""),
+                      source,
+                      "emoji producer frame preserves every grapheme",
                     );
-                    if (index === 3)
-                      assert.equal(
-                        item.rows.map((row) => row.trimEnd()).join(""),
-                        source,
-                        "emoji producer frame preserves every grapheme",
-                      );
-                    if (index === 0) {
-                      const expected = [
-                        ...Array.from(
-                          { length: 6 },
-                          () => "long ".repeat(14) + "long",
-                        ),
-                        "long ".repeat(9) + "long",
-                      ];
-                      assert.deepEqual(
-                        item.rows.map((row) => row.trimEnd()),
-                        expected,
-                        "producer preserves spaces within each wrapped row",
-                      );
-                    }
+                  if (index === 0) {
+                    const expected = [
+                      ...Array.from(
+                        { length: 6 },
+                        () => "long ".repeat(14) + "long",
+                      ),
+                      "long ".repeat(9) + "long",
+                    ];
+                    assert.deepEqual(
+                      item.rows.map((row: string) => row.trimEnd()),
+                      expected,
+                      "producer preserves spaces within each wrapped row",
+                    );
                   }
                 }
                 if (expanded && width === 80) {
@@ -506,15 +489,10 @@ export default function(pi) {
                   return false;
                 if (expanded && width === 80 && !screen.includes("❯\u00a0z"))
                   return false;
-                const markers = ["§", "¶", "¤"].map((marker) =>
+                const markers = ["§", "¤"].map((marker) =>
                   screenRows.findIndex((row) => row.trim() === marker),
                 );
-                if (
-                  markers[0] < 0 ||
-                  markers[1] <= markers[0] ||
-                  markers[2] <= markers[1]
-                )
-                  return false;
+                if (markers[0] < 0 || markers[1] <= markers[0]) return false;
                 // ConPTY/xterm interpret emoji and combining cells differently from Pi. The producer
                 // assertion checks every source grapheme; compare parsed rows for ASCII and CJK.
                 if (
@@ -522,8 +500,7 @@ export default function(pi) {
                   ((width === 80 && index < 3) || (index === 6 && width === 22))
                 ) {
                   for (const [name, begin, end] of [
-                    ["question", "§", "¶"],
-                    ["killeros_goal_update", "¶", "¤"],
+                    ["killeros_goal_update", "§", "¤"],
                   ] as const) {
                     const expected = producerRows
                       .get(name)
@@ -545,14 +522,12 @@ export default function(pi) {
               { signal: t.signal, after, timeoutMs: 5000 },
             ),
           );
-          const question = transcriptBlock(lastScreen, "§", "¶");
-          const goal = transcriptBlock(lastScreen, "¶", "¤");
+          const goal = transcriptBlock(lastScreen, "§", "¤");
           if (
             expanded &&
             ((width === 80 && index < 3) || (index === 6 && width === 22))
           ) {
             for (const [name, block] of [
-              ["question", question],
               ["killeros_goal_update", goal],
             ] as const) {
               const produced = producerRows.get(name);
@@ -568,10 +543,6 @@ export default function(pi) {
             }
           }
           if (!expanded && width >= 4) {
-            assert.ok(
-              question.length <= 6,
-              `question call/result must each stay within three rows: ${JSON.stringify(lastVector)}`,
-            );
             if (width >= 20)
               assert.ok(
                 goal.length <= 2,
@@ -580,23 +551,19 @@ export default function(pi) {
           }
           if (index === 1 && width === 4)
             assert.ok(
-              question.join("").includes("中"),
+              goal.join("").includes("中"),
               "a two-cell CJK result survives its native two-cell content width",
             );
           if (index === 6 && width === 40) {
             if (expanded) {
               for (let line = 1; line <= 20; line++)
                 assert.ok(
-                  question.some((row) => row.trim() === `line ${line}`),
+                  goal.some((row) => row.trim() === `line ${line}`),
                   `expanded line ${line}`,
                 );
-              assert.equal(question.at(-1)?.trim(), "line 20");
+              assert.equal(goal.at(-1)?.trim(), "line 20");
             } else {
-              assert.deepEqual(
-                question.slice(-3, -1).map((row) => row.trim()),
-                ["line 1", "line 2"],
-              );
-              assert.match(question.at(-1)?.trim() ?? "", /^line 3 +…$/u);
+              assert.match(goal.at(-1)?.trim() ?? "", /^line 1 +…$/u);
               assert.ok(
                 goal.at(-1)?.includes("…"),
                 "one-row goal result is visibly truncated",

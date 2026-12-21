@@ -1,7 +1,10 @@
+import { isRecord } from "./JsonRecord.ts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import { shareLaunchCaches } from "./LaunchCaches.ts";
 import { nodeExecutable } from "./NodeRuntime.ts";
 import { piTimerResolutionOptions } from "./TimerResolution.ts";
@@ -23,10 +26,6 @@ type RpcWaiter = {
 const MAX_RECORD_BYTES = 256 * 1024;
 const MAX_RECORDS = 256;
 const MAX_DIAGNOSTIC_CHARS = 32 * 1024;
-
-function isRecord(value: unknown): value is PiRpcRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

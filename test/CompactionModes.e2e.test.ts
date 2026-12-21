@@ -1,3 +1,4 @@
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import {
@@ -16,7 +17,9 @@ import { shareLaunchCaches } from "./support/LaunchCaches.ts";
 import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const scenarioId = "compaction-print-mode";
@@ -76,10 +79,6 @@ export default function observePrintMode(pi) {
   });
 }
 `;
-
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function requireRecord(value: unknown, label: string): JsonObject {
   if (!isRecord(value)) throw new Error(`${label} must be a JSON object`);

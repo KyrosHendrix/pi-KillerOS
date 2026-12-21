@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Effect, Predicate } from "effect";
+import { Effect, Predicate } from "./effect.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export function hasErrorCode(error: unknown, code: string): boolean {

@@ -7,7 +7,9 @@ import {
   assignShards,
   estimateShardWallSeconds,
   lifecycles,
+  localConcurrency,
   parseConcurrency,
+  parseShard,
   parseWholeNumber,
   runSuite,
   selectedUnits,
@@ -17,6 +19,7 @@ import {
   testUnits,
   unitTarget,
   type Timings,
+  type Unit,
 } from "./test-suite.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -41,6 +44,7 @@ export const moduleTests = {
   "codex-fast.ts": ["test/runtime-fast.e2e.test.ts"],
   "commands.ts": ["test/SlashCommands.e2e.test.ts"],
   "display.ts": ["test/Display.e2e.test.ts"],
+  "effect.ts": ["test/runtime-startup.e2e.test.ts"],
   "errors.ts": [],
   "file-identity.ts": [],
   "footer.ts": ["test/Footer.e2e.test.ts"],
@@ -80,12 +84,6 @@ export const moduleTests = {
   "notifications.ts": ["test/Notifications.e2e.test.ts"],
   "personal-instructions.ts": ["test/PersonalInstructions.e2e.test.ts"],
   "pi-context.ts": [],
-  "question-dialog.ts": ["test/Question.e2e.test.ts"],
-  "question-ui.ts": [
-    "test/Question.e2e.test.ts",
-    "test/QuestionHistory.test.ts",
-  ],
-  "question.ts": ["test/Question.e2e.test.ts", "test/QuestionHistory.test.ts"],
   "safe-terminal-text.ts": [],
   "secret-detector.ts": [
     "test/Handoff.e2e.test.ts",
@@ -117,15 +115,18 @@ export const hostFiles = [
 
 export const fullSuiteFiles = new Set([
   ...hostFiles,
+  "src/effect.ts",
   ".github/workflows/ci.yml",
   ".github/workflows/release.yml",
   "scripts/test-suite.ts",
   "scripts/test-changed.ts",
   "test/test-timings.json",
   "test/support/TestTemp.ts",
+  "test/support/PiModules.ts",
   "test/support/NodeRuntime.ts",
   "test/support/LaunchCaches.ts",
   "test/support/TimerResolution.ts",
+  "test/support/TimerResolutionPreload.mjs",
 ]);
 
 export const hostTests = [
@@ -181,32 +182,38 @@ function closure(start: string, graph: Map<string, Set<string>>): Set<string> {
   return seen;
 }
 
-export function selectTests(changed: readonly string[]): string[] {
+export function createTestSelector() {
   const modules = filesIn("src");
   const testSources = filesIn("test");
   const moduleImporters = importers(modules);
   const testImporters = importers(testSources);
   const tests = new Set(testFiles());
-  const selected = new Set<string>([contracts]);
-  for (const file of changed.map(posix)) {
-    if (file.startsWith("src/")) {
-      for (const module of closure(file, moduleImporters)) {
-        for (const test of owners[path.basename(module)] ?? [])
-          selected.add(test);
-        for (const dependent of closure(module, testImporters))
+  return (changed: readonly string[]): string[] => {
+    const selected = new Set<string>([contracts]);
+    for (const file of changed.map(posix)) {
+      if (file.startsWith("src/")) {
+        for (const module of closure(file, moduleImporters)) {
+          for (const test of owners[path.basename(module)] ?? [])
+            selected.add(test);
+          for (const dependent of closure(module, testImporters))
+            if (tests.has(dependent)) selected.add(dependent);
+        }
+      } else if (file.startsWith("test/")) {
+        for (const dependent of closure(file, testImporters))
           if (tests.has(dependent)) selected.add(dependent);
+      } else if (hostFiles.includes(file)) {
+        for (const test of hostTests) selected.add(test);
+      } else {
+        for (const test of tests)
+          if (read(test).includes(file)) selected.add(test);
       }
-    } else if (file.startsWith("test/")) {
-      for (const dependent of closure(file, testImporters))
-        if (tests.has(dependent)) selected.add(dependent);
-    } else if (hostFiles.includes(file)) {
-      for (const test of hostTests) selected.add(test);
-    } else {
-      for (const test of tests)
-        if (read(test).includes(file)) selected.add(test);
     }
-  }
-  return [...selected].filter((file) => tests.has(file)).sort();
+    return [...selected].filter((file) => tests.has(file)).sort();
+  };
+}
+
+export function selectTests(changed: readonly string[]): string[] {
+  return createTestSelector()(changed);
 }
 
 export function selectLifecycles(files: readonly string[]): string[] {
@@ -223,6 +230,20 @@ type PlanOptions = {
   lifecycleRepeats: number;
 };
 
+function planUnits(
+  plan: { files: readonly string[]; lifecycles: readonly string[] },
+  options: PlanOptions,
+  timings: Timings = testTimings,
+): Unit[] {
+  return selectedUnits(
+    plan.files,
+    plan.lifecycles,
+    options.lifecycleRepeats,
+    options.targetSeconds,
+    timings,
+  );
+}
+
 export function ciPlan(
   changed: readonly string[],
   options: PlanOptions,
@@ -238,13 +259,7 @@ export function ciPlan(
       : "reachable tests";
   const files = fullSuite ? testFiles() : selectTests(paths);
   const names = selectLifecycles(files);
-  const units = selectedUnits(
-    files,
-    names,
-    options.lifecycleRepeats,
-    options.targetSeconds,
-    timings,
-  );
+  const units = planUnits({ files, lifecycles: names }, options, timings);
   const limit = Math.min(options.maxShards, units.length);
   let shardCount = 0;
   let estimatedMaxShardSeconds = 0;
@@ -366,11 +381,14 @@ async function main(): Promise<number> {
       },
       concurrency: { type: "string" },
       "lifecycle-repeats": { type: "string", default: "2" },
+      "ci-shard": { type: "string" },
       full: { type: "boolean", default: false },
     },
   });
   const base = values["diff-base"];
   const head = values["diff-head"];
+  if (values["ci-plan"] && values["ci-shard"] !== undefined)
+    throw new Error("Use either --ci-plan or --ci-shard");
   if ((base === undefined) !== (head === undefined))
     throw new Error("Use --diff-base and --diff-head together");
   if (base !== undefined && (values.base !== undefined || positionals.length)) {
@@ -384,30 +402,39 @@ async function main(): Promise<number> {
       : positionals.length || (values.full && values.base === undefined)
         ? positionals
         : changedFiles(values.base ?? "origin/main");
+  const ci = values["ci-plan"] || values["ci-shard"] !== undefined;
   const concurrency = parseConcurrency(
-    values.concurrency ?? (values["ci-plan"] ? "2" : "4"),
+    values.concurrency ?? (ci ? "2" : String(localConcurrency())),
   );
-  if (values["ci-plan"]) {
-    console.log(
-      JSON.stringify(
-        ciPlan(changed, {
-          full: values.full,
-          maxShards: parseWholeNumber("max-shards", values["max-shards"], 1),
-          targetSeconds: parseWholeNumber(
-            "target-shard-seconds",
-            values["target-shard-seconds"],
-            1,
-          ),
-          concurrency,
-          lifecycleRepeats: parseWholeNumber(
-            "lifecycle-repeats",
-            values["lifecycle-repeats"],
-            0,
-          ),
-        }),
+  if (ci) {
+    const options: PlanOptions = {
+      full: values.full,
+      maxShards: parseWholeNumber("max-shards", values["max-shards"], 1),
+      targetSeconds: parseWholeNumber(
+        "target-shard-seconds",
+        values["target-shard-seconds"],
+        1,
       ),
-    );
-    return 0;
+      concurrency,
+      lifecycleRepeats: parseWholeNumber(
+        "lifecycle-repeats",
+        values["lifecycle-repeats"],
+        0,
+      ),
+    };
+    const plan = ciPlan(changed, options);
+    if (values["ci-shard"] === undefined) {
+      console.log(JSON.stringify(plan));
+      return 0;
+    }
+    const { index, total } = parseShard(values["ci-shard"]);
+    console.log(`Shard ${index}/${total}: ${plan.reason}`);
+    const { units } = assignShards(planUnits(plan, options), total)[index - 1];
+    if (values["dry-run"]) {
+      for (const unit of units) console.log(`  ${unit.name} ~${unit.seconds}s`);
+      return 0;
+    }
+    return await runSuite(units, concurrency, true);
   }
   const tests = values.full ? testFiles() : selectTests(changed);
   console.log(

@@ -19,6 +19,7 @@ import {
   lifecycles,
   lifecycleUnits,
   nodeTestFlags,
+  localConcurrency,
   parseConcurrency,
   parseShard,
   parseTopLevel,
@@ -35,7 +36,7 @@ import {
   unmeasuredSeconds,
   type Unit,
 } from "../scripts/test-suite.ts";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -125,7 +126,10 @@ test("lifecycle repeats keep CI's plain Node flags and select existing tests", (
   Effect.runPromise(
     Effect.gen(function* () {
       const units = lifecycleUnits(5);
-      assert.equal(units.length, lifecycles.length * 5);
+      assert.equal(
+        units.length,
+        lifecycles.flatMap(({ files }) => files).length * 5,
+      );
       assert.equal(
         new Set(units.map((unit) => unit.name)).size,
         units.length,
@@ -184,13 +188,13 @@ test("lifecycle subsets run only the selected files of a shared scenario", () =>
         units.map(({ name, files, pattern }) => ({ name, files, pattern })),
         [
           {
-            name: "Pi cancellation (repeat 1/2)",
+            name: "Pi cancellation: Goals.e2e (repeat 1/2)",
             files: ["test/Goals.e2e.test.ts"],
             pattern:
               "continuation dispatch respects idle, pending, and cancellation gates",
           },
           {
-            name: "Pi cancellation (repeat 2/2)",
+            name: "Pi cancellation: Goals.e2e (repeat 2/2)",
             files: ["test/Goals.e2e.test.ts"],
             pattern:
               "continuation dispatch respects idle, pending, and cancellation gates",
@@ -474,6 +478,10 @@ test("concurrency must be a positive integer", () =>
           /positive concurrency/u,
           value,
         );
+      const gibibyte = 2 ** 30;
+      assert.equal(localConcurrency(12, 16 * gibibyte), 8);
+      assert.equal(localConcurrency(12, 3 * gibibyte), 5, "Low memory");
+      assert.equal(localConcurrency(2, gibibyte), 4);
     }),
   ));
 
@@ -575,7 +583,7 @@ test("the suite limits its file list, prefixes Node output and rejects an empty 
         ],
         { cwd: root, encoding: "utf8" },
       );
-      assert.match(subset, /Pi cancellation \(repeat 1\/1\)/u);
+      assert.match(subset, /Pi cancellation: Goals\.e2e \(repeat 1\/1\)/u);
       assert.doesNotMatch(subset, /Pi startup|Theme/u);
     }),
   ));
@@ -668,13 +676,8 @@ test("Node units ignore stale timings, run unrecorded tests once, and fail incom
       );
       assert.deepEqual(
         results.map(({ topLevel }) => topLevel.map(({ name }) => name)),
-        [
-          [first],
-          [first],
-          [file.replaceAll("/", path.sep)],
-          [second, unrecorded],
-        ],
-        "Node reports the file itself when a unit selects no tests",
+        [[first], [first], [], [second, unrecorded]],
+        "An empty selection must produce no results in the unit process",
       );
       assert.deepEqual(results.map(unitFailed), [false, true, true, false]);
       assert.equal(results[1].code, 0);

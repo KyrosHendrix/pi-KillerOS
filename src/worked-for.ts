@@ -17,7 +17,7 @@ import { entryUsage, lastAssistantMessage, wasAborted } from "./pi-context.ts";
 import { formatTokens, modelDisplayName } from "./display.ts";
 import { errorMessage } from "./errors.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
-import { Clock, Effect, Predicate } from "effect";
+import { Clock, Effect, Predicate } from "./effect.ts";
 
 const WORKED_FOR_ENTRY_TYPE = "killeros-worked-for";
 const MAX_PAYLOAD_BYTES = 64 * 1024;

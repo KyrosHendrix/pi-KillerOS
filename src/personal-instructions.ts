@@ -6,7 +6,7 @@ import {
   getAgentDir,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
-import { Effect } from "effect";
+import { Effect } from "./effect.ts";
 import { fileStamp, readUnlinkedFileEffect } from "./file-identity.ts";
 
 const PERSONAL_INSTRUCTIONS_FILE = "AGENTS.local.md";

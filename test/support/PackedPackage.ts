@@ -17,7 +17,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Predicate } from "effect";
+import * as Predicate from "effect/Predicate";
 import { nodeDirectory, nodeExecutable } from "./NodeRuntime.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));

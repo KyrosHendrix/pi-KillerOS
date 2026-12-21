@@ -4,6 +4,10 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Changed
+
+- The built-in Question tool and its terminal selection dialogs are removed. The agent asks any needed question in a normal reply instead. Saved sessions still open, with earlier questions shown as plain tool output, and a `--tools` list that names `question` still works.
+
 ### Fixed
 
 - Typing stays responsive when a prompt contains many slash commands.

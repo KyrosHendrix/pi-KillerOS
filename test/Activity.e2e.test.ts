@@ -1,3 +1,4 @@
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile, type ChildProcess } from "node:child_process";
 import {
@@ -30,7 +31,9 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -140,10 +143,6 @@ function deferred<T>(): Gate<T> {
       resolvePromise(value);
     },
   };
-}
-
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function record(value: unknown, label: string): JsonObject {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, open, type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { Effect, Option, Predicate, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "./effect.ts";
 import { sameFileIdentity } from "./file-identity.ts";
 import type {
   GoalBlockerAudit,
@@ -601,14 +601,14 @@ export function parseGoalState(value: unknown): GoalState | undefined {
   }
 }
 
-export class GoalDeliverableChangedError extends Schema.TaggedError<GoalDeliverableChangedError>()(
+class GoalDeliverableChangedError extends Schema.TaggedError<GoalDeliverableChangedError>()(
   "GoalDeliverableChangedError",
   {
     message: Schema.String,
   },
 ) {}
 
-export class GoalFileError extends Schema.TaggedError<GoalFileError>()(
+class GoalFileError extends Schema.TaggedError<GoalFileError>()(
   "GoalFileError",
   {
     message: Schema.String,
@@ -621,7 +621,7 @@ class GoalFileMissingError extends Schema.TaggedError<GoalFileMissingError>()(
   {},
 ) {}
 
-export class GoalVerificationError extends Schema.TaggedError<GoalVerificationError>()(
+class GoalVerificationError extends Schema.TaggedError<GoalVerificationError>()(
   "GoalVerificationError",
   {
     message: Schema.String,

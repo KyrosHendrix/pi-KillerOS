@@ -4,11 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "./support/PiModules.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { Predicate } from "effect";
+import { Predicate } from "./effect.ts";
 
 export type CheckAttempt = { label: CheckLabel; outcome: "passed" | "failed" };
 

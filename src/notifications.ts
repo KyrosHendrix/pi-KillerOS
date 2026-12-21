@@ -4,13 +4,13 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Effect, Schema } from "effect";
+import { Effect, Schema } from "./effect.ts";
 import { errorMessage } from "./errors.ts";
 import { lastAssistantMessage, wasAborted } from "./pi-context.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { createKillerosSettingsStore } from "./settings.ts";
 
-export interface NotificationPreferenceStore {
+interface NotificationPreferenceStore {
   load(): boolean;
   save(enabled: boolean): void;
 }

@@ -12,7 +12,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { Cause, Clock, Effect, Exit, Option, Schema, type Scope } from "effect";
+import {
+  Cause,
+  Clock,
+  Effect,
+  Exit,
+  Option,
+  Schema,
+  type Scope,
+} from "./effect.ts";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { errorMessage, hasErrorCode } from "./errors.ts";
 
@@ -23,7 +31,7 @@ type KillerosSettingsUpdate =
       current: Readonly<KillerosSettings>,
     ) => Readonly<Record<string, unknown>>);
 
-export class SettingsOperationError extends Schema.TaggedError<SettingsOperationError>()(
+class SettingsOperationError extends Schema.TaggedError<SettingsOperationError>()(
   "SettingsOperationError",
   {
     path: Schema.String,
@@ -32,7 +40,7 @@ export class SettingsOperationError extends Schema.TaggedError<SettingsOperation
   },
 ) {}
 
-export class SettingsShapeError extends Schema.TaggedError<SettingsShapeError>()(
+class SettingsShapeError extends Schema.TaggedError<SettingsShapeError>()(
   "SettingsShapeError",
   {
     path: Schema.String,
@@ -40,7 +48,7 @@ export class SettingsShapeError extends Schema.TaggedError<SettingsShapeError>()
   },
 ) {}
 
-export class SettingsLockTimeoutError extends Schema.TaggedError<SettingsLockTimeoutError>()(
+class SettingsLockTimeoutError extends Schema.TaggedError<SettingsLockTimeoutError>()(
   "SettingsLockTimeoutError",
   {
     lockPath: Schema.String,

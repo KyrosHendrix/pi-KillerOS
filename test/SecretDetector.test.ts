@@ -4,7 +4,7 @@ import {
   containsLikelySecret,
   likelySecretCategory,
 } from "../src/secret-detector.ts";
-import { Effect } from "effect";
+import * as Effect from "effect/Effect";
 
 const repeat = (character: string, count: number): string =>
   character.repeat(count);

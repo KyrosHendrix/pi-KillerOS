@@ -41,12 +41,6 @@ jobs:
       pi-latest-full-suite: ${{ steps.pi.outputs.full-suite }}
       pi-latest-packages: ${{ steps.pi.outputs.packages }}
       full-suite: ${{ steps.plan.outputs.full-suite }}
-      files: ${{ steps.plan.outputs.files }}
-      lifecycles: ${{ steps.plan.outputs.lifecycles }}
-      shard-count: ${{ steps.plan.outputs.shard-count }}
-      shards: ${{ steps.plan.outputs.shards }}
-      concurrency: ${{ steps.plan.outputs.concurrency }}
-      lifecycle-repeats: ${{ steps.plan.outputs.lifecycle-repeats }}
       pi-latest-files: ${{ steps.plan.outputs.pi-latest-files }}
       pi-latest-lifecycles: ${{ steps.plan.outputs.pi-latest-lifecycles }}
       pi-latest-shard-count: ${{ steps.plan.outputs.pi-latest-shard-count }}
@@ -145,39 +139,27 @@ jobs:
             exit 0
           fi
 
-          write_plan() {
-            local plan
-            plan=$(cat)
-            printf '%s\n' "$plan" >&2
-            jq -r --arg prefix "$1" '
-              "\($prefix)files=\(.files | join(","))",
-              "\($prefix)lifecycles=\(.lifecycles | join(","))",
-              "\($prefix)shard-count=\(.shardCount)",
-              "\($prefix)shards=\(.shards | tojson)",
-              "\($prefix)concurrency=\(.concurrency)",
-              "\($prefix)lifecycle-repeats=\(.lifecycleRepeats)",
-              (if $prefix == "" then "full-suite=\(.fullSuite)" else empty end)
+          scope=(--full)
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            scope=(--diff-base HEAD^1 --diff-head HEAD)
+          fi
+          node scripts/test-changed.ts --ci-plan "${scope[@]}" |
+            jq -er '"full-suite=\(.fullSuite | booleans)"' >> "$GITHUB_OUTPUT"
+          if [[ "$PI_LATEST_FULL_SUITE" == true ]]; then
+            plan=$(node scripts/test-changed.ts --ci-plan --full --max-shards 8 --target-shard-seconds 14 --concurrency 4 --lifecycle-repeats 2)
+            printf '%s\n' "$plan"
+            jq -r '
+              "pi-latest-files=\(.files | join(","))",
+              "pi-latest-lifecycles=\(.lifecycles | join(","))",
+              "pi-latest-shard-count=\(.shardCount)",
+              "pi-latest-shards=\(.shards | tojson)",
+              "pi-latest-concurrency=\(.concurrency)",
+              "pi-latest-lifecycle-repeats=\(.lifecycleRepeats)"
             ' <<< "$plan" >> "$GITHUB_OUTPUT"
-          }
-
-          max_shards=16
-          if [[ "$PI_LATEST_FULL_SUITE" == true ]]; then
-            max_shards=8
-          fi
-
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git rev-parse --verify -q 'HEAD^1^{commit}' >/dev/null; then
-            node scripts/test-changed.ts --ci-plan --diff-base HEAD^1 --diff-head HEAD --max-shards "$max_shards" --target-shard-seconds 14 --concurrency 4 --lifecycle-repeats 2 | write_plan ""
-          else
-            node scripts/test-changed.ts --ci-plan --full --max-shards "$max_shards" --target-shard-seconds 14 --concurrency 4 --lifecycle-repeats 2 | write_plan ""
-          fi
-          if [[ "$PI_LATEST_FULL_SUITE" == true ]]; then
-            node scripts/test-changed.ts --ci-plan --full --max-shards "$max_shards" --target-shard-seconds 14 --concurrency 4 --lifecycle-repeats 2 | write_plan pi-latest-
           fi
 
   static-checks:
     name: Static checks
-    needs: plan
-    if: needs.plan.outputs.skip == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -218,8 +200,6 @@ jobs:
 
   publication-lifecycle:
     name: Publication lifecycle
-    needs: plan
-    if: needs.plan.outputs.skip == 'false'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -270,16 +250,15 @@ jobs:
           retention-days: 7
 
   quality-tests:
-    name: Quality tests (${{ matrix.shard }}/${{ needs.plan.outputs.shard-count }})
-    needs: plan
-    if: needs.plan.outputs.skip == 'false' && needs.plan.outputs.shard-count != '0'
+    name: Quality tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    if: github.event_name != 'push'
     runs-on: windows-latest
     timeout-minutes: 10
-    strategy:
+    strategy: &locked-strategy
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
-    steps:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+    steps: &locked-steps
       - name: Check out source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -298,30 +277,26 @@ jobs:
           else
             fetch_ref="$GITHUB_SHA"
           fi
-          git -c "include.path=$(cygpath -w "$cred_cfg")" fetch -q --no-tags --depth=1 origin "$fetch_ref"
+          git -c "include.path=$(cygpath -w "$cred_cfg")" fetch -q --no-tags --depth=2 origin "$fetch_ref"
           git checkout -q --force FETCH_HEAD
           actual_sha=$(git rev-parse HEAD)
           test "$actual_sha" = "$GITHUB_SHA"
 
-      - name: Set up Node.js and pnpm
+      - name: Set up Node.js, pnpm, and locked dependencies
         uses: ./.github/actions/setup-runtime
-
-      - name: Install locked dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Verify package files are unchanged
-        run: git diff --exit-code -- package.json pnpm-lock.yaml
+        with:
+          install: 'true'
 
       - name: Test shard
         env:
-          TEST_FILES: ${{ needs.plan.outputs.files }}
-          TEST_LIFECYCLES: ${{ needs.plan.outputs.lifecycles }}
-        run: >-
-          node scripts/test-suite.ts --shard "${{ matrix.shard }}/${{ needs.plan.outputs.shard-count }}"
-          --files="$TEST_FILES" --lifecycles="$TEST_LIFECYCLES"
-          --concurrency ${{ needs.plan.outputs.concurrency }}
-          --lifecycle-repeats ${{ needs.plan.outputs.lifecycle-repeats }}
-          --target-shard-seconds 14
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          git diff --exit-code -- package.json pnpm-lock.yaml
+          scope=(--full)
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            scope=(--diff-base HEAD^1 --diff-head HEAD)
+          fi
+          node scripts/test-changed.ts --ci-shard "$SHARD" "${scope[@]}" --target-shard-seconds 10 --concurrency 4 --lifecycle-repeats 2
 
       - name: Upload test failure reports
         if: failure()
@@ -332,6 +307,15 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+
+  push-tests:
+    name: Main tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: plan
+    if: github.event_name == 'push' && needs.plan.outputs.skip == 'false'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy: *locked-strategy
+    steps: *locked-steps
 
   pi-latest-check:
     name: Pi compatibility (latest)
@@ -551,9 +535,9 @@ jobs:
 
   quality:
     name: Quality
-    needs: [plan, static-checks, publication-lifecycle, quality-tests, pi-latest-check, pi-latest-tests]
+    needs: [plan, static-checks, publication-lifecycle, quality-tests, push-tests, pi-latest-check, pi-latest-tests]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'ubuntu-slim' }}
     timeout-minutes: 5
     steps:
       - name: Require every quality job
@@ -561,10 +545,10 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           REUSE: ${{ needs.plan.outputs.skip }}
           LATEST_SUITE: ${{ needs.plan.outputs.pi-latest-full-suite }}
-          SHARD_COUNT: ${{ needs.plan.outputs.shard-count }}
           LATEST_SHARD_COUNT: ${{ needs.plan.outputs.pi-latest-shard-count }}
           STATIC_CHECKS_RESULT: ${{ needs.static-checks.result }}
           PUBLICATION_LIFECYCLE_RESULT: ${{ needs.publication-lifecycle.result }}
+          PUSH_TESTS_RESULT: ${{ needs.push-tests.result }}
           QUALITY_TESTS_RESULT: ${{ needs.quality-tests.result }}
           PI_LATEST_CHECK_RESULT: ${{ needs.pi-latest-check.result }}
           PI_LATEST_TESTS_RESULT: ${{ needs.pi-latest-tests.result }}
@@ -577,16 +561,10 @@ jobs:
           case "$REUSE" in
             true)
               expected=skipped
-              tests=skipped
               latest=skipped
               ;;
             false)
               expected=success
-              [[ "$SHARD_COUNT" =~ ^[0-9]+$ ]]
-              tests=success
-              if [[ "$SHARD_COUNT" == 0 ]]; then
-                tests=skipped
-              fi
               latest=skipped
               if [[ "$LATEST_SUITE" == true ]]; then
                 [[ "$LATEST_SHARD_COUNT" =~ ^[1-9][0-9]*$ ]]
@@ -595,9 +573,16 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
-          test "$STATIC_CHECKS_RESULT" = "$expected"
-          test "$PUBLICATION_LIFECYCLE_RESULT" = "$expected"
-          test "$QUALITY_TESTS_RESULT" = "$tests"
+          test "$STATIC_CHECKS_RESULT" = success
+          test "$PUBLICATION_LIFECYCLE_RESULT" = success
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$QUALITY_TESTS_RESULT" = skipped
+            test "$PUSH_TESTS_RESULT" = "$expected"
+          else
+            test "$REUSE" = false
+            test "$QUALITY_TESTS_RESULT" = success
+            test "$PUSH_TESTS_RESULT" = skipped
+          fi
           test "$PI_LATEST_CHECK_RESULT" = "$expected"
           test "$PI_LATEST_TESTS_RESULT" = "$latest"
 
@@ -608,8 +593,7 @@ jobs:
           github.event_name == 'pull_request' &&
           github.base_ref == 'main' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          needs.plan.outputs.full-suite == 'true' &&
-          needs.plan.outputs.shard-count != '0'
+          needs.plan.outputs.full-suite == 'true'
         env:
           TREE: ${{ needs.plan.outputs.tree }}
           PI_PACKAGES: ${{ needs.plan.outputs.pi-latest-packages }}

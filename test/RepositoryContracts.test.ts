@@ -1,3 +1,4 @@
+import { isRecord as isUnknownRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { Session } from "node:inspector";
@@ -18,11 +19,7 @@ import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
 import Killeros from "../Killeros.ts";
-import { Effect } from "effect";
-
-function isUnknownRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import * as Effect from "effect/Effect";
 
 const ci = readFileSync(
   new URL("../.github/workflows/ci.yml", import.meta.url),
@@ -491,6 +488,12 @@ test("the required Quality check fails unless every CI job reports its expected 
       }
       assert.match(gate, /test "\$PLAN_RESULT" = success/u);
       assert.match(gate, /false\)\s+expected=success/u);
+      for (const result of [
+        "STATIC_CHECKS_RESULT",
+        "PUBLICATION_LIFECYCLE_RESULT",
+        "QUALITY_TESTS_RESULT",
+      ])
+        assert.ok(gate.includes(`test "$${result}" = success`), result);
       for (const job of ["static-checks", "pi-latest-check"]) {
         const source = ciJob(job);
         const pids = [...source.matchAll(/^\s+(\w+_pid)=\$!/gmu)];
@@ -597,6 +600,21 @@ test("main reuses only successful same-repository PR runs with a matching full c
         plan,
         /steps\.tested\.outcome == 'success' && steps\.tested\.outputs\.skip == 'true'/u,
       );
+      const shards = ciJob("quality-tests");
+      assert.match(shards, /if: github\.event_name != 'push'/u);
+      const push = ciJob("push-tests");
+      assert.match(
+        push,
+        /needs: plan\s+if: github\.event_name == 'push' && needs\.plan\.outputs\.skip == 'false'/u,
+      );
+      assert.match(
+        push,
+        /strategy: \*locked-strategy\s+steps: \*locked-steps/u,
+      );
+      const scope =
+        /scope=\(--full\)\s+if \[\[ "\$GITHUB_EVENT_NAME" == pull_request \]\]; then\s+scope=\(--diff-base HEAD\^1 --diff-head HEAD\)\s+fi/u;
+      assert.match(plan, scope);
+      assert.match(shards, scope, "Shards must test what the plan records");
       const gate = ciJob("quality");
       assert.equal((ci.match(/name: tested-full-tree-v2-/gu) ?? []).length, 1);
       assert.match(
@@ -630,7 +648,7 @@ test("main reuses only successful same-repository PR runs with a matching full c
       assert.match(testedTree, /gh run download "\$run"[^\n]+--name "\$name"/u);
       assert.match(
         testedTree,
-        /\.version == 2 and\s+\.fullSuite == true and \.tree == \$tree and \.piPackages == \$piPackages/u,
+        /\.version == 2 and\s+\.fullSuite == true and \.tree == \$tree and\s+\.piPackages == \$piPackages/u,
       );
     }),
   ));
@@ -679,7 +697,7 @@ test("Windows CI jobs use a fail-closed shallow fetch without persisting credent
         assert.doesNotMatch(restOfJob, /GH_TOKEN/u, job);
         assert.match(
           source,
-          /git -c "include\.path=\$\(cygpath -w "\$cred_cfg"\)" fetch -q --no-tags --depth=1 origin "\$fetch_ref"/u,
+          /git -c "include\.path=\$\(cygpath -w "\$cred_cfg"\)" fetch -q --no-tags --depth=[12] origin "\$fetch_ref"/u,
           job,
         );
         assert.match(source, /git checkout -q --force FETCH_HEAD/u, job);

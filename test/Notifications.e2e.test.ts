@@ -1,3 +1,8 @@
+import {
+  makeBarrier,
+  type Barrier as ProviderBarrier,
+} from "./support/Barrier.ts";
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import {
@@ -26,7 +31,9 @@ import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -68,7 +75,7 @@ type RequestWaiter = {
   signal?: AbortSignal;
   abort?: () => void;
 };
-type ProviderBarrier = { released: Promise<void>; release(): void };
+
 type LocalProvider = {
   readonly baseUrl: string;
   readonly requests: ProviderObservation[];
@@ -82,29 +89,9 @@ type LocalProvider = {
   close(): Effect.Effect<void>;
 };
 
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function record(value: unknown, label: string): JsonObject {
   if (!isRecord(value)) throw new Error(`${label} must be an object`);
   return value;
-}
-
-function makeBarrier(): ProviderBarrier {
-  let resolveRelease: () => void = () => {};
-  let releasedAlready = false;
-  const released = new Promise<void>((resolve) => {
-    resolveRelease = resolve;
-  });
-  return {
-    released,
-    release() {
-      if (releasedAlready) return;
-      releasedAlready = true;
-      resolveRelease();
-    },
-  };
 }
 
 function readObserverEvents(observerPath: string): ObserverEvent[] {
@@ -565,10 +552,6 @@ ${navigationCommands}
   }));
 }
 `;
-}
-
-function makeProviderBarrier(): ProviderBarrier {
-  return makeBarrier();
 }
 
 function createLocalProvider(): LocalProvider {
@@ -3220,7 +3203,7 @@ test(
           );
           assert.equal(parser.bells, 1, "cancelled navigation does not ring");
 
-          const navigationBarrier = makeProviderBarrier();
+          const navigationBarrier = makeBarrier();
           provider.enqueue({
             kind: "held",
             barrier: navigationBarrier,
@@ -3362,7 +3345,7 @@ test(
             "a final provider error settlement rings once",
           );
 
-          const retryBarrier = makeProviderBarrier();
+          const retryBarrier = makeBarrier();
           provider.enqueue({
             kind: "error",
             status: 429,
@@ -3420,8 +3403,8 @@ test(
             "the completed retry rings once, not once per HTTP response",
           );
 
-          continuationBarrier = makeProviderBarrier();
-          finalContinuationBarrier = makeProviderBarrier();
+          continuationBarrier = makeBarrier();
+          finalContinuationBarrier = makeBarrier();
           provider.enqueue({
             kind: "goal",
             decision: {
@@ -3834,7 +3817,7 @@ test(
             "the idle command adds no completion bell",
           );
 
-          const abortBarrier = makeProviderBarrier();
+          const abortBarrier = makeBarrier();
           canceledProvider.enqueue({
             kind: "held",
             barrier: abortBarrier,
@@ -3885,7 +3868,7 @@ test(
             abortAfter,
           );
 
-          const canceledContinuationBarrier = makeProviderBarrier();
+          const canceledContinuationBarrier = makeBarrier();
           canceledProvider.enqueue({
             kind: "goal",
             decision: {

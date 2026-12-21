@@ -1,3 +1,5 @@
+import { makeBarrier, type Barrier } from "./support/Barrier.ts";
+import { isRecord } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -16,12 +18,14 @@ import {
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "./support/PiModules.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { sharedPi } from "./support/SharedPi.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = path.join(
@@ -46,7 +50,7 @@ type Reply =
   | { kind: "write"; filePath: string; content: string; usageTokens?: number }
   | { kind: "error"; status: number; message: string; errorType?: string };
 type RequestPlan = Reply | { kind: "held"; barrier: Barrier; response: Reply };
-type Barrier = { released: Promise<void>; release(): void };
+
 type ProbeEvent = Json & { sequence: number; type: string };
 type ProviderRequest = { index: number; body: Json };
 type FixtureBase = {
@@ -84,10 +88,6 @@ type HistoryResult = {
   providerRequests: number;
 };
 
-function isRecord(value: unknown): value is Json {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function record(value: unknown, label: string): Json {
   if (!isRecord(value)) throw new Error(`${label} must be a JSON object`);
   return value;
@@ -116,22 +116,6 @@ function errorText(error: unknown): string {
   return error instanceof Error
     ? (error.stack ?? error.message)
     : String(error);
-}
-
-function makeBarrier(): Barrier {
-  let releasePromise: () => void = () => {};
-  let released = false;
-  const promise = new Promise<void>((resolve) => {
-    releasePromise = resolve;
-  });
-  return {
-    released: promise,
-    release() {
-      if (released) return;
-      released = true;
-      releasePromise();
-    },
-  };
 }
 
 class LocalProvider {

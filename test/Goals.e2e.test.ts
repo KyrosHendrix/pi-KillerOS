@@ -1,3 +1,8 @@
+import {
+  makeBarrier,
+  type Barrier as ProviderBarrier,
+} from "./support/Barrier.ts";
+import { isRecord as isRecordValue } from "./support/JsonRecord.ts";
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -23,14 +28,16 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "./support/PiModules.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { PiRpcProcess, type PiRpcRecord } from "./support/PiRpcProcess.ts";
 import { PiTerminalProcess } from "./support/PiTerminalProcess.ts";
 import { throwScenarioFailure } from "./support/ScenarioFailure.ts";
 import { closeNaturally, sharedPi } from "./support/SharedPi.ts";
-import { Cause, Effect, Exit } from "effect";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const scenarioTitle =
@@ -68,7 +75,7 @@ type ProviderRequest = {
   body: RecordValue;
   completion: Promise<ProviderOutcome>;
 };
-type ProviderBarrier = { released: Promise<void>; release(): void };
+
 type ProviderToolCall = { name: string; arguments: RecordValue };
 type ProviderPlan =
   | { kind: "stop" }
@@ -96,10 +103,6 @@ type RpcWaiter = {
 };
 type NotificationObservation = { count(): number; stop(): void };
 
-function isRecordValue(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function record(value: unknown, label: string): RecordValue {
   if (!isRecordValue(value))
     throw new Error(`Expected ${label} to be an object`);
@@ -117,22 +120,6 @@ function stringField(value: RecordValue, key: string): string {
   if (typeof field !== "string")
     throw new Error(`Expected ${key} to be a string`);
   return field;
-}
-
-function makeBarrier(): ProviderBarrier {
-  let resolveRelease: () => void = () => {};
-  let isReleased = false;
-  const released = new Promise<void>((resolve) => {
-    resolveRelease = resolve;
-  });
-  return {
-    released,
-    release() {
-      if (isReleased) return;
-      isReleased = true;
-      resolveRelease();
-    },
-  };
 }
 
 function waitWithTimeout<T>(

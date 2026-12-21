@@ -56,7 +56,6 @@ A goal gets **20 turns at a time**. Each turn can make multiple paid requests to
 ### See the work as it happens
 
 - **Follow the progress.** For longer work, or whenever you ask for one, Pi can show a Task list above the editor; routine work skips it. While a request runs, the working message names the current step, and each update appears in the conversation as one line. The list stays with your session branch through reloads and compaction, where the agent keeps seeing its unfinished steps, and clears from above the editor once the request settles with every step completed.
-- **Answer questions in the terminal.** Pi offers single-select and multi-select answers. Filter the choices or type your own.
 - **Get the receipt.** Every settled request shows its outcome, duration, token usage, and model. See which tests, builds, and other recognized checks passed or failed.
 - **Keep an eye on cost.** The footer shows session time and cost alongside the model, thinking level, remaining context, and goal progress.
 
@@ -177,11 +176,11 @@ Put up to 32 KiB of text in `AGENTS.local.md` in the project folder. KillerOS ad
 
 ## Pi modes and settings
 
-| Mode       | Questions | Goals | Automatic compaction | Task list        |
-| ---------- | --------- | ----- | -------------------- | ---------------- |
-| TUI        | Yes       | Yes   | Yes                  | Above the editor |
-| RPC        | In chat   | Yes   | Yes                  | Status and chat  |
-| Print/JSON | In chat   | No    | No                   | Saved, not shown |
+| Mode       | Goals | Automatic compaction | Task list        |
+| ---------- | ----- | -------------------- | ---------------- |
+| TUI        | Yes   | Yes                  | Above the editor |
+| RPC        | Yes   | Yes                  | Status and chat  |
+| Print/JSON | No    | No                   | Saved, not shown |
 
 <details>
 <summary><b>Scrollback, keybindings, tools, and models</b></summary>
@@ -189,8 +188,7 @@ Put up to 32 KiB of text in `AGENTS.local.md` in the project folder. KillerOS ad
 KillerOS leaves Pi's `tuiMode` and `quietStartup` preferences unchanged. Pi defaults to fullscreen. For terminal-owned scrollback, use `--tui-mode regular` or `"tuiMode": "regular"`. Your keybindings still apply.
 
 - **Tools:** Pi's native `--tools` and `--exclude-tools` support `*` patterns. Quote patterns like `"killeros_*"` so the shell does not expand them. Use `--exclude-tools` instead of `-name` modifiers. See [tool selection](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md#tools).
-- **Questions outside the TUI:** In RPC, print, and JSON modes, KillerOS keeps `question` selected but leaves it out of the model's tools and asks the agent to put any needed question in its reply instead.
-- **Allowlists:** Your allowlist must include `question` for questions and `killeros_task_list` for the task list. It must also permit `killeros_goal_update` for goals. Excluding the goal tool pauses goals.
+- **Allowlists:** Your allowlist must include `killeros_task_list` for the Task list. It must also permit `killeros_goal_update` for goals. Excluding the goal tool pauses goals.
 - **Images:** In Pi codemode, `tools.read()` returns an image block for images. Pass it to `image()` to display it. See [calling tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/codemode.md#call-tools).
 - **Models:** Use `/thinking` and `samplingParamsByThinkingLevel` for [native sampling](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md#configure-sampling-by-thinking-level).
 - **MCP:** Use `.pi/mcp.json` for [trusted project overrides](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md#configure-servers). A nonempty `--tools` list with no `mcp__` entry preserves MCP tool availability. For example, `--tools codemode` does not disable MCP connections. Use `--no-mcp` to disable MCP connections. See [MCP tool exposure](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md#control-tool-exposure).
@@ -267,14 +265,13 @@ node --test --test-force-exit --experimental-strip-types test/RepositoryContract
 | `src/worked-for.ts`      | Receipts, with check recognition in `src/checks.ts`.         |
 | `src/footer.ts`          | Session and goal status.                                     |
 | `src/shell-ui*.ts`       | Header, editor, theme, and working indicator.                |
-| `src/question*.ts`       | Question tool and its TUI dialog.                            |
 | `src/task-list.ts`       | Task list tool, widget, and RPC status and notice.           |
 | `src/settings.ts`        | Locked updates to `killeros.json`.                           |
 | `themes/killeros.json`   | Terminal colors.                                             |
 
-CI uses recorded test times to split Windows tests across jobs. PRs run tests covering the diff. Shared test inputs, scheduled runs, and manual runs trigger the full suite. CI also tests the latest compatible Pi packages when they differ from the lockfile.
+CI uses recorded test times to split Windows tests across a fixed set of jobs. Each job works out its own share. Only pushes to `main` wait for the planning job before starting the locked tests. PRs run tests covering the diff. Shared test inputs, scheduled runs, and manual runs trigger the full suite. CI also tests the latest compatible Pi packages when they differ from the lockfile.
 
-A push to `main` runs the full checks unless a successful same-repository PR into `main` tested the exact tree and Pi package versions. CI uses the `tested-full-tree-v2` artifact to verify that match. CodeQL runs separately.
+A push to `main` runs the full suite unless a successful same-repository PR into `main` tested the exact tree and Pi package versions. CI uses the `tested-full-tree-v2` artifact to verify that match. Static checks and the publication test always run. CodeQL runs separately.
 
 </details>
 

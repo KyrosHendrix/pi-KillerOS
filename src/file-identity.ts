@@ -6,7 +6,7 @@ import {
   readSync,
   type BigIntStats,
 } from "node:fs";
-import { Cause, Effect, Exit, Schema } from "effect";
+import { Effect, Schema } from "./effect.ts";
 
 export function sameFileIdentity(
   left: BigIntStats,
@@ -41,7 +41,7 @@ class UnstableFileError extends Schema.TaggedError<UnstableFileError>()(
   },
 ) {}
 
-export class FileReadError extends Schema.TaggedError<FileReadError>()(
+class FileReadError extends Schema.TaggedError<FileReadError>()(
   "FileReadError",
   {
     message: Schema.String,
@@ -132,18 +132,3 @@ export const readUnlinkedFileEffect = Effect.fnUntraced(function* (
       }).pipe(Effect.orDie),
   );
 });
-
-export function readUnlinkedFile(
-  filePath: string,
-  limit: number,
-): { content: Buffer; truncated: boolean } {
-  const exit = Effect.runSyncExit(readUnlinkedFileEffect(filePath, limit));
-  if (Exit.isSuccess(exit)) return exit.value;
-  const squashed = Cause.squash(exit.cause);
-  if (squashed instanceof FileReadError) {
-    if (squashed.cause instanceof Error) throw squashed.cause;
-    throw new Error(String(squashed.cause));
-  }
-  if (squashed instanceof Error) throw squashed;
-  throw new Error(String(squashed));
-}

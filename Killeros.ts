@@ -24,7 +24,6 @@ import {
 } from "./src/notifications.ts";
 import { registerCodexFastMode } from "./src/codex-fast.ts";
 import { registerPersonalInstructions } from "./src/personal-instructions.ts";
-import { registerQuestionTool } from "./src/question.ts";
 import { createGoalRuntime } from "./src/goal-model.ts";
 import { registerShellUi } from "./src/shell-ui.ts";
 import { registerTaskList } from "./src/task-list.ts";
@@ -62,7 +61,6 @@ export default function Killeros(
   registerGoalCommand(pi, goalRuntime);
   registerGoalRuntime(pi, goalRuntime);
   registerPersonalInstructions(pi);
-  registerQuestionTool(pi);
   registerTaskList(pi);
   registerAliases(pi);
   registerHandoff(pi, goalRuntime, options.handoffMaxTokens);

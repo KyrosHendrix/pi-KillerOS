@@ -44,11 +44,6 @@
   "test/PiExtensionContract.test.ts": [
     "// Observe input while the probe is alive; native PTY exit can discard unread final bytes."
   ],
-  "test/Question.e2e.test.ts": [
-    "/** CSI-u Enter: a bare CR can arrive as Shift+Enter through ConPTY in the main editor. */",
-    "// Pi adds one column on each side of tool output and three blank rows between",
-    "// the user message and the renderer. Keep every renderer row, including blanks."
-  ],
   "test/ShellUi.e2e.test.ts": ["// ConPTY's physical minimum is two columns."],
   "test/runtime-native-provider.e2e.test.ts": [
     "// Paste keeps argument autocomplete from consuming Enter instead of submitting the command."
@@ -58,7 +53,16 @@
     "// Pi keeps the run's system prompt while completion removes the tool before its follow-up."
   ],
   "test/support/TimerResolution.ts": [
+    "// Plain JavaScript spares every Pi child from loading Node's type stripper."
+  ],
+  "test/support/TestTemp.ts": [
+    "// Pi loads .agents/skills from every ancestor folder, so fixtures must not sit under the user's home."
+  ],
+  "test/support/TimerResolutionPreload.mjs": [
+    "/** @typedef {{ functions: { timeBeginPeriod(milliseconds: number): number } }} WinmmLibrary */",
+    "/** @typedef {{ dlopen(path: string, definitions: object): WinmmLibrary }} NodeFfi */",
     "// node:ffi warns that it is experimental on first load. Pi children and tests check stderr, so hide only that warning.",
-    "// A variable specifier keeps TypeScript from requiring declarations that @types/node does not ship yet."
+    "// A variable specifier keeps TypeScript from requiring declarations that @types/node does not ship yet.",
+    "/** @type {NodeFfi} */"
   ]
 }

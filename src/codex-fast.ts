@@ -1,4 +1,4 @@
-import { Effect, Predicate } from "effect";
+import { Effect, Predicate } from "./effect.ts";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
