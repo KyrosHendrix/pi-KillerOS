@@ -61,6 +61,7 @@ type AutoCompactionRequest =
   | {
       phase: "compacting";
       goal: boolean;
+      resume: boolean;
       token: symbol;
       turnSettled: boolean;
       compactionCompleted: boolean;
@@ -252,6 +253,7 @@ export function registerAutoCompaction(
   let requestSettled = true;
   let rearmOnSettlement = false;
   let reportedSettingsFailure: "killeros" | "pi" | undefined;
+  let checkAfterSettlement: symbol | undefined;
 
   const killerosSettingsRead = (): void => {
     if (reportedSettingsFailure === "killeros")
@@ -290,6 +292,7 @@ export function registerAutoCompaction(
     requestSettled = true;
     rearmOnSettlement = false;
     reportedSettingsFailure = undefined;
+    checkAfterSettlement = undefined;
   };
 
   const autoCompactCommandEffect = Effect.fnUntraced(function* (
@@ -454,6 +457,10 @@ export function registerAutoCompaction(
       !request.compactionCompleted
     )
       return;
+    if (!request.resume) {
+      request = undefined;
+      return;
+    }
     request = { phase: "continuation-dispatched", goal: false };
     const sendExit = yield* Effect.exit(
       Effect.sync(() =>
@@ -476,6 +483,7 @@ export function registerAutoCompaction(
   pi.on("agent_start", (_event, ctx) => {
     goalRequestOwned = goalHandlers.isActive(ctx);
     requestSettled = false;
+    checkAfterSettlement = undefined;
   });
 
   const preserveTerminalGoalRequestOwnership = (): void => {
@@ -486,7 +494,15 @@ export function registerAutoCompaction(
       if (request.compactionCompleted) request = undefined;
     }
   };
-  pi.on("agent_end", preserveTerminalGoalRequestOwnership);
+  pi.on("agent_end", ({ messages }) => {
+    preserveTerminalGoalRequestOwnership();
+    const stopReason = lastAssistantMessage(messages)?.stopReason;
+    if (
+      request?.phase === "compacting" &&
+      (stopReason === "stop" || stopReason === "toolUse")
+    )
+      request.resume = false;
+  });
 
   const compactCompleteEffect = Effect.fnUntraced(function* (
     ctx: ExtensionContext,
@@ -514,11 +530,10 @@ export function registerAutoCompaction(
     yield* finalizeOrdinaryContinuationEffect(ctx, token);
   });
 
-  const turnEndEffect = Effect.fnUntraced(function* (
+  const compactAtThresholdEffect = Effect.fnUntraced(function* (
     ctx: ExtensionContext,
-    cancelled: boolean,
+    boundary: "turn" | "cancelled-turn" | "settled",
   ): Effect.fn.Return<void> {
-    preserveTerminalGoalRequestOwnership();
     if (!isAutomationMode(ctx) || request) return;
 
     const loadedExit = yield* Effect.exit(
@@ -570,7 +585,8 @@ export function registerAutoCompaction(
     guard = advanceGuard(guard, tokens, threshold);
     const atThreshold = tokens >= threshold;
     if (!atThreshold) armed = true;
-    if (!armed || !atThreshold || guard || cancelled) return;
+    if (!armed || !atThreshold || guard || boundary === "cancelled-turn")
+      return;
 
     armed = false;
     guard = { threshold, tokensBefore: tokens };
@@ -580,8 +596,9 @@ export function registerAutoCompaction(
     request = {
       phase: "compacting",
       goal,
+      resume: boundary === "turn",
       token,
-      turnSettled: false,
+      turnSettled: boundary === "settled",
       compactionCompleted: false,
     };
     if (activeGoal) {
@@ -630,9 +647,23 @@ export function registerAutoCompaction(
     }
   });
 
-  pi.on("turn_end", ({ message }, ctx) => {
-    const cancelled = lastAssistantMessage([message])?.stopReason === "aborted";
-    Effect.runSync(turnEndEffect(ctx, cancelled));
+  pi.on("turn_end", ({ message, toolResults }, ctx) => {
+    preserveTerminalGoalRequestOwnership();
+    const stopReason = lastAssistantMessage([message])?.stopReason;
+    checkAfterSettlement =
+      stopReason === "stop" &&
+      toolResults.length === 0 &&
+      !goalHandlers.isActive(ctx) &&
+      !ctx.hasPendingMessages()
+        ? Symbol()
+        : undefined;
+    if (checkAfterSettlement) return;
+    Effect.runSync(
+      compactAtThresholdEffect(
+        ctx,
+        stopReason === "aborted" ? "cancelled-turn" : "turn",
+      ),
+    );
   });
 
   const agentSettledEffect = Effect.fnUntraced(function* (
@@ -661,6 +692,13 @@ export function registerAutoCompaction(
 
   pi.on("agent_settled", (event, ctx) => {
     Effect.runSync(agentSettledEffect(event, ctx));
+    const check = checkAfterSettlement;
+    if (!check || wasAborted(event)) return;
+    setImmediate(() => {
+      if (checkAfterSettlement !== check || !ctx.isIdle()) return;
+      checkAfterSettlement = undefined;
+      Effect.runSync(compactAtThresholdEffect(ctx, "settled"));
+    });
   });
   pi.on("message_start", (event) => {
     const isOrdinaryContinuation =

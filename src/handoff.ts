@@ -344,8 +344,7 @@ function hasRequiredHandoffContent(
     if (name !== HANDOFF_SECTIONS[index]) return false;
     const content = document.slice(start, end).trim();
     if (!content) return false;
-    if (!sourceGoal || name === "Exact next action")
-      focusFound ||= content.includes(focus);
+    if (name === "Exact next action") focusFound ||= content.includes(focus);
     if (!sourceGoal) return true;
     if (
       goalValues.some(

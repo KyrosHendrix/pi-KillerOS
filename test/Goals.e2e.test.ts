@@ -2226,6 +2226,11 @@ function assertGoalRequest(
     `${label}: the goal rules appear once`,
   );
   assert.equal(
+    occurrences(text, "The user's own messages outrank this goal."),
+    1,
+    `${label}: newer user messages take priority over the goal`,
+  );
+  assert.equal(
     occurrences(text, expected.objective),
     1,
     `${label}: the exact objective appears once`,
@@ -2329,6 +2334,60 @@ test(
       ),
     ),
 );
+
+for (const { name, lastTurn, supplied } of [
+  {
+    name: "carries the previous turn's blocker audit",
+    lastTurn: 2,
+    supplied: 1,
+  },
+  {
+    name: "omits a blocker audit from an older turn",
+    lastTurn: 1,
+    supplied: 0,
+  },
+])
+  test(`a goal turn ${name}`, { timeout: 90_000 }, (t) =>
+    Effect.runPromise(
+      withGoalFixture(
+        t,
+        {
+          savedGoal: {
+            ...seededGoalBase("Publish the package", 1),
+            status: "active",
+            turns: 2,
+            turnPhase: "ready",
+            activeStartedAt: Date.now(),
+            blockerAudit: {
+              key: "registry-access",
+              streak: 1,
+              lastTurn,
+              evidence: "The registry rejects uploads",
+            },
+          },
+          extension: `export default function(pi) {
+  pi.on("session_start", () => { pi.sendUserMessage("Keep going"); });
+}`,
+        },
+        (fixture) =>
+          Effect.gen(function* () {
+            const request = yield* fixture.provider.waitForRequest(1, t.signal);
+            const text = JSON.stringify(
+              assertGoalRequest(
+                request,
+                { objective: "Publish the package", turn: 3 },
+                name,
+              ),
+            );
+            for (const part of [
+              "Blocker audit 1/3 is recorded under blockerKey registry-access",
+              "The registry rejects uploads",
+            ])
+              assert.equal(occurrences(text, part), supplied, part);
+          }),
+      ),
+    ),
+  );
 
 test(
   "goal rules reach the model when another extension replaces the system prompt",

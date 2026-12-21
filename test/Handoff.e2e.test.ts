@@ -2443,7 +2443,16 @@ test(
           },
           {
             label: "no goal",
-            rejected: [[plainSummary, focus]],
+            rejected: [
+              [plainSummary, focus],
+              [
+                plainSummary.replace(
+                  /## Completed work\n[^#]*/u,
+                  `## Completed work\n${focus}\n\n`,
+                ),
+                focus,
+              ],
+            ],
             accepted: [focused(plainSummary, focus), focus],
           },
         ];
