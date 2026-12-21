@@ -411,6 +411,33 @@ test("a CI shard plans its own share and rejects an invalid selector", () =>
     }),
   ));
 
+test("a CI shard dry run lists units without executing them", () =>
+  Effect.runSync(
+    Effect.sync(() => {
+      const output = execFileSync(
+        process.execPath,
+        [...cli, "--ci-shard", "1/1", "--dry-run", "test/Theme.test.ts"],
+        { cwd: root, encoding: "utf8" },
+      );
+      assert.match(output, /^  Theme ~\d+s\r?$/mu);
+      assert.doesNotMatch(output, /top-level tests/u);
+    }),
+  ));
+
+test("CI plan and shard execution are mutually exclusive", () =>
+  Effect.runSync(
+    Effect.sync(() => {
+      const result = spawnSync(
+        process.execPath,
+        [...cli, "--ci-plan", "--ci-shard", "2/3", "README.md"],
+        { cwd: root, encoding: "utf8" },
+      );
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Use either --ci-plan or --ci-shard/u);
+      assert.equal(result.stdout, "");
+    }),
+  ));
+
 test("CI plan CLI emits only JSON and accepts explicit diff endpoints and overrides", () =>
   Effect.runPromise(
     Effect.gen(function* () {

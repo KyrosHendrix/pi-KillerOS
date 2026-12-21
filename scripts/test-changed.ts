@@ -387,6 +387,8 @@ async function main(): Promise<number> {
   });
   const base = values["diff-base"];
   const head = values["diff-head"];
+  if (values["ci-plan"] && values["ci-shard"] !== undefined)
+    throw new Error("Use either --ci-plan or --ci-shard");
   if ((base === undefined) !== (head === undefined))
     throw new Error("Use --diff-base and --diff-head together");
   if (base !== undefined && (values.base !== undefined || positionals.length)) {
@@ -428,6 +430,10 @@ async function main(): Promise<number> {
     const { index, total } = parseShard(values["ci-shard"]);
     console.log(`Shard ${index}/${total}: ${plan.reason}`);
     const { units } = assignShards(planUnits(plan, options), total)[index - 1];
+    if (values["dry-run"]) {
+      for (const unit of units) console.log(`  ${unit.name} ~${unit.seconds}s`);
+      return 0;
+    }
     return await runSuite(units, concurrency, true);
   }
   const tests = values.full ? testFiles() : selectTests(changed);
