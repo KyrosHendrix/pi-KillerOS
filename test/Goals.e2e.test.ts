@@ -5351,22 +5351,24 @@ test(
                   entry.type === "extension_ui_request" &&
                   entry.method === "notify" &&
                   typeof entry.message === "string" &&
-                  entry.message.includes("Goal paused: no turn decision"),
+                  entry.message.includes(
+                    "Goal paused: the turn ended without a goal update.",
+                  ),
                 { after: cursor, timeoutMs: 20_000, signal: t.signal },
               ),
             );
             assert.equal(
               stringField(pauseNotify, "notifyType"),
-              "error",
-              "a no-decision stop pauses with an error notification",
+              "warning",
+              "a no-decision stop pauses with a warning",
             );
             assert.match(
               stringField(pauseNotify, "message"),
-              /Goal paused: no turn decision/u,
+              /Goal paused: the turn ended without a goal update\./u,
             );
             assert.match(
               stringField(pauseNotify, "message"),
-              /ended without choosing continue, complete, or blocked/u,
+              /Run \/goal resume to continue\./u,
             );
             yield* waitForSettled(
               live,
@@ -5724,8 +5726,8 @@ test(
             yield* waitForNotification(
               consumed,
               0,
-              "Goal paused: no turn decision\nThe agent ended without choosing continue, complete, or blocked. Run /goal resume only after choosing to continue.",
-              "error",
+              "Goal paused: the turn ended without a goal update.\nRun /goal resume to continue.",
+              "warning",
               "consumed reopen",
             );
             assert.equal(
@@ -5778,10 +5780,13 @@ test(
                 { after: 0, timeoutMs: 20_000, signal: t.signal },
               ),
             );
-            assert.equal(stringField(unresolvedNotify, "notifyType"), "error");
+            assert.equal(
+              stringField(unresolvedNotify, "notifyType"),
+              "warning",
+            );
             assert.match(
               stringField(unresolvedNotify, "message"),
-              /no turn decision/u,
+              /the turn ended without a goal update/u,
             );
             acknowledgeBatch(unresolved, "unresolved startup");
 

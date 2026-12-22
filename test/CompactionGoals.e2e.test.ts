@@ -2275,6 +2275,7 @@ test(
                   content: "The model stops without a goal decision.",
                   usageTokens: 80_000,
                 });
+                const noticeCursor = fixture.rpc.currentSequence;
                 yield* prompt(
                   fixture,
                   "/goal Pause when there is no accepted decision.",
@@ -2302,6 +2303,16 @@ test(
                 assert.equal(state.result, "no turn decision");
                 assert.equal(state.turns, 1);
                 assert.equal(state.maxTurns, 20);
+                const notice = yield* awaitRpcNotification(
+                  fixture,
+                  noticeCursor,
+                  /^Goal paused/u,
+                );
+                assert.equal(
+                  notice.message,
+                  "Goal paused: the turn ended without a goal update.\nRun /goal resume to continue.",
+                );
+                assert.equal(notice.notifyType, "warning");
                 assert.equal(state.turnDecision, undefined);
                 assert.equal(
                   countMessages(fixture, "killeros-goal-continuation"),
