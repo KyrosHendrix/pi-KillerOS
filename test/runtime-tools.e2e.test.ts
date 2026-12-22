@@ -1301,7 +1301,7 @@ function assertDeclarations(
     if (options.activeGoal) {
       assert.match(
         prompt,
-        /Before ending this turn, choose exactly one accepted goal decision unless a killeros_goal_update result in this request already accepted one\. After an accepted decision, never call killeros_goal_update again in this request; follow the next step its result gives/u,
+        /Before ending this turn, choose exactly one accepted goal decision unless the user asked you to stop or wait, or a killeros_goal_update result in this request already accepted one\. After an accepted decision, never call killeros_goal_update again in this request; follow the next step its result gives/u,
       );
       assert.match(prompt, /call killeros_goal_update with status complete/u);
     }

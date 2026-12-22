@@ -340,10 +340,6 @@ export default function observeCompaction(pi) {
     await new Promise((resolve) => setTimeout(resolve, 200));
     pi.sendUserMessage(settledPrompt);
   });
-  pi.on("input", async (event) => {
-    if (event.source === "extension" && event.text === readPlan().settledPrompt)
-      await new Promise((resolve) => setTimeout(resolve, 200));
-  });
   pi.on("session_before_compact", async (event) => {
     const plan = readPlan();
     const action = plan.compactActions?.[compactionIndex++] ?? "default";

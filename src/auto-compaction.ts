@@ -738,9 +738,6 @@ export function registerAutoCompaction(
       expandPromptTemplates: true,
     });
   });
-  pi.on("input", () => {
-    checkAfterSettlement = undefined;
-  });
   pi.on("message_start", (event) => {
     const isOrdinaryContinuation =
       event.message.role === "custom" &&

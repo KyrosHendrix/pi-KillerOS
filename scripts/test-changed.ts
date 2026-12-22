@@ -37,6 +37,8 @@ export const moduleTests = {
     "test/CompactionSettings.e2e.test.ts",
     "test/CompactionManual.e2e.test.ts",
     "test/CompactionSessionBoundaries.e2e.test.ts",
+    "test/Activity.e2e.test.ts",
+    "test/runtime-startup.e2e.test.ts",
   ],
   "bounded-text.ts": ["test/BoundedText.e2e.test.ts"],
   "checks.ts": ["test/runtime-receipts.e2e.test.ts"],
@@ -64,6 +66,7 @@ export const moduleTests = {
     "test/GoalLifecycle.e2e.test.ts",
     "test/BlockedGoalCompletion.e2e.test.ts",
     "test/GoalCompletionVerification.e2e.test.ts",
+    "test/runtime-tools.e2e.test.ts",
   ],
   "goal-settlement.ts": [
     "test/Goals.e2e.test.ts",
