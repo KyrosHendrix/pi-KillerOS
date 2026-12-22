@@ -45,7 +45,12 @@ type Json = Record<string, unknown>;
 type Mode = "rpc" | "tui";
 type CompactionAction = "provider" | "custom";
 type Reply =
-  | { kind: "text"; content: string; usageTokens?: number }
+  | {
+      kind: "text";
+      content: string;
+      usageTokens?: number;
+      callsTool?: boolean;
+    }
   | { kind: "goal"; decision: Json; usageTokens?: number }
   | { kind: "write"; filePath: string; content: string; usageTokens?: number }
   | { kind: "error"; status: number; message: string; errorType?: string };
@@ -355,7 +360,21 @@ class LocalProvider {
                 },
               ],
             }
-          : { content: outcome.content };
+          : {
+              content: outcome.content,
+              ...(outcome.kind === "text" && outcome.callsTool
+                ? {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: `compact-tool-${observed.index}`,
+                        type: "function",
+                        function: { name: "fixture_tool", arguments: "{}" },
+                      },
+                    ],
+                  }
+                : {}),
+            };
     const usage =
       outcome.kind === "text" ||
       outcome.kind === "goal" ||
@@ -381,7 +400,7 @@ class LocalProvider {
             index: 0,
             delta,
             finish_reason:
-              outcome.kind === "goal" || outcome.kind === "write"
+              outcome.kind !== "text" || outcome.callsTool
                 ? "tool_calls"
                 : "stop",
           },
@@ -1922,6 +1941,7 @@ for (const [status, mode] of [
                     kind: "text",
                     content: "An unrelated task starts ordinary compaction.",
                     usageTokens: 90_000,
+                    callsTool: true,
                   });
                   fixture.provider.enqueue({
                     kind: "text",
@@ -2994,6 +3014,7 @@ test(
                 content:
                   "Later unrelated work is allowed to use ordinary compaction.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               fixture.provider.enqueue({
                 kind: "text",
@@ -3167,6 +3188,7 @@ for (const outcome of ["skipped", "ordinary", "failed"] as const) {
                     kind: "text",
                     content: "Leave the blocked objective unchanged.",
                     usageTokens: 90_000,
+                    callsTool: true,
                   });
                   fixture.provider.enqueue({
                     kind: "text",

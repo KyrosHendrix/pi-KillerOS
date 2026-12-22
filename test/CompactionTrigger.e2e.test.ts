@@ -50,7 +50,12 @@ type RpcCloseResult = Awaited<ReturnType<PiRpcProcess["close"]>>;
 type TerminalCloseResult = Awaited<ReturnType<PiTerminalProcess["close"]>>;
 type ProviderOutcome = "finished" | "closed";
 type ProviderResponse =
-  | { kind: "text"; content: string; usageTokens?: number }
+  | {
+      kind: "text";
+      content: string;
+      usageTokens?: number;
+      callsTool?: boolean;
+    }
   | { kind: "goal"; decision: JsonObject; usageTokens?: number };
 type ProviderReply =
   | ProviderResponse
@@ -249,6 +254,7 @@ if (!observerPath || !planPath || !agentEndAck || !agentEndRelease || !agentEndM
 let sequence = 0;
 let compactionIndex = 0;
 let agentEndHeld = false;
+let settledPromptSent = false;
 const readPlan = () => JSON.parse(readFileSync(planPath, "utf8"));
 function record(type, details = {}) {
   appendFileSync(observerPath, JSON.stringify({ sequence: ++sequence, type, ...details }) + "\n", "utf8");
@@ -272,6 +278,13 @@ async function waitForRelease(filePath, token) {
 }
 
 export default function observeCompaction(pi) {
+  pi.registerTool({
+    name: "fixture_tool",
+    label: "Fixture tool",
+    description: "Finishes the request",
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ content: [{ type: "text", text: "Finished." }], details: {}, terminate: true }),
+  });
   pi.registerCommand("fixture-compaction-abort", {
     description: "Abort the real request before releasing the observed agent-end barrier",
     handler: async (_args, ctx) => {
@@ -314,12 +327,19 @@ export default function observeCompaction(pi) {
       await waitForRelease(agentEndRelease, agentEndMarker);
     }
   });
-  pi.on("agent_settled", (event, ctx) => record("agent_settled", {
-    mode: ctx.mode,
-    aborted: event.aborted === true,
-    idle: ctx.isIdle(),
-    pending: ctx.hasPendingMessages(),
-  }));
+  pi.on("agent_settled", async (event, ctx) => {
+    record("agent_settled", {
+      mode: ctx.mode,
+      aborted: event.aborted === true,
+      idle: ctx.isIdle(),
+      pending: ctx.hasPendingMessages(),
+    });
+    const { settledPrompt } = readPlan();
+    if (!settledPrompt || settledPromptSent) return;
+    settledPromptSent = true;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    pi.sendUserMessage(settledPrompt);
+  });
   pi.on("session_before_compact", async (event) => {
     const plan = readPlan();
     const action = plan.compactActions?.[compactionIndex++] ?? "default";
@@ -656,9 +676,25 @@ class LocalProvider {
           }
 
           const usageTokens = outcome.usageTokens;
+          const callsTool =
+            outcome.kind === "goal" || outcome.callsTool === true;
           const delta =
             outcome.kind === "text"
-              ? { content: outcome.content }
+              ? {
+                  content: outcome.content,
+                  ...(callsTool
+                    ? {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: `compaction-tool-${observation.index}`,
+                            type: "function",
+                            function: { name: "fixture_tool", arguments: "{}" },
+                          },
+                        ],
+                      }
+                    : {}),
+                }
               : {
                   tool_calls: [
                     {
@@ -692,8 +728,7 @@ class LocalProvider {
                 {
                   index: 0,
                   delta,
-                  finish_reason:
-                    outcome.kind === "goal" ? "tool_calls" : "stop",
+                  finish_reason: callsTool ? "tool_calls" : "stop",
                 },
               ],
               ...(usage === undefined ? {} : { usage }),
@@ -747,7 +782,11 @@ function waitWithTimeout<T>(
 
 function writeProbePlan(
   filePath: string,
-  plan: { compactActions: string[]; holdAtAgentEnd?: boolean },
+  plan: {
+    compactActions: string[];
+    holdAtAgentEnd?: boolean;
+    settledPrompt?: string;
+  },
 ): void {
   writeFileSync(filePath, `${JSON.stringify(plan)}\n`, "utf8");
 }
@@ -1718,6 +1757,7 @@ test(
             kind: "text",
             content: "The updated percentage triggers at the next prompt.",
             usageTokens: 84_000,
+            callsTool: true,
           });
           percentage.provider.enqueue({
             kind: "text",
@@ -1898,11 +1938,6 @@ test(
             content: "The reserve boundary triggers compaction.",
             usageTokens: 90_500,
           });
-          reserve.provider.enqueue({
-            kind: "text",
-            content: "The reserve-triggered continuation finished.",
-            usageTokens: 20_000,
-          });
           const cursor = yield* submitRpcPrompt(
             reserve,
             "Check the 10000-token native reserve.",
@@ -1911,8 +1946,8 @@ test(
           yield* waitForSettlements(
             reserve,
             cursor,
-            2,
-            "reserve-triggered compaction and continuation",
+            1,
+            "reserve-triggered compaction",
           );
           const entries = yield* getRpcEntries(reserve);
           assert.equal(
@@ -1922,9 +1957,9 @@ test(
           );
           assert.equal(
             customMessageStarts(reserve, "killeros-auto-compaction").length,
-            1,
+            0,
           );
-          assert.equal(reserve.provider.requests.length, 2);
+          assert.equal(reserve.provider.requests.length, 1);
           assert.equal(probeCount(reserve, "session_before_compact"), 1);
           acknowledgeRpcBatch(reserve, "reserve trigger");
           assert.equal(
@@ -1967,7 +2002,7 @@ test(
             (count, fixture) => count + fixture.provider.requests.length,
             0,
           ),
-          2,
+          1,
         );
         assert.ok(
           fixtures.every((fixture) => fixture.rpc.currentSequence <= 256),
@@ -1977,7 +2012,7 @@ test(
           JSON.stringify({
             scenarioId: "compaction-threshold-reserve-gating-reserve",
             piLaunches: fixtures.length,
-            providerRequests: 2,
+            providerRequests: 1,
             ...observations,
           }),
         );
@@ -2069,6 +2104,7 @@ test(
             kind: "text",
             content: "The live 200k context reaches the 15 percent threshold.",
             usageTokens: 170_000,
+            callsTool: true,
           });
           liveWindow.provider.enqueue({
             kind: "text",
@@ -2345,6 +2381,7 @@ test(
             kind: "text",
             content: "The first ordinary response finished.",
             usageTokens: 50_000,
+            callsTool: true,
           });
           always.provider.enqueue({
             kind: "text",
@@ -2355,6 +2392,7 @@ test(
             kind: "text",
             content: "A later ordinary response finished.",
             usageTokens: 50_000,
+            callsTool: true,
           });
           const summaryBarrier = always.provider.holdNext({
             kind: "text",
@@ -2657,6 +2695,7 @@ test(
             kind: "text",
             content: "90k reaches the 15 percent boundary.",
             usageTokens: 90_000,
+            callsTool: true,
           });
           fifteen.provider.enqueue({
             kind: "text",
@@ -2673,6 +2712,7 @@ test(
             kind: "text",
             content: "A later 90k reading reaches the trigger boundary again.",
             usageTokens: 90_000,
+            callsTool: true,
           });
           fifteen.provider.enqueue({
             kind: "text",
@@ -2801,10 +2841,12 @@ const withTriggerFixture = (
   body: (fixture: RpcFixture) => Effect.Effect<void>,
   contextWindows?: readonly number[],
   percentRemaining: number | "default" = 15,
+  tools?: string,
 ) =>
   Effect.gen(function* () {
     const fixture = yield* startRpcFixture({
       label,
+      tools,
       contextWindows,
       percentRemaining:
         percentRemaining === "default" ? undefined : percentRemaining,
@@ -2837,11 +2879,12 @@ const expectCompactions = Effect.fnUntraced(function* (
   compactions: number,
   label: string,
 ) {
-  for (const tokens of usageTokens)
+  for (const [index, tokens] of usageTokens.entries())
     fixture.provider.enqueue({
       kind: "text",
       content: label,
       usageTokens: tokens,
+      callsTool: index < usageTokens.length - 1,
     });
   const cursor = yield* submitRpcPrompt(fixture, label);
   yield* waitForSettlements(fixture, cursor, usageTokens.length, label);
@@ -2885,6 +2928,272 @@ for (const { contextWindow, threshold } of [
         ),
       ),
   );
+
+for (const { ending, callsTool } of [
+  { ending: "a final answer", callsTool: false },
+  { ending: "a tool call that ends the request", callsTool: true },
+])
+  test(
+    `automatic compaction never restarts a request finished by ${ending}`,
+    { timeout: 240_000 },
+    (t: TestContext) =>
+      Effect.runPromise(
+        withTriggerFixture(
+          t,
+          `compaction-finished-${callsTool ? "tool" : "answer"}`,
+          ["custom"],
+          (fixture) =>
+            Effect.gen(function* () {
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "The review is finished.",
+                usageTokens: 90_000,
+                callsTool,
+              });
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "Here is the next answer.",
+                usageTokens: 10_000,
+              });
+              let cursor = yield* submitRpcPrompt(fixture, "Review this.");
+              yield* waitForSettlements(fixture, cursor, 1, "finished request");
+              yield* waitForProbe(
+                fixture,
+                (event) => event.type === "session_compact",
+                "compaction of the finished request",
+              );
+              yield* Effect.sleep(1_000);
+              assert.equal(fixture.provider.requests.length, 1);
+              cursor = yield* submitRpcPrompt(fixture, "Now a new question.");
+              yield* waitForSettlements(fixture, cursor, 1, "next request");
+              assert.equal(fixture.provider.requests.length, 2);
+              assert.match(
+                JSON.stringify(fixture.provider.requests[1]?.body.messages),
+                /Local compaction fixture summary.*Now a new question/u,
+              );
+              assertHiddenContinuationEntries(yield* getRpcEntries(fixture), 0);
+            }),
+          undefined,
+          15,
+          "fixture_tool",
+        ),
+      ),
+  );
+
+test(
+  "a message queued behind a compacted answer is still answered",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-queued-message",
+        ["custom"],
+        (fixture) =>
+          Effect.gen(function* () {
+            const barrier = fixture.provider.holdNext({
+              kind: "text",
+              content: "The first answer.",
+              usageTokens: 90_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The queued answer.",
+              usageTokens: 10_000,
+            });
+            const cursor = yield* submitRpcPrompt(fixture, "First question.");
+            yield* waitForProviderRequest(fixture, 1);
+            yield* rpcCommand(fixture, "follow_up", {
+              message: "Queued question.",
+            });
+            barrier.release();
+            yield* waitForSettlements(fixture, cursor, 2, "queued question");
+            assert.equal(probeCount(fixture, "session_compact"), 1);
+            assert.equal(fixture.provider.requests.length, 2);
+            assert.match(
+              JSON.stringify(fixture.provider.requests[1]?.body.messages),
+              /Queued question/u,
+            );
+          }),
+      ),
+    ),
+);
+
+test(
+  "a message another extension sends after slow settled work is still answered",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-settled-extension",
+        ["cancel-on-abort"],
+        (fixture) =>
+          Effect.gen(function* () {
+            writeProbePlan(fixture.planFile, {
+              compactActions: ["cancel-on-abort"],
+              settledPrompt: "The checks failed. Fix them.",
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The change is finished.",
+              usageTokens: 90_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The checks are fixed.",
+              usageTokens: 10_000,
+            });
+            const cursor = yield* submitRpcPrompt(fixture, "Change this.");
+            yield* waitForSettlements(fixture, cursor, 2, "extension message");
+            assert.equal(probeCount(fixture, "session_before_compact"), 0);
+            assert.equal(fixture.provider.requests.length, 2);
+            assert.match(
+              JSON.stringify(fixture.provider.requests[1]?.body.messages),
+              /The checks failed\. Fix them\./u,
+            );
+          }),
+      ),
+    ),
+);
+
+test(
+  "a goal set while a full request finishes still starts",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-goal-start",
+        ["cancel-on-abort"],
+        (fixture) =>
+          Effect.gen(function* () {
+            const barrier = fixture.provider.holdNext({
+              kind: "text",
+              content: "The question is answered.",
+              usageTokens: 90_000,
+            });
+            fixture.provider.enqueue({
+              kind: "goal",
+              decision: {
+                status: "blocked",
+                blockerKey: "fixture",
+                evidence: "Stop here",
+              },
+              usageTokens: 10_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The goal turn ran.",
+              usageTokens: 10_000,
+            });
+            yield* submitRpcPrompt(fixture, "Answer this.");
+            yield* waitForProviderRequest(fixture, 1);
+            void fixture.rpc.send({
+              type: "prompt",
+              id: "goal-start",
+              message: '/goal Update "summary.md"',
+            });
+            yield* Effect.sleep(500);
+            barrier.release();
+            const request = yield* waitForProviderRequest(fixture, 2);
+            assert.match(
+              JSON.stringify(request.body.messages),
+              /# Active KillerOS goal/u,
+            );
+          }),
+        undefined,
+        15,
+        "killeros_goal_update",
+      ),
+    ),
+);
+
+test(
+  "work that crosses Pi's own reserve is compacted once and continues",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-pi-reserve",
+        ["custom", "custom"],
+        (fixture) =>
+          Effect.gen(function* () {
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "Reading a large file.",
+              usageTokens: 99_999,
+              callsTool: true,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The work is finished.",
+              usageTokens: 10_000,
+            });
+            yield* submitRpcPrompt(fixture, "Do the work.");
+            yield* waitForProviderRequest(fixture, 2);
+            yield* Effect.sleep(1_000);
+            assert.equal(probeCount(fixture, "session_before_compact"), 1);
+            assert.equal(fixture.provider.requests.length, 2);
+          }),
+      ),
+    ),
+);
+
+test(
+  "a finished TUI request keeps its receipt and completion sound when it compacts",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const tui = yield* startTuiFixture({
+          label: "compaction-finished-tui",
+          percentRemaining: 15,
+          reserveTokens: 1,
+          keepRecentTokens: 1,
+          compactActions: ["custom"],
+          completionSound: true,
+          signal: t.signal,
+        });
+        const outcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            tui.provider.enqueue({
+              kind: "text",
+              content: "The review is finished.",
+              usageTokens: 90_000,
+            });
+            tui.terminal.write("Review this.\x1b[13u");
+            yield* waitForProbe(
+              tui,
+              (event) => event.type === "session_compact",
+              "TUI compaction of the finished request",
+            );
+            yield* Effect.sleep(1_000);
+            assert.equal(tui.provider.requests.length, 1);
+            const saved = sessionFileEntries(tui);
+            assertHiddenContinuationEntries(saved, 0);
+            assertOnlySettledReceipts(saved, "done", "finished request");
+            assert.equal(tui.terminal.bellCount, 1);
+          }),
+        );
+        const evidence = captureFailureEvidence([tui]);
+        const errors = [
+          ...(Exit.isFailure(outcome) ? [Cause.squash(outcome.cause)] : []),
+          ...(yield* closeFixture(tui)),
+          ...(yield* removeFixture(tui)),
+        ];
+        if (errors.length > 0)
+          yield* reportFailure({
+            scenarioId: "compaction-finished-tui",
+            message: "Finished TUI request failed or did not clean up",
+            errors,
+            evidence,
+            details: {},
+          });
+      }),
+    ),
+);
 
 test(
   "a compaction that frees little waits for context to grow before the next one",
@@ -2938,6 +3247,7 @@ test(
                 kind: "text",
                 content: "Context is nearly full.",
                 usageTokens: 99_000,
+                callsTool: true,
               });
               const cursor = yield* submitRpcPrompt(
                 fixture,
@@ -2970,6 +3280,7 @@ test(
                 kind: "text",
                 content: "Continue.",
                 usageTokens,
+                callsTool: usageTokens === 99_000,
               });
             const cursor = yield* submitRpcPrompt(
               fixture,
@@ -3221,6 +3532,7 @@ test(
               kind: "text",
               content: `TUI ordinary response ${round} finished.`,
               usageTokens: 50_000,
+              callsTool: true,
             });
             tui.provider.enqueue({
               kind: "text",
@@ -3437,6 +3749,7 @@ test(
               kind: "text",
               content: "The ordinary compaction is cancelled.",
               usageTokens: 90_000,
+              callsTool: true,
             });
             rpc.provider.enqueue({
               kind: "text",
@@ -3448,6 +3761,7 @@ test(
               content:
                 "A later ordinary prompt proves compaction can run again.",
               usageTokens: 90_000,
+              callsTool: true,
             });
             rpc.provider.enqueue({
               kind: "text",
@@ -3747,6 +4061,7 @@ for (const [index, stage] of cancellationStages.entries())
                   kind: "text",
                   content: `${stage.name} response reached its cancellation boundary.`,
                   usageTokens: stage.usage,
+                  callsTool: true,
                 });
               }
 

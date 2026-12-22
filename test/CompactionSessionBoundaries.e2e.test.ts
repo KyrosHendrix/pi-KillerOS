@@ -52,7 +52,12 @@ type Json = Record<string, unknown>;
 type Mode = "rpc" | "tui";
 type CompactionAction = "custom" | "default";
 type Reply =
-  | { kind: "text"; content: string; usageTokens?: number }
+  | {
+      kind: "text";
+      content: string;
+      usageTokens?: number;
+      callsTool?: boolean;
+    }
   | { kind: "goal"; decision: Json; usageTokens?: number }
   | { kind: "write"; filePath: string; content: string; usageTokens?: number }
   | { kind: "error"; status: number; message: string; errorType?: string };
@@ -369,7 +374,21 @@ class LocalProvider {
                   },
                 ],
               }
-            : { content: outcome.content };
+            : {
+                content: outcome.content,
+                ...(outcome.kind === "text" && outcome.callsTool
+                  ? {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: `compact-boundary-tool-${observed.index}`,
+                          type: "function",
+                          function: { name: "fixture_tool", arguments: "{}" },
+                        },
+                      ],
+                    }
+                  : {}),
+              };
       const usage =
         outcome.kind === "text" ||
         outcome.kind === "goal" ||
@@ -395,7 +414,7 @@ class LocalProvider {
               index: 0,
               delta,
               finish_reason:
-                outcome.kind === "goal" || outcome.kind === "write"
+                outcome.kind !== "text" || outcome.callsTool
                   ? "tool_calls"
                   : "stop",
             },
@@ -1983,6 +2002,7 @@ test(
                 kind: "text",
                 content: "First settled work reaches the held summary.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const errorsBeforeSwitch = fixture.rpc.currentSequence;
               const p1 = yield* prompt(
@@ -2110,6 +2130,7 @@ test(
                 content:
                   "Committed replacement work reaches a held second summary.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const p2 = yield* prompt(
                 fixture,
@@ -2193,6 +2214,7 @@ test(
                 kind: "text",
                 content: "Cancelled-fork work reaches the held third summary.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const errorsBeforeFork = fixture.rpc.currentSequence;
               const p3 = yield* prompt(
@@ -2300,6 +2322,7 @@ test(
                 kind: "text",
                 content: "Committed-fork work reaches the held fourth summary.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const p4 = yield* prompt(
                 fixture,
@@ -2478,6 +2501,7 @@ test(
                 kind: "text",
                 content: "The final request leaves a native summary pending.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const staleBarrier = makeBarrier();
               fixture.provider.enqueue({
@@ -2761,6 +2785,7 @@ test(
                 kind: "text",
                 content: "The uninterrupted ordinary request completes.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const pA = yield* tuiPrompt(
                 tui,
@@ -2817,6 +2842,7 @@ test(
                 content:
                   "The pre-reload request leaves a native summary pending.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const reloadBarrier = makeBarrier();
               tui.provider.enqueue({
@@ -2920,6 +2946,7 @@ test(
                 kind: "text",
                 content: "The post-reload request compacts freshly.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const pC = yield* tuiPrompt(
                 tui,
@@ -2976,6 +3003,7 @@ test(
                 content:
                   "The tree-navigation request leaves its summary pending.",
                 usageTokens: 90_000,
+                callsTool: true,
               });
               const pD = yield* tuiPrompt(
                 tui,

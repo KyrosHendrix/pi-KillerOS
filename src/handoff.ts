@@ -344,8 +344,7 @@ function hasRequiredHandoffContent(
     if (name !== HANDOFF_SECTIONS[index]) return false;
     const content = document.slice(start, end).trim();
     if (!content) return false;
-    if (!sourceGoal || name === "Exact next action")
-      focusFound ||= content.includes(focus);
+    if (name === "Exact next action") focusFound ||= content.includes(focus);
     if (!sourceGoal) return true;
     if (
       goalValues.some(
@@ -632,10 +631,13 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
 
   const document = handoffDocument(generation.summary);
   if (!hasRequiredHandoffContent(document, focus, sourceGoal)) {
+    const problem = sourceGoal
+      ? "The handoff summary did not contain every required section or preserve the saved goal"
+      : "The handoff summary did not contain every required section";
     return yield* handoffError(
-      sourceGoal
-        ? "The handoff summary did not contain every required section or preserve the saved goal"
-        : "The handoff summary did not contain every required section",
+      focus
+        ? `${problem}, or left your focus out of Exact next action`
+        : problem,
     );
   }
   if (

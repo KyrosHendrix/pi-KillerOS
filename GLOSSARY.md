@@ -79,7 +79,7 @@ The one case in which an ordinary **Request** may mark the same blocked **Saved 
 ## Context and continuity
 
 **Automatic compaction**:
-Compaction that KillerOS asks Pi to run when remaining context falls to the default or user-set threshold, followed by a **Continuation** of the interrupted work.
+Compaction that KillerOS asks Pi to run when remaining context falls to the default or user-set threshold, followed by a **Continuation** only when it interrupted unfinished work.
 _Avoid_: proactive compaction, auto-compaction, KillerOS compaction
 
 **Pi compaction**:

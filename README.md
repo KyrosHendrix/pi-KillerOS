@@ -61,7 +61,7 @@ A goal gets **20 turns at a time**. Each turn can make multiple paid requests to
 
 ### Pick up where you left off
 
-**Same session, more room.** KillerOS asks Pi to compact the conversation and resume interrupted work. By default, compaction triggers once 75% of the context window or 400K tokens are used, whichever comes first. Want more breathing room? Set the threshold with `/auto-compact 40`.
+**Same session, more room.** KillerOS asks Pi to compact the conversation and resume interrupted work. A finished request compacts without restarting. By default, compaction triggers once 75% of the context window or 400K tokens are used, whichever comes first. Want more breathing room? Set the threshold with `/auto-compact 40`.
 
 **Fresh session, same decisions.** Once your saved session is idle and has no active goal, try:
 
@@ -118,9 +118,9 @@ For a single named file like `tour.md`, KillerOS checks that Pi created it or ch
 <details>
 <summary><b>Why did Pi compact anyway, or refuse a handoff?</b></summary>
 
-`/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction. If automatic compaction fails, KillerOS tries again in your next request. If a compaction frees less than 10% of the threshold, KillerOS waits until context grows by that much before it compacts again.
+`/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction. If a request in progress passes Pi's own `reserveTokens` limit, Pi compacts it instead of KillerOS. If automatic compaction fails, KillerOS tries again in your next request. If a compaction frees less than 10% of the threshold, KillerOS waits until context grows by that much before it compacts again.
 
-For `/handoff`, wait until your saved session is idle and no goal is active. If there's too little context left, run `/compact` or lower `handoffMaxTokens`. If KillerOS detects a credential in the handoff summary or the saved goal, it stops before creating the linked session and names the kind of match without displaying the secret. It also stops if the summary leaves out your focus or the saved goal's last evidence, blocker, next action, or deliverable path, or changes any of them; run `/handoff` again.
+For `/handoff`, wait until your saved session is idle and no goal is active. If there's too little context left, run `/compact` or lower `handoffMaxTokens`. If KillerOS detects a credential in the handoff summary or the saved goal, it stops before creating the linked session and names the kind of match without displaying the secret. It also stops if the summary leaves your focus out of `Exact next action`, or leaves out the saved goal's last evidence, blocker, next action, or deliverable path, or changes any of them; run `/handoff` again.
 
 </details>
 

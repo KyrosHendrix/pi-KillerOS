@@ -10,6 +10,11 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ### Fixed
 
+- Automatic compaction no longer restarts a request that had already finished. A finished request keeps its Done receipt and completion sound, then compacts. Only interrupted work resumes.
+- When a tool call fills the context past Pi's own reserve, the conversation is now compacted once instead of twice, and the work continues without a restart.
+- During a goal, the agent now puts your newest message ahead of the goal. Ask it to stop and the goal pauses; run `/goal resume` when you want it to continue.
+- A goal turn now restates the last blocker report, so compaction no longer makes the agent lose count of a repeated blocker.
+- `/handoff` now stops unless your focus is under `Exact next action`, even without a saved goal, and the error says so.
 - Typing stays responsive when a prompt contains many slash commands.
 - Autocomplete no longer shows stray code in the description of a command named `constructor`.
 

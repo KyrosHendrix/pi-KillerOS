@@ -2226,6 +2226,11 @@ function assertGoalRequest(
     `${label}: the goal rules appear once`,
   );
   assert.equal(
+    occurrences(text, "The user's own messages outrank this goal."),
+    1,
+    `${label}: newer user messages take priority over the goal`,
+  );
+  assert.equal(
     occurrences(text, expected.objective),
     1,
     `${label}: the exact objective appears once`,
@@ -2330,6 +2335,60 @@ test(
     ),
 );
 
+for (const { name, lastTurn, supplied } of [
+  {
+    name: "carries the previous turn's blocker audit",
+    lastTurn: 2,
+    supplied: 1,
+  },
+  {
+    name: "omits a blocker audit from an older turn",
+    lastTurn: 1,
+    supplied: 0,
+  },
+])
+  test(`a goal turn ${name}`, { timeout: 90_000 }, (t) =>
+    Effect.runPromise(
+      withGoalFixture(
+        t,
+        {
+          savedGoal: {
+            ...seededGoalBase("Publish the package", 1),
+            status: "active",
+            turns: 2,
+            turnPhase: "ready",
+            activeStartedAt: Date.now(),
+            blockerAudit: {
+              key: "registry-access",
+              streak: 1,
+              lastTurn,
+              evidence: "The registry rejects uploads",
+            },
+          },
+          extension: `export default function(pi) {
+  pi.on("session_start", () => { pi.sendUserMessage("Keep going"); });
+}`,
+        },
+        (fixture) =>
+          Effect.gen(function* () {
+            const request = yield* fixture.provider.waitForRequest(1, t.signal);
+            const text = JSON.stringify(
+              assertGoalRequest(
+                request,
+                { objective: "Publish the package", turn: 3 },
+                name,
+              ),
+            );
+            for (const part of [
+              "Blocker audit 1/3 is recorded under blockerKey registry-access",
+              "The registry rejects uploads",
+            ])
+              assert.equal(occurrences(text, part), supplied, part);
+          }),
+      ),
+    ),
+  );
+
 test(
   "goal rules reach the model when another extension replaces the system prompt",
   { timeout: 90_000 },
@@ -2406,6 +2465,90 @@ test(
               afterCompaction,
               { objective, turn: 1 },
               "after compaction",
+            );
+          }),
+      ),
+    ),
+);
+
+test(
+  "a turn that already recorded a blocker is not told to report it again",
+  { timeout: 90_000 },
+  (t) =>
+    Effect.runPromise(
+      withGoalFixture(
+        t,
+        {
+          tools: "killeros_goal_update",
+          compaction: {
+            enabled: true,
+            reserveTokens: 100_000,
+            keepRecentTokens: 1,
+          },
+        },
+        (fixture) =>
+          Effect.gen(function* () {
+            const { provider } = fixture;
+            provider
+              .queueGoalDecision({
+                status: "blocked",
+                blockerKey: "registry-access",
+                evidence: "The registry rejects uploads",
+              })
+              .release();
+            yield* submitCommand(fixture, "/auto-compact off", "setting");
+            yield* submitCommand(fixture, "/goal Publish the package", "start");
+            for (let index = 2; ; index += 1) {
+              const request = yield* provider.waitForRequest(index, t.signal);
+              const text = JSON.stringify(request.body.messages);
+              if (!text.includes("already has one accepted decision")) continue;
+              assert.doesNotMatch(text, /report it with exactly/u);
+              return;
+            }
+          }),
+      ),
+    ),
+);
+
+test(
+  "a stop request ends only when the user resumes the goal",
+  { timeout: 90_000 },
+  (t) =>
+    Effect.runPromise(
+      withGoalFixture(
+        t,
+        {
+          savedGoal: {
+            ...seededGoalBase("Publish the package", 1),
+            status: "paused",
+            turns: 2,
+            turnPhase: "ready",
+          },
+        },
+        (fixture) =>
+          Effect.gen(function* () {
+            const { provider } = fixture;
+            const first = provider.queueGoalDecision({
+              status: "continue",
+              evidence: "The package is built",
+              nextAction: "Upload the package",
+            });
+            yield* submitCommand(fixture, "/goal resume", "resume");
+            yield* provider.waitForRequest(1, t.signal);
+            yield* rpcCommand(fixture, "steer", { message: "Stop for now." });
+            first.release();
+            const next = yield* provider.waitForRequest(3, t.signal);
+            const text = JSON.stringify(next.body.messages);
+            assert.match(text, /Stop for now\./u);
+            assert.match(text, /Status: active · Turn: 4/u);
+            assert.match(
+              text,
+              /stays in force in later goal turns until the user starts, resumes, or edits/u,
+            );
+            assert.equal(
+              occurrences(text, "edited this goal just before turn 3."),
+              2,
+              "the automatic turn is not presented as a resume",
             );
           }),
       ),

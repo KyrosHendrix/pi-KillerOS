@@ -153,6 +153,17 @@ const runHistory = Effect.fnUntraced(function* (
                 ? "Ordinary startup request resumed"
                 : "Ordinary startup request finished",
           };
+          if (scenario === "continuation" && ordinaryRequestCount === 1) {
+            delta.tool_calls = [
+              {
+                index: 0,
+                id: "startup-unfinished",
+                type: "function",
+                function: { name: "fixture_tool", arguments: "{}" },
+              },
+            ];
+            finishReason = "tool_calls";
+          }
         } else if (step % 2 === 0) {
           assert.ok(
             step < (scenario === "continuation" ? 4 : 2),
