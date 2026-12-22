@@ -30,6 +30,7 @@ const DEFAULT_THRESHOLD_LABEL = `${DEFAULT_PERCENT_REMAINING}% remaining or ${DE
 const MIN_FREED_RATIO = 0.1;
 export const AUTO_COMPACT_COMMAND_SYNTAX =
   "/auto-compact [status|on|off|<percent>]";
+const COMPACT_SETTLED_ARGUMENT = "settled";
 const AUTO_COMPACTION_MESSAGE_TYPE = "killeros-auto-compaction";
 const AUTO_COMPACTION_MESSAGE =
   "Continue the interrupted task from the compacted context.";
@@ -43,6 +44,7 @@ interface AutoCompactionPreference {
 
 export interface AutoCompactionGoalHandlers {
   isActive(ctx: ExtensionContext): boolean;
+  isStarting(): boolean;
   hasAcceptedTerminalDecision(): boolean;
   onRequested(): void;
   onCompleted(ctx: ExtensionContext): void;
@@ -195,7 +197,13 @@ function measureThreshold(
   usage: Pick<ContextUsage, "tokens" | "contextWindow"> | undefined,
   preference: AutoCompactionPreference,
   settings: Pick<CompactionSettings, "reserveTokens">,
-): { readonly tokens: number; readonly threshold: number } | undefined {
+):
+  | {
+      readonly tokens: number;
+      readonly threshold: number;
+      readonly piCompacts: boolean;
+    }
+  | undefined {
   if (
     usage?.tokens === undefined ||
     usage.tokens === null ||
@@ -206,14 +214,19 @@ function measureThreshold(
     return undefined;
   const { tokens, contextWindow } = usage;
   const { percentRemaining = DEFAULT_PERCENT_REMAINING } = preference;
+  const piThreshold = contextWindow - reserveTokens(settings);
   const threshold = Math.min(
     contextWindow - (contextWindow * percentRemaining) / 100,
-    contextWindow - reserveTokens(settings),
+    piThreshold,
     preference.percentRemaining === undefined
       ? DEFAULT_MAX_TOKENS_USED
       : Infinity,
   );
-  return { tokens, threshold: Math.max(0, threshold) };
+  return {
+    tokens,
+    threshold: Math.max(0, threshold),
+    piCompacts: tokens > piThreshold,
+  };
 }
 
 function advanceGuard(
@@ -383,8 +396,13 @@ export function registerAutoCompaction(
 
   pi.registerCommand("auto-compact", {
     description: "Inspect or change automatic compaction",
-    handler: (args, ctx) =>
-      Effect.runPromise(autoCompactCommandEffect(args, ctx)),
+    handler: async (args, ctx) => {
+      if (args === COMPACT_SETTLED_ARGUMENT && checkAfterSettlement) {
+        compactSettledRequest(ctx, checkAfterSettlement);
+        return;
+      }
+      await Effect.runPromise(autoCompactCommandEffect(args, ctx));
+    },
   });
 
   const notifyFailure = (ctx: ExtensionContext, error: unknown): void => {
@@ -581,12 +599,13 @@ export function registerAutoCompaction(
       settings,
     );
     if (!measured) return;
-    const { tokens, threshold } = measured;
+    const { tokens, threshold, piCompacts } = measured;
     guard = advanceGuard(guard, tokens, threshold);
     const atThreshold = tokens >= threshold;
     if (!atThreshold) armed = true;
     if (!armed || !atThreshold || guard || boundary === "cancelled-turn")
       return;
+    if (piCompacts && boundary === "turn") return;
 
     armed = false;
     guard = { threshold, tokensBefore: tokens };
@@ -690,15 +709,37 @@ export function registerAutoCompaction(
     yield* finalizeOrdinaryContinuationEffect(ctx, request.token);
   });
 
-  pi.on("agent_settled", (event, ctx) => {
-    Effect.runSync(agentSettledEffect(event, ctx));
-    const check = checkAfterSettlement;
-    if (!check || wasAborted(event)) return;
+  const compactSettledRequest = (
+    ctx: ExtensionContext,
+    check: symbol,
+  ): void => {
     setImmediate(() => {
-      if (checkAfterSettlement !== check || !ctx.isIdle()) return;
+      if (checkAfterSettlement !== check) return;
       checkAfterSettlement = undefined;
+      if (!ctx.isIdle() || goalHandlers.isStarting()) return;
       Effect.runSync(compactAtThresholdEffect(ctx, "settled"));
     });
+  };
+
+  pi.on("agent_settled", (event, ctx) => {
+    Effect.runSync(agentSettledEffect(event, ctx));
+    if (wasAborted(event)) checkAfterSettlement = undefined;
+    if (
+      !checkAfterSettlement ||
+      !pi
+        .getCommands()
+        .some(
+          ({ name, source }) =>
+            name === "auto-compact" && source === "extension",
+        )
+    )
+      return;
+    pi.sendUserMessage(`/auto-compact ${COMPACT_SETTLED_ARGUMENT}`, {
+      expandPromptTemplates: true,
+    });
+  });
+  pi.on("input", () => {
+    checkAfterSettlement = undefined;
   });
   pi.on("message_start", (event) => {
     const isOrdinaryContinuation =

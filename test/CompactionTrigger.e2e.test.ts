@@ -254,6 +254,7 @@ if (!observerPath || !planPath || !agentEndAck || !agentEndRelease || !agentEndM
 let sequence = 0;
 let compactionIndex = 0;
 let agentEndHeld = false;
+let settledPromptSent = false;
 const readPlan = () => JSON.parse(readFileSync(planPath, "utf8"));
 function record(type, details = {}) {
   appendFileSync(observerPath, JSON.stringify({ sequence: ++sequence, type, ...details }) + "\n", "utf8");
@@ -326,12 +327,23 @@ export default function observeCompaction(pi) {
       await waitForRelease(agentEndRelease, agentEndMarker);
     }
   });
-  pi.on("agent_settled", (event, ctx) => record("agent_settled", {
-    mode: ctx.mode,
-    aborted: event.aborted === true,
-    idle: ctx.isIdle(),
-    pending: ctx.hasPendingMessages(),
-  }));
+  pi.on("agent_settled", async (event, ctx) => {
+    record("agent_settled", {
+      mode: ctx.mode,
+      aborted: event.aborted === true,
+      idle: ctx.isIdle(),
+      pending: ctx.hasPendingMessages(),
+    });
+    const { settledPrompt } = readPlan();
+    if (!settledPrompt || settledPromptSent) return;
+    settledPromptSent = true;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    pi.sendUserMessage(settledPrompt);
+  });
+  pi.on("input", async (event) => {
+    if (event.source === "extension" && event.text === readPlan().settledPrompt)
+      await new Promise((resolve) => setTimeout(resolve, 200));
+  });
   pi.on("session_before_compact", async (event) => {
     const plan = readPlan();
     const action = plan.compactActions?.[compactionIndex++] ?? "default";
@@ -774,7 +786,11 @@ function waitWithTimeout<T>(
 
 function writeProbePlan(
   filePath: string,
-  plan: { compactActions: string[]; holdAtAgentEnd?: boolean },
+  plan: {
+    compactActions: string[];
+    holdAtAgentEnd?: boolean;
+    settledPrompt?: string;
+  },
 ): void {
   writeFileSync(filePath, `${JSON.stringify(plan)}\n`, "utf8");
 }
@@ -3002,6 +3018,128 @@ test(
               JSON.stringify(fixture.provider.requests[1]?.body.messages),
               /Queued question/u,
             );
+          }),
+      ),
+    ),
+);
+
+test(
+  "a message another extension sends after slow settled work is still answered",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-settled-extension",
+        ["cancel-on-abort"],
+        (fixture) =>
+          Effect.gen(function* () {
+            writeProbePlan(fixture.planFile, {
+              compactActions: ["cancel-on-abort"],
+              settledPrompt: "The checks failed. Fix them.",
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The change is finished.",
+              usageTokens: 90_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The checks are fixed.",
+              usageTokens: 10_000,
+            });
+            const cursor = yield* submitRpcPrompt(fixture, "Change this.");
+            yield* waitForSettlements(fixture, cursor, 2, "extension message");
+            assert.equal(probeCount(fixture, "session_before_compact"), 0);
+            assert.equal(fixture.provider.requests.length, 2);
+            assert.match(
+              JSON.stringify(fixture.provider.requests[1]?.body.messages),
+              /The checks failed\. Fix them\./u,
+            );
+          }),
+      ),
+    ),
+);
+
+test(
+  "a goal set while a full request finishes still starts",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-goal-start",
+        ["cancel-on-abort"],
+        (fixture) =>
+          Effect.gen(function* () {
+            const barrier = fixture.provider.holdNext({
+              kind: "text",
+              content: "The question is answered.",
+              usageTokens: 90_000,
+            });
+            fixture.provider.enqueue({
+              kind: "goal",
+              decision: {
+                status: "blocked",
+                blockerKey: "fixture",
+                evidence: "Stop here",
+              },
+              usageTokens: 10_000,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The goal turn ran.",
+              usageTokens: 10_000,
+            });
+            yield* submitRpcPrompt(fixture, "Answer this.");
+            yield* waitForProviderRequest(fixture, 1);
+            void fixture.rpc.send({
+              type: "prompt",
+              id: "goal-start",
+              message: '/goal Update "summary.md"',
+            });
+            yield* Effect.sleep(500);
+            barrier.release();
+            const request = yield* waitForProviderRequest(fixture, 2);
+            assert.match(
+              JSON.stringify(request.body.messages),
+              /# Active KillerOS goal/u,
+            );
+          }),
+        undefined,
+        15,
+        "killeros_goal_update",
+      ),
+    ),
+);
+
+test(
+  "work that crosses Pi's own reserve is compacted once and continues",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-pi-reserve",
+        ["custom", "custom"],
+        (fixture) =>
+          Effect.gen(function* () {
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "Reading a large file.",
+              usageTokens: 99_999,
+              callsTool: true,
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The work is finished.",
+              usageTokens: 10_000,
+            });
+            yield* submitRpcPrompt(fixture, "Do the work.");
+            yield* waitForProviderRequest(fixture, 2);
+            yield* Effect.sleep(1_000);
+            assert.equal(probeCount(fixture, "session_before_compact"), 1);
+            assert.equal(fixture.provider.requests.length, 2);
           }),
       ),
     ),

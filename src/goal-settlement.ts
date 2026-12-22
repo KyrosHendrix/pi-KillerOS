@@ -498,6 +498,7 @@ export function registerGoalSettlement(
       isAutomationMode(ctx) &&
       isSavedSession(ctx) &&
       runtime.state?.status === "active",
+    isStarting: (): boolean => runtime.continuationHeld !== undefined,
     onRequested: (): void => {
       Effect.runSync(onRequestedEffect(pi, runtime));
     },

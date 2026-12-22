@@ -2473,7 +2473,9 @@ test(
             yield* f.prompt(`/handoff ${requested ?? ""}`.trim());
             yield* f.waitForNotice(
               cursor,
-              "did not contain every required section",
+              requested
+                ? "or left your focus out of Exact next action"
+                : "did not contain every required section",
               `${group.label} rejection ${vector}`,
             );
             assert.equal((yield* f.state()).sessionFile, source.file);

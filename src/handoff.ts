@@ -631,10 +631,13 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
 
   const document = handoffDocument(generation.summary);
   if (!hasRequiredHandoffContent(document, focus, sourceGoal)) {
+    const problem = sourceGoal
+      ? "The handoff summary did not contain every required section or preserve the saved goal"
+      : "The handoff summary did not contain every required section";
     return yield* handoffError(
-      sourceGoal
-        ? "The handoff summary did not contain every required section or preserve the saved goal"
-        : "The handoff summary did not contain every required section",
+      focus
+        ? `${problem}, or left your focus out of Exact next action`
+        : problem,
     );
   }
   if (

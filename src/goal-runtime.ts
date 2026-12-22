@@ -880,7 +880,7 @@ function goalInstructions(state: GoalState): string {
     "Treat the exact objective above from /goal as authoritative; a compaction summary may describe it but does not replace it.",
     "If earlier messages contain a different objective, the objective above replaces them.",
     "The user's own messages outrank this goal. Follow any correction, constraint, or question the user sends while it runs, even when it narrows or contradicts the objective.",
-    "If the user asks you to stop or wait, do that instead of the steps below: start no further work, reply briefly, and end without calling killeros_goal_update, which pauses the goal. A later goal turn means the user resumed it; earlier corrections and constraints still apply.",
+    "If the user asks you to stop or wait, do that instead of the steps below: start no further work, reply briefly, and end without calling killeros_goal_update, which pauses the goal. That request stays in force in later goal turns until the user starts, resumes, or edits the goal after making it. Earlier corrections and constraints always apply.",
     "If the current context contains a compaction summary, take its first concrete next step after checking the current repository state.",
     "Otherwise continue making concrete progress toward this objective. Re-check repository state and prior results instead of repeating work.",
     "Before ending this turn, choose exactly one accepted goal decision unless the user asked you to stop or wait, or a killeros_goal_update result in this request already accepted one. After an accepted decision, never call killeros_goal_update again in this request; follow the next step its result gives, even though this prompt still describes the turn as active.",
@@ -902,7 +902,8 @@ const decodeGoalTurnDetails = Schema.decodeUnknownOption(GoalTurnDetails);
 function goalTurnMessage(state: GoalState) {
   const previous = state.lastDecision;
   const audit =
-    state.blockerAudit && state.blockerAudit.lastTurn >= state.turns - 1
+    state.turnDecision === undefined &&
+    state.blockerAudit?.lastTurn === state.turns - 1
       ? state.blockerAudit
       : undefined;
   const details: typeof GoalTurnDetails.Type = {
@@ -913,6 +914,7 @@ function goalTurnMessage(state: GoalState) {
     content: [
       "# KillerOS long-running goal turn",
       `Status: active · Turn: ${state.turns}`,
+      `The user last started, resumed, or edited this goal just before turn ${state.blockedAuditStartTurn + 1}.`,
       ...(previous?.kind === "continue"
         ? [
             "The previous turn's accepted next action was model-reported (not independently verified):",
@@ -921,8 +923,13 @@ function goalTurnMessage(state: GoalState) {
         : []),
       ...(audit
         ? [
-            `Blocker audit ${audit.streak}/3 is recorded under blockerKey ${audit.key}. Its evidence was model-reported (not independently verified):`,
-            ...(audit.evidence === undefined ? [] : [audit.evidence]),
+            `Blocker audit ${audit.streak}/3 is recorded under blockerKey ${audit.key}.`,
+            ...(audit.evidence === undefined
+              ? []
+              : [
+                  "Its evidence was model-reported (not independently verified):",
+                  audit.evidence,
+                ]),
             "Check whether that impasse still exists. If it does, report it with exactly that blockerKey.",
           ]
         : []),
