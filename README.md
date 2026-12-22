@@ -25,7 +25,7 @@ pi
 
 Use `/login` if Pi asks for a provider.
 
-**KillerOS supports Windows only.** You'll need native Windows Node.js 26.13.0 or later within Node 26 and Pi 1.10.0 or later below 2.0.0. Users on older Node or Pi versions must upgrade.
+**KillerOS supports Windows only.** You'll need native Windows Node.js 26.13.0 or later within Node 26 and Pi 1.11.0 or later below 2.0.0. Users on older Node or Pi versions must upgrade.
 
 <details>
 <summary><b>Check your version, install from GitHub, or pin a release</b></summary>
