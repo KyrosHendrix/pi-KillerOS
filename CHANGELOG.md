@@ -4,6 +4,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+## [4.3.1] - 2026-12-23
+
 ### Changed
 
 - Raised the minimum supported Pi version to 1.11.0. Run `pi update` if yours is older.
