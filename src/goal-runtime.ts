@@ -643,18 +643,20 @@ export function pauseGoalAfterFailure(
   );
 }
 
+export function notifyGoalWithoutDecision(ctx: ExtensionContext): void {
+  ctx.ui.notify(
+    "Goal paused: the turn ended without a goal update.\nRun /goal resume to continue.",
+    "warning",
+  );
+}
+
 const pauseGoalWithoutDecisionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
 ): Effect.fn.Return<void, GoalTransitionError> {
-  yield* pauseGoalAfterFailureEffect(
-    pi,
-    runtime,
-    ctx,
-    "no turn decision",
-    "The agent ended without choosing continue, complete, or blocked. Run /goal resume only after choosing to continue.",
-  );
+  const paused = yield* pauseFailedGoalEffect(pi, runtime, "no turn decision");
+  if (paused !== undefined) notifyGoalWithoutDecision(ctx);
 });
 
 export function pauseGoalWithoutDecision(

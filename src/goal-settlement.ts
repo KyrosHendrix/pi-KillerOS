@@ -9,6 +9,7 @@ import { isAutomationMode, wasAborted } from "./pi-context.ts";
 import {
   GoalTransitionError,
   isSavedSession,
+  notifyGoalWithoutDecision,
   pauseGoal,
   pauseGoalAfterFailure,
   pauseGoalUnsaved,
@@ -208,16 +209,21 @@ function stopAutomaticCompactionRecovery(
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-  reason: string,
+  reason?: string,
 ): void {
   const recovery = runtime.automaticCompaction;
   runtime.automaticCompaction = undefined;
-  const safeReason = boundGoalText(reason) || "automatic compaction failed";
   if (
     runtime.state?.status !== "paused" ||
     runtime.state.revision !== recovery?.pausedRevision
   )
     return;
+  if (reason === undefined) {
+    pauseGoal(pi, runtime, "error", "no turn decision");
+    notifyGoalWithoutDecision(ctx);
+    return;
+  }
+  const safeReason = boundGoalText(reason) || "automatic compaction failed";
   pauseGoal(pi, runtime, "error", safeReason);
   ctx.ui.notify(
     `Goal paused: ${safeReason}\nAutomatic continuation is stopped. Run /goal resume after resolving the compaction problem.`,
@@ -397,7 +403,7 @@ const agentSettledEffect = Effect.fnUntraced(function* (
       !expectedInterruption &&
       runtime.automaticCompaction.resumeUndecidedTurn
     ) {
-      stopAutomaticCompactionRecovery(pi, runtime, ctx, "no turn decision");
+      stopAutomaticCompactionRecovery(pi, runtime, ctx);
       return;
     }
     if (

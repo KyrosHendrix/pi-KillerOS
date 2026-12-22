@@ -4110,8 +4110,11 @@ test(
             yield* waitForGoalNotification(
               rejections,
               rejections.acknowledgedSequence,
-              (message) => message.startsWith("Goal paused: no turn decision"),
-              "error",
+              (message) =>
+                message.startsWith(
+                  "Goal paused: the turn ended without a goal update.",
+                ),
+              "warning",
               "file-proof: missing rejection notice",
             );
             acknowledgeGoalBatch(rejections, "file-proof: missing rejected");

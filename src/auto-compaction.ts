@@ -30,6 +30,7 @@ const DEFAULT_THRESHOLD_LABEL = `${DEFAULT_PERCENT_REMAINING}% remaining or ${DE
 const MIN_FREED_RATIO = 0.1;
 export const AUTO_COMPACT_COMMAND_SYNTAX =
   "/auto-compact [status|on|off|<percent>]";
+const AUTO_COMPACT_DESCRIPTION = "Inspect or change automatic compaction";
 const COMPACT_SETTLED_ARGUMENT = "settled";
 const AUTO_COMPACTION_MESSAGE_TYPE = "killeros-auto-compaction";
 const AUTO_COMPACTION_MESSAGE =
@@ -395,10 +396,11 @@ export function registerAutoCompaction(
   });
 
   pi.registerCommand("auto-compact", {
-    description: "Inspect or change automatic compaction",
+    description: AUTO_COMPACT_DESCRIPTION,
     handler: async (args, ctx) => {
-      if (args === COMPACT_SETTLED_ARGUMENT && checkAfterSettlement) {
-        compactSettledRequest(ctx, checkAfterSettlement);
+      if (args === COMPACT_SETTLED_ARGUMENT) {
+        if (checkAfterSettlement)
+          compactSettledRequest(ctx, checkAfterSettlement);
         return;
       }
       await Effect.runPromise(autoCompactCommandEffect(args, ctx));
@@ -512,7 +514,7 @@ export function registerAutoCompaction(
       if (request.compactionCompleted) request = undefined;
     }
   };
-  pi.on("agent_end", ({ messages }) => {
+  pi.on("agent_end", ({ messages }, ctx) => {
     preserveTerminalGoalRequestOwnership();
     const stopReason = lastAssistantMessage(messages)?.stopReason;
     if (
@@ -520,6 +522,16 @@ export function registerAutoCompaction(
       (stopReason === "stop" || stopReason === "toolUse")
     )
       request.resume = false;
+    if (
+      request ||
+      stopReason !== "toolUse" ||
+      ctx.signal?.aborted ||
+      ctx.hasPendingMessages()
+    )
+      return;
+    if (goalHandlers.isActive(ctx))
+      Effect.runSync(compactAtThresholdEffect(ctx, "goal-end"));
+    else checkAfterSettlement = Symbol();
   });
 
   const compactCompleteEffect = Effect.fnUntraced(function* (
@@ -550,7 +562,7 @@ export function registerAutoCompaction(
 
   const compactAtThresholdEffect = Effect.fnUntraced(function* (
     ctx: ExtensionContext,
-    boundary: "turn" | "cancelled-turn" | "settled",
+    boundary: "turn" | "cancelled-turn" | "goal-end" | "settled",
   ): Effect.fn.Return<void> {
     if (!isAutomationMode(ctx) || request) return;
 
@@ -680,7 +692,9 @@ export function registerAutoCompaction(
     Effect.runSync(
       compactAtThresholdEffect(
         ctx,
-        stopReason === "aborted" ? "cancelled-turn" : "turn",
+        stopReason === "aborted" || ctx.signal?.aborted
+          ? "cancelled-turn"
+          : "turn",
       ),
     );
   });
@@ -724,17 +738,17 @@ export function registerAutoCompaction(
   pi.on("agent_settled", (event, ctx) => {
     Effect.runSync(agentSettledEffect(event, ctx));
     if (wasAborted(event)) checkAfterSettlement = undefined;
-    if (
-      !checkAfterSettlement ||
-      !pi
-        .getCommands()
-        .some(
-          ({ name, source }) =>
-            name === "auto-compact" && source === "extension",
-        )
-    )
-      return;
-    pi.sendUserMessage(`/auto-compact ${COMPACT_SETTLED_ARGUMENT}`, {
+    if (!checkAfterSettlement) return;
+    const command = pi
+      .getCommands()
+      .find(
+        ({ name, source, description }) =>
+          source === "extension" &&
+          /^auto-compact(?::\d+)?$/u.test(name) &&
+          description === AUTO_COMPACT_DESCRIPTION,
+      );
+    if (!command) return;
+    pi.sendUserMessage(`/${command.name} ${COMPACT_SETTLED_ARGUMENT}`, {
       expandPromptTemplates: true,
     });
   });

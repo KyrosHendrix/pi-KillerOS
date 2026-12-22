@@ -2026,8 +2026,8 @@ test(
                       "info",
                     ),
                     expectedNotification(
-                      "Goal paused: no turn decision\nThe agent ended without choosing continue, complete, or blocked. Run /goal resume only after choosing to continue.",
-                      "error",
+                      "Goal paused: the turn ended without a goal update.\nRun /goal resume to continue.",
+                      "warning",
                     ),
                   ],
                   "same-turn recovery and its settled turn decision",

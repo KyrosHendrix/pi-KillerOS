@@ -283,7 +283,18 @@ export default function observeCompaction(pi) {
     label: "Fixture tool",
     description: "Finishes the request",
     parameters: { type: "object", properties: {} },
-    execute: async () => ({ content: [{ type: "text", text: "Finished." }], details: {}, terminate: true }),
+    execute: async (_id, _params, signal) => {
+      if (readPlan().toolWaitsForCancel) {
+        const cancelled = new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        record("tool_waiting");
+        await cancelled;
+      }
+      return {
+        content: [{ type: "text", text: "Finished.".padEnd(readPlan().toolOutputLength ?? 0, ".") }],
+        details: {},
+        terminate: true,
+      };
+    },
   });
   pi.registerCommand("fixture-compaction-abort", {
     description: "Abort the real request before releasing the observed agent-end barrier",
@@ -302,7 +313,11 @@ export default function observeCompaction(pi) {
       hasNotificationCommand: commands.includes("notification"),
     });
   });
-  pi.on("agent_start", (_event, ctx) => record("agent_start", { mode: ctx.mode }));
+  pi.on("agent_start", (_event, ctx) => {
+    record("agent_start", { mode: ctx.mode });
+    if (readPlan().rivalCommand)
+      pi.registerCommand("auto-compact", { description: "Rival command", handler: async () => {} });
+  });
   pi.on("message_start", (event) => record("message_start", {
     role: event.message.role,
     customType: event.message.role === "custom" ? event.message.customType : undefined,
@@ -786,6 +801,9 @@ function writeProbePlan(
     compactActions: string[];
     holdAtAgentEnd?: boolean;
     settledPrompt?: string;
+    toolOutputLength?: number;
+    toolWaitsForCancel?: boolean;
+    rivalCommand?: boolean;
   },
 ): void {
   writeFileSync(filePath, `${JSON.stringify(plan)}\n`, "utf8");
@@ -1007,7 +1025,13 @@ function childArguments(options: {
   tools?: string;
   sessionFile: string;
   directory: string;
+  probeFirst?: boolean;
 }): string[] {
+  const extensions = [
+    repositoryRoot,
+    path.join(options.directory, "compaction-probe.mjs"),
+  ];
+  if (options.probeFirst) extensions.reverse();
   return [
     ...(options.mode === "rpc" ? ["--mode", "rpc"] : []),
     "--model",
@@ -1029,10 +1053,7 @@ function childArguments(options: {
     "--no-themes",
     "--no-mcp",
     "--no-extensions",
-    "--extension",
-    repositoryRoot,
-    "--extension",
-    path.join(options.directory, "compaction-probe.mjs"),
+    ...extensions.flatMap((extension) => ["--extension", extension]),
   ];
 }
 
@@ -1040,6 +1061,7 @@ function startRpcFixture(
   options: Parameters<typeof createBaseFixture>[0] & {
     tools?: string;
     modelId?: "local" | "large";
+    probeFirst?: boolean;
   },
 ): Effect.Effect<RpcFixture> {
   return Effect.gen(function* () {
@@ -1055,6 +1077,7 @@ function startRpcFixture(
         tools: options.tools,
         sessionFile: base.sessionFile,
         directory: base.directory,
+        probeFirst: options.probeFirst,
       }),
     });
     const fixture: RpcFixture = { ...base, kind: "rpc", rpc };
@@ -2842,11 +2865,13 @@ const withTriggerFixture = (
   contextWindows?: readonly number[],
   percentRemaining: number | "default" = 15,
   tools?: string,
+  probeFirst?: boolean,
 ) =>
   Effect.gen(function* () {
     const fixture = yield* startRpcFixture({
       label,
       tools,
+      probeFirst,
       contextWindows,
       percentRemaining:
         percentRemaining === "default" ? undefined : percentRemaining,
@@ -3053,6 +3078,218 @@ test(
               /The checks failed\. Fix them\./u,
             );
           }),
+      ),
+    ),
+);
+
+test(
+  "an extension prompt that fails at settlement shows no auto-compact usage error",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-late-settled-check",
+        [],
+        (fixture) =>
+          Effect.gen(function* () {
+            writeProbePlan(fixture.planFile, {
+              compactActions: [],
+              settledPrompt: "Run the checks.",
+            });
+            fixture.provider.enqueue({
+              kind: "text",
+              content: "The change is finished.",
+              usageTokens: 10_000,
+            });
+            fixture.provider.enqueue({
+              kind: "error",
+              status: 400,
+              message: "Rejected by the fixture",
+            });
+            const after = fixture.rpc.currentSequence;
+            const cursor = yield* submitRpcPrompt(fixture, "Change this.");
+            yield* waitForSettlements(fixture, cursor, 2, "failed prompt");
+            yield* rpcCommand(fixture, "prompt", {
+              message: "/auto-compact status",
+            });
+            const notice = yield* waitForNotification(
+              fixture,
+              after,
+              (message) => /^(?:Usage|Automatic compaction: on)/u.test(message),
+              "first auto-compact notice",
+            );
+            assert.match(String(notice.message), /^Automatic compaction: on/u);
+          }),
+        undefined,
+        15,
+        undefined,
+        true,
+      ),
+    ),
+);
+
+for (const goal of [false, true])
+  test(
+    `output from a tool that ends ${goal ? "a goal turn" : "a request"} compacts past Pi's own reserve`,
+    { timeout: 240_000 },
+    (t: TestContext) =>
+      Effect.runPromise(
+        withTriggerFixture(
+          t,
+          `compaction-ending-tool-${goal ? "goal" : "request"}`,
+          ["custom"],
+          (fixture) =>
+            Effect.gen(function* () {
+              writeProbePlan(fixture.planFile, {
+                compactActions: ["custom"],
+                toolOutputLength: 204_000,
+              });
+              if (goal)
+                fixture.provider.enqueue({
+                  kind: "goal",
+                  decision: {
+                    status: "continue",
+                    evidence: "The first file is read",
+                    nextAction: "Read the second file",
+                  },
+                  usageTokens: 10_000,
+                });
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "Reading a large file.",
+                usageTokens: 50_000,
+                callsTool: true,
+              });
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "The next answer.",
+                usageTokens: 10_000,
+              });
+              if (goal) {
+                yield* rpcCommand(fixture, "prompt", {
+                  message: "/goal Read both files",
+                });
+              } else {
+                const cursor = yield* submitRpcPrompt(fixture, "Read this.");
+                yield* waitForSettlements(fixture, cursor, 1, "ending tool");
+                yield* waitForProbe(
+                  fixture,
+                  (event) => event.type === "session_compact",
+                  "compaction after the ending tool",
+                );
+                yield* submitRpcPrompt(fixture, "Next question.");
+              }
+              const next = yield* waitForProviderRequest(fixture, goal ? 3 : 2);
+              assert.match(
+                JSON.stringify(next.body.messages),
+                /Local compaction fixture summary/u,
+              );
+              assert.equal(probeCount(fixture, "session_before_compact"), 1);
+              assertHiddenContinuationEntries(yield* getRpcEntries(fixture), 0);
+            }),
+          undefined,
+          15,
+          "killeros_goal_update,fixture_tool",
+        ),
+      ),
+  );
+
+for (const { limit, toolOutputLength } of [
+  { limit: "the threshold", toolOutputLength: 160_000 },
+  { limit: "Pi's own reserve", toolOutputLength: 204_000 },
+])
+  test(
+    `a goal cancelled during an ending tool stays paused past ${limit}`,
+    { timeout: 240_000 },
+    (t: TestContext) =>
+      Effect.runPromise(
+        withTriggerFixture(
+          t,
+          `compaction-cancelled-tool-${toolOutputLength}`,
+          ["custom"],
+          (fixture) =>
+            Effect.gen(function* () {
+              writeProbePlan(fixture.planFile, {
+                compactActions: ["custom"],
+                toolOutputLength,
+                toolWaitsForCancel: true,
+              });
+              fixture.provider.enqueue({
+                kind: "goal",
+                decision: {
+                  status: "continue",
+                  evidence: "The first file is read",
+                  nextAction: "Read the second file",
+                },
+                usageTokens: 10_000,
+              });
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "Reading a large file.",
+                usageTokens: 50_000,
+                callsTool: true,
+              });
+              fixture.provider.enqueue({
+                kind: "text",
+                content: "The goal restarted.",
+                usageTokens: 10_000,
+              });
+              const cursor = fixture.rpc.currentSequence;
+              yield* rpcCommand(fixture, "prompt", {
+                message: "/goal Read both files",
+              });
+              yield* waitForProbe(
+                fixture,
+                (event) => event.type === "tool_waiting",
+                "the ending tool",
+              );
+              yield* rpcCommand(fixture, "abort");
+              yield* waitForNotification(
+                fixture,
+                cursor,
+                (message) =>
+                  message.startsWith(
+                    "Goal paused: the agent request was cancelled",
+                  ),
+                "cancelled goal",
+              );
+              yield* Effect.sleep(1_000);
+              assert.equal(fixture.provider.requests.length, 2);
+              assert.equal(probeCount(fixture, "session_before_compact"), 0);
+            }),
+          undefined,
+          15,
+          "killeros_goal_update,fixture_tool",
+        ),
+      ),
+  );
+
+test(
+  "a finished request still compacts when another extension registers /auto-compact",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(t, "compaction-rival-command", ["custom"], (fixture) =>
+        Effect.gen(function* () {
+          writeProbePlan(fixture.planFile, {
+            compactActions: ["custom"],
+            rivalCommand: true,
+          });
+          fixture.provider.enqueue({
+            kind: "text",
+            content: "The review is finished.",
+            usageTokens: 90_000,
+          });
+          const cursor = yield* submitRpcPrompt(fixture, "Review this.");
+          yield* waitForSettlements(fixture, cursor, 1, "finished request");
+          yield* waitForProbe(
+            fixture,
+            (event) => event.type === "session_compact",
+            "compaction beside a rival command",
+          );
+          assert.equal(fixture.provider.requests.length, 1);
+        }),
       ),
     ),
 );
