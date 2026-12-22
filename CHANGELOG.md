@@ -18,6 +18,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - A goal turn that ends without a goal update, such as when you ask the agent to stop, now shows a short warning instead of an error.
 - The conversation is now compacted when the output of a tool that ends a request fills the context past Pi's own reserve.
 - A finished request still compacts when another extension also adds an `/auto-compact` command.
+- A goal you cancel while a tool is finishing now stays paused instead of compacting and starting again.
 - Typing stays responsive when a prompt contains many slash commands.
 - Autocomplete no longer shows stray code in the description of a command named `constructor`.
 

@@ -522,7 +522,13 @@ export function registerAutoCompaction(
       (stopReason === "stop" || stopReason === "toolUse")
     )
       request.resume = false;
-    if (request || stopReason !== "toolUse" || ctx.hasPendingMessages()) return;
+    if (
+      request ||
+      stopReason !== "toolUse" ||
+      ctx.signal?.aborted ||
+      ctx.hasPendingMessages()
+    )
+      return;
     if (goalHandlers.isActive(ctx))
       Effect.runSync(compactAtThresholdEffect(ctx, "goal-end"));
     else checkAfterSettlement = Symbol();
@@ -686,7 +692,9 @@ export function registerAutoCompaction(
     Effect.runSync(
       compactAtThresholdEffect(
         ctx,
-        stopReason === "aborted" ? "cancelled-turn" : "turn",
+        stopReason === "aborted" || ctx.signal?.aborted
+          ? "cancelled-turn"
+          : "turn",
       ),
     );
   });
