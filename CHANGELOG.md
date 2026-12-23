@@ -4,6 +4,13 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Fixed
+
+- `/compact` no longer leaves a goal showing as active with nothing running when the agent has already recorded that turn's progress. The next goal turn now starts.
+- `/goal resume` during a compaction now starts the goal's next turn when the compaction ends, even if the compaction fails or is cancelled.
+- `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you send two edits, the newest one applies. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
+- Automatic compaction no longer stops working when the conversation is still above your threshold after a compaction. It compacts again once context grows by 10% of the context window.
+
 ## [4.3.1] - 2026-12-23
 
 ### Changed
