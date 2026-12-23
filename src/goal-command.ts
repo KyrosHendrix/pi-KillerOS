@@ -147,14 +147,18 @@ function goalPanelActions(
   return [{ label: "Clear goal", control: "clear" }];
 }
 
-function goalStatusSummary(state: GoalState, ctx: ExtensionContext): string {
+function goalStatusSummary(
+  state: GoalState,
+  ctx: ExtensionContext,
+  now: number,
+): string {
   const usedTokens = goalTokensUsed(ctx, state);
   const turns =
     state.maxTurns === undefined
       ? `${state.turns} turn${state.turns === 1 ? "" : "s"}`
       : `${state.turns}/${state.maxTurns} turns`;
   const lines = [
-    `Goal ${state.status} · ${turns} · ${formatTime(goalElapsedMilliseconds(state, Date.now()))} · ${formatTokens(usedTokens)} tokens`,
+    `Goal ${state.status} · ${turns} · ${formatTime(goalElapsedMilliseconds(state, now))} · ${formatTokens(usedTokens)} tokens`,
     state.objective,
   ];
   if (state.verification)
@@ -222,15 +226,16 @@ const showGoalStatusEffect = Effect.fnUntraced(function* (
     return;
   }
   const state = runtime.state;
+  const now = yield* Clock.currentTimeMillis;
   if (ctx.mode !== "tui") {
-    ctx.ui.notify(goalStatusSummary(state, ctx), "info");
+    ctx.ui.notify(goalStatusSummary(state, ctx, now), "info");
     return;
   }
   const actions = goalPanelActions(state.status);
   const selected = yield* Effect.tryPromise({
     try: () =>
       ctx.ui.select(
-        goalStatusSummary(state, ctx),
+        goalStatusSummary(state, ctx, now),
         actions.map((action) => action.label),
       ),
     catch: uiError,

@@ -131,6 +131,10 @@ function goalBranchEntries(ctx: ExtensionContext): GoalBranchEntries {
   );
 }
 
+function currentTimeMillis(): number {
+  return Effect.runSync(Clock.currentTimeMillis);
+}
+
 function parseGoalEntry(data: unknown): GoalState | undefined {
   const decoded = Schema.decodeUnknownOption(GoalEntryEnvelope)(data);
   if (Option.isNone(decoded) || decoded.value.state === null) return undefined;
@@ -141,7 +145,9 @@ function parseGoalEntry(data: unknown): GoalState | undefined {
     state.status === "active" &&
     state.activeStartedAt === undefined;
   return parseGoalState(
-    legacyActiveCheckpoint ? { ...state, activeStartedAt: Date.now() } : state,
+    legacyActiveCheckpoint
+      ? { ...state, activeStartedAt: currentTimeMillis() }
+      : state,
   );
 }
 
@@ -154,7 +160,7 @@ function restoreGoalState(ctx: ExtensionContext): GoalState | undefined {
     const restored = parseGoalEntry(entry.data);
     if (!restored) return undefined;
     if (restored.status === "active") {
-      return { ...restored, activeStartedAt: Date.now() };
+      return { ...restored, activeStartedAt: currentTimeMillis() };
     }
     if (restored.status === "paused") {
       const { resumeAfterManualCompaction: _resume, ...stateWithoutResume } =
@@ -903,7 +909,7 @@ function restoreGoalContext(
         customType: GOAL_TURN_TYPE,
         content: missing.join("\n\n"),
         display: false,
-        timestamp: Date.now(),
+        timestamp: currentTimeMillis(),
       },
       ...messages.slice(position),
     ],
@@ -1053,7 +1059,10 @@ export function registerGoalRuntime(
     rpcUi = undefined;
     runtime.lifecycleGeneration += 1;
     if (runtime.state?.status === "active") {
-      const checkpoint = checkpointActiveGoalState(runtime.state, Date.now());
+      const checkpoint = checkpointActiveGoalState(
+        runtime.state,
+        currentTimeMillis(),
+      );
       const persisted = Effect.runSyncExit(
         persistGoalStateEffect(pi, runtime, "checkpoint", checkpoint),
       );

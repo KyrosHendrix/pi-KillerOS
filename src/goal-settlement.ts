@@ -38,17 +38,24 @@ const deferUntilCompactionEndsEffect = (
   work: () => void,
 ): Effect.Effect<void> => {
   const { lifecycleGeneration, state } = runtime;
-  const attempt = (): void => {
-    if (
-      runtime.lifecycleGeneration !== lifecycleGeneration ||
-      runtime.state !== state
-    )
-      return;
-    const editWaits = runtime.continuationHeld !== undefined;
-    if (!editWaits && (ctx.signal !== undefined || ctx.isIdle())) work();
-    else setTimeout(attempt, IDLE_RETRY_MILLISECONDS);
-  };
-  return deferGoalTurnWorkEffect(attempt);
+  const runWhenReady = Effect.fnUntraced(function* () {
+    for (;;) {
+      if (
+        runtime.lifecycleGeneration !== lifecycleGeneration ||
+        runtime.state !== state
+      )
+        return;
+      const editWaits = runtime.continuationHeld !== undefined;
+      if (!editWaits && (ctx.signal !== undefined || ctx.isIdle())) {
+        work();
+        return;
+      }
+      yield* Effect.sleep(IDLE_RETRY_MILLISECONDS);
+    }
+  });
+  return deferGoalTurnWorkEffect(() => {
+    Effect.runFork(runWhenReady());
+  });
 };
 
 const continueGoalAfterCompactionEffect = (
