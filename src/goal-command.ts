@@ -51,24 +51,8 @@ class GoalUiError extends Schema.TaggedError<GoalUiError>()("GoalUiError", {
   cause: Schema.Defect(),
 }) {}
 
-class GoalWaitError extends Schema.TaggedError<GoalWaitError>()(
-  "GoalWaitError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
-
-class GoalVerificationError extends Schema.TaggedError<GoalVerificationError>()(
-  "GoalVerificationError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
-
-class GoalEditStateError extends Schema.TaggedError<GoalEditStateError>()(
-  "GoalEditStateError",
+class GoalCommandError extends Schema.TaggedError<GoalCommandError>()(
+  "GoalCommandError",
   {
     message: Schema.String,
     cause: Schema.Defect(),
@@ -79,24 +63,25 @@ function uiError(cause: unknown): GoalUiError {
   return new GoalUiError({ message: errorMessage(cause), cause });
 }
 
-function waitError(cause: unknown): GoalWaitError {
-  return new GoalWaitError({ message: errorMessage(cause), cause });
-}
-
-function verificationError(cause: unknown): GoalVerificationError {
-  return new GoalVerificationError({ message: errorMessage(cause), cause });
+function commandError(cause: unknown): GoalCommandError {
+  return new GoalCommandError({ message: errorMessage(cause), cause });
 }
 
 function inferVerification(objective: string, cwd: string) {
   return inferGoalVerificationEffect(objective, cwd).pipe(
     Effect.catchCause((cause) =>
-      Effect.fail(verificationError(Cause.squash(cause))),
+      Effect.fail(commandError(Cause.squash(cause))),
     ),
   );
 }
 
-function editStateError(cause: unknown): GoalEditStateError {
-  return new GoalEditStateError({ message: errorMessage(cause), cause });
+function waitForIdleEffect(
+  ctx: ExtensionCommandContext,
+): Effect.Effect<void, GoalCommandError> {
+  return Effect.tryPromise({
+    try: () => ctx.waitForIdle(),
+    catch: commandError,
+  });
 }
 
 type GoalCommandFailure =
@@ -104,13 +89,13 @@ type GoalCommandFailure =
   | GoalPersistenceError
   | GoalTransitionError;
 
+type GoalControl = "pause" | "resume" | "clear";
+
 type GoalCommand =
   | { kind: "status" }
   | { kind: "objective"; objective: string }
   | { kind: "edit"; objective: string }
-  | { kind: "pause" }
-  | { kind: "resume" }
-  | { kind: "clear" }
+  | { kind: GoalControl }
   | { kind: "invalid"; message: string };
 
 function parseGoalObjectiveText(
@@ -118,15 +103,12 @@ function parseGoalObjectiveText(
 ): Extract<GoalCommand, { kind: "objective" } | { kind: "invalid" }> {
   const objective = validateGoalObjective(input);
   if (objective) return { kind: "objective", objective };
-  if (safeTerminalText(input) !== input) {
-    return {
-      kind: "invalid",
-      message: "A goal objective contains unsupported content",
-    };
-  }
   return {
     kind: "invalid",
-    message: "A goal objective may not exceed 4,000 characters",
+    message:
+      safeTerminalText(input) === input
+        ? "A goal objective may not exceed 4,000 characters"
+        : "A goal objective contains unsupported content",
   };
 }
 
@@ -134,9 +116,8 @@ function parseGoalCommand(args: string): GoalCommand {
   const input = args.trim();
   if (!input) return { kind: "status" };
   const lowered = input.toLowerCase();
-  if (lowered === "pause") return { kind: "pause" };
-  if (lowered === "resume") return { kind: "resume" };
-  if (lowered === "clear") return { kind: "clear" };
+  if (lowered === "pause" || lowered === "resume" || lowered === "clear")
+    return { kind: lowered };
   if (lowered === "edit")
     return {
       kind: "invalid",
@@ -151,7 +132,7 @@ function parseGoalCommand(args: string): GoalCommand {
 
 function goalPanelActions(
   status: GoalStatus,
-): Array<{ label: string; control: "pause" | "resume" | "clear" }> {
+): Array<{ label: string; control: GoalControl }> {
   if (status === "active")
     return [
       { label: "Pause goal", control: "pause" },
@@ -175,23 +156,22 @@ function goalStatusSummary(state: GoalState, ctx: ExtensionContext): string {
   const lines = [
     `Goal ${state.status} · ${turns} · ${formatTime(goalElapsedMilliseconds(state, Date.now()))} · ${formatTokens(usedTokens)} tokens`,
     state.objective,
-    ...(state.verification === undefined
-      ? []
-      : [`Deliverable · ${state.verification.path}`]),
   ];
+  if (state.verification)
+    lines.push(`Deliverable · ${state.verification.path}`);
   const decision = state.turnDecision ?? state.lastDecision;
   if (decision?.kind === "continue") {
     lines.push(`Progress · model-reported on turn ${decision.turn}`);
     lines.push(`Next · ${decision.nextAction}`);
-  } else if (decision?.kind === "blocker-audit") {
-    lines.push(`Blocker audit · ${decision.streak}/3 on turn ${decision.turn}`);
-    lines.push(`Evidence · ${decision.evidence}`);
-  } else if (decision?.kind === "blocked") {
-    lines.push(`Evidence · ${decision.evidence}`);
-  } else if (decision?.kind === "complete") {
-    lines.push(
-      `Completion · ${decision.verification === "file" ? `verified file ${state.verification?.path ?? "deliverable"}` : "model-reported"}`,
-    );
+  } else if (decision) {
+    if (decision.kind === "blocker-audit")
+      lines.push(
+        `Blocker audit · ${decision.streak}/3 on turn ${decision.turn}`,
+      );
+    else if (decision.kind === "complete")
+      lines.push(
+        `Completion · ${decision.verification === "file" ? `verified file ${state.verification?.path ?? "deliverable"}` : "model-reported"}`,
+      );
     lines.push(`Evidence · ${decision.evidence}`);
   }
   if (state.status === "paused") {
@@ -231,9 +211,7 @@ interface GoalCommandScope {
 
 const showGoalStatusEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
-  rerun: (
-    control: "pause" | "resume" | "clear",
-  ) => Effect.Effect<void, GoalCommandFailure>,
+  rerun: (control: GoalControl) => Effect.Effect<void, GoalCommandFailure>,
 ): Effect.fn.Return<void, GoalCommandFailure> {
   const { runtime, ctx, ownsGoal } = scope;
   if (!runtime.state) {
@@ -272,6 +250,34 @@ const showGoalStatusEffect = Effect.fnUntraced(function* (
   yield* rerun(action.control);
 });
 
+function hasGoalRun(runtime: GoalRuntime): boolean {
+  return runtime.goalTurnInFlight || runtime.continuationScheduled;
+}
+
+const confirmGoalRunStoppedEffect = Effect.fnUntraced(function* (
+  { runtime, ctx }: GoalCommandScope,
+  shouldStop: boolean,
+  outcome: "cleared" | "paused",
+): Effect.fn.Return<boolean> {
+  const { lifecycleGeneration, commandEpoch, state } = runtime;
+  const stopped = yield* Effect.result(
+    stopGoalRunEffect(runtime, ctx, shouldStop),
+  );
+  if (
+    runtime.lifecycleGeneration !== lifecycleGeneration ||
+    runtime.commandEpoch !== commandEpoch ||
+    runtime.state !== state
+  )
+    return false;
+  if (Result.isSuccess(stopped)) return true;
+  reportError(
+    ctx,
+    `Goal ${outcome}, but the active goal turn could not be confirmed stopped`,
+    stopped.failure,
+  );
+  return false;
+});
+
 const clearGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
 ): Effect.fn.Return<void, GoalCommandFailure> {
@@ -280,44 +286,36 @@ const clearGoalEffect = Effect.fnUntraced(function* (
     ctx.ui.notify("No goal is set", "info");
     return;
   }
-  const shouldStopGoalRun =
-    runtime.goalTurnInFlight || runtime.continuationScheduled;
-  let saved = false;
+  const shouldStop = hasGoalRun(runtime);
   const cleared = yield* Effect.result(clearGoalStateEffect(pi, runtime));
-  if (Result.isSuccess(cleared)) {
-    saved = true;
-  } else if (runtime.state?.status === "active") {
+  if (Result.isFailure(cleared)) {
+    if (runtime.state.status !== "active") {
+      reportError(ctx, "Goal could not be cleared", cleared.failure);
+      return;
+    }
     yield* pauseFailedGoalEffect(
       pi,
       runtime,
       `the requested clear could not be saved: ${cleared.failure.message}`,
     );
-  } else {
-    reportError(ctx, "Goal could not be cleared", cleared.failure);
-    return;
   }
-  const stopped = yield* Effect.result(
-    stopGoalRunEffect(runtime, ctx, shouldStopGoalRun),
-  );
-  if (Result.isFailure(stopped)) {
-    reportError(
-      ctx,
-      saved
-        ? "Goal cleared, but the active goal turn could not be confirmed stopped"
-        : "Goal paused, but the active goal turn could not be confirmed stopped",
-      stopped.failure,
-    );
+  const saved = Result.isSuccess(cleared);
+  if (
+    !(yield* confirmGoalRunStoppedEffect(
+      scope,
+      shouldStop,
+      saved ? "cleared" : "paused",
+    ))
+  )
     return;
-  }
-  if (saved) {
-    if (ctx.mode !== "tui") ctx.ui.notify("Goal cleared", "info");
-  } else {
+  if (!saved) {
     ctx.ui.notify(
       "Goal paused: the requested clear could not be saved\nAutomatic continuation is stopped. Retry /goal clear to remove the goal.",
       "error",
     );
+  } else if (ctx.mode !== "tui") {
+    ctx.ui.notify("Goal cleared", "info");
   }
-  return;
 });
 
 const pauseGoalCommandEffect = Effect.fnUntraced(function* (
@@ -365,42 +363,27 @@ const pauseGoalCommandEffect = Effect.fnUntraced(function* (
     );
     return;
   }
-  const shouldStopGoalRun =
-    runtime.goalTurnInFlight || runtime.continuationScheduled;
-  let saved = false;
-  let failureReason: string | undefined;
+  const shouldStop = hasGoalRun(runtime);
   const transitioned = yield* Effect.result(
     transitionGoalEffect(pi, runtime, "pause", "paused"),
   );
-  if (Result.isSuccess(transitioned)) {
-    saved = true;
-  } else {
-    failureReason = safeTerminalText(
-      `the requested pause could not be saved: ${transitioned.failure.message}`,
-    );
+  const failureReason = Result.isFailure(transitioned)
+    ? safeTerminalText(
+        `the requested pause could not be saved: ${transitioned.failure.message}`,
+      )
+    : undefined;
+  if (failureReason !== undefined)
     yield* pauseFailedGoalEffect(pi, runtime, failureReason);
-  }
-  const stopped = yield* Effect.result(
-    stopGoalRunEffect(runtime, ctx, shouldStopGoalRun),
-  );
-  if (Result.isFailure(stopped)) {
-    reportError(
-      ctx,
-      "Goal paused, but the active goal turn could not be confirmed stopped",
-      stopped.failure,
-    );
+  if (!(yield* confirmGoalRunStoppedEffect(scope, shouldStop, "paused")))
     return;
-  }
-  if (saved) {
-    if (ctx.mode !== "tui")
-      ctx.ui.notify("Goal paused. Run /goal resume to continue.", "info");
-  } else {
+  if (failureReason !== undefined) {
     ctx.ui.notify(
       `Goal paused: ${failureReason}\nAutomatic continuation is stopped. If session storage is still unavailable, retry /goal pause after it recovers.`,
       "error",
     );
+  } else if (ctx.mode !== "tui") {
+    ctx.ui.notify("Goal paused. Run /goal resume to continue.", "info");
   }
-  return;
 });
 
 const resumeGoalCommandEffect = Effect.fnUntraced(function* (
@@ -434,7 +417,7 @@ const resumeGoalCommandEffect = Effect.fnUntraced(function* (
     ...(exhausted
       ? {
           maxTurns: Math.min(
-            Math.max(currentMax, runtime.state.turns) + DEFAULT_GOAL_MAX_TURNS,
+            runtime.state.turns + DEFAULT_GOAL_MAX_TURNS,
             GOAL_MAX_TURNS,
           ),
         }
@@ -458,7 +441,6 @@ const resumeGoalCommandEffect = Effect.fnUntraced(function* (
   if (Result.isFailure(resumed)) {
     reportError(ctx, "Goal could not be resumed", resumed.failure);
   }
-  return;
 });
 
 const COMPACTION_RETRY_MILLISECONDS = 10;
@@ -469,14 +451,11 @@ const prepareGoalEditEffect = Effect.fnUntraced(function* (
   ownsEdit: () => boolean,
 ): Effect.fn.Return<
   { verification: GoalFileVerification | undefined } | undefined,
-  GoalWaitError | GoalVerificationError
+  GoalCommandError
 > {
   const { runtime, ctx } = scope;
   for (;;) {
-    yield* Effect.tryPromise({
-      try: () => ctx.waitForIdle(),
-      catch: waitError,
-    });
+    yield* waitForIdleEffect(ctx);
     if (!ownsEdit()) return undefined;
     if (runtime.automaticCompaction?.outcome === "pending") {
       yield* Effect.sleep(COMPACTION_RETRY_MILLISECONDS);
@@ -490,6 +469,40 @@ const prepareGoalEditEffect = Effect.fnUntraced(function* (
     if (!ownsEdit()) return undefined;
     if (runtime.state === state && ctx.isIdle()) return { verification };
   }
+});
+
+const saveEditedGoalEffect = Effect.fnUntraced(function* (
+  { pi, runtime, ctx }: GoalCommandScope,
+  state: GoalState,
+  objective: string,
+  verification: GoalFileVerification | undefined,
+  keepsManualRecovery: boolean,
+): Effect.fn.Return<
+  void,
+  GoalCommandError | GoalPersistenceError | GoalTransitionError
+> {
+  const now = yield* Clock.currentTimeMillis;
+  const next = yield* Effect.try({
+    try: () =>
+      editGoalState(state, objective, verification, now, keepsManualRecovery),
+    catch: commandError,
+  });
+  yield* persistGoalStateEffect(pi, runtime, "edit", next);
+  endGoalTurn(runtime);
+  runtime.continuationScheduled = false;
+  if (next.status === "paused") {
+    if (ctx.mode !== "tui")
+      ctx.ui.notify(
+        next.resumeAfterManualCompaction === true
+          ? "Goal objective updated. The goal is paused. If /compact is running, KillerOS will continue the goal after Pi saves the summary. Otherwise, run /goal resume to continue."
+          : "Goal objective updated. The goal is paused; run /goal resume to continue.",
+        "info",
+      );
+    return;
+  }
+  const scheduled = yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
+  if (scheduled && ctx.mode !== "tui")
+    ctx.ui.notify("Goal objective updated.", "info");
 });
 
 const editGoalEffect = Effect.fnUntraced(function* (
@@ -506,20 +519,23 @@ const editGoalEffect = Effect.fnUntraced(function* (
   const ownsEdit = (): boolean =>
     runtime.lifecycleGeneration === generation &&
     runtime.continuationHeld === hold;
-  const prepared = yield* Effect.result(
+  const prepared = yield* Effect.exit(
     prepareGoalEditEffect(scope, objective, ownsEdit),
   );
   if (!ownsEdit()) return;
   releaseContinuationHold(pi, runtime, ctx, hold);
-  if (Result.isFailure(prepared)) {
-    reportError(ctx, "Goal objective could not be updated", prepared.failure);
+  if (Exit.isFailure(prepared)) {
+    reportError(
+      ctx,
+      "Goal objective could not be updated",
+      Cause.squash(prepared.cause),
+    );
     yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
     return;
   }
-  if (prepared.success === undefined) return;
-  const { verification } = prepared.success;
+  if (prepared.value === undefined) return;
   const state = runtime.state;
-  if (!state || (state.status !== "active" && state.status !== "paused")) {
+  if (state?.status !== "active" && state?.status !== "paused") {
     ctx.ui.notify(
       `Goal objective was not updated: the goal is ${state?.status ?? "cleared"}`,
       "warning",
@@ -527,55 +543,99 @@ const editGoalEffect = Effect.fnUntraced(function* (
     return;
   }
   const edited = yield* Effect.result(
-    Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      const next = yield* Effect.try({
-        try: () =>
-          editGoalState(
-            state,
-            objective,
-            verification,
-            now,
-            hold.keepsManualRecovery,
-          ),
-        catch: editStateError,
-      });
-      yield* persistGoalStateEffect(pi, runtime, "edit", next);
-      endGoalTurn(runtime);
-      runtime.continuationScheduled = false;
-      if (next.status === "paused") {
-        if (ctx.mode !== "tui")
-          ctx.ui.notify(
-            next.resumeAfterManualCompaction === true
-              ? "Goal objective updated. The goal is paused. If /compact is running, KillerOS will continue the goal after Pi saves the summary. Otherwise, run /goal resume to continue."
-              : "Goal objective updated. The goal is paused; run /goal resume to continue.",
-            "info",
-          );
-      } else {
-        const scheduled = yield* scheduleGoalContinuationEffect(
-          pi,
-          runtime,
-          ctx,
-        );
-        if (scheduled && ctx.mode !== "tui")
-          ctx.ui.notify("Goal objective updated.", "info");
-      }
-    }),
+    saveEditedGoalEffect(
+      scope,
+      state,
+      objective,
+      prepared.value.verification,
+      hold.keepsManualRecovery,
+    ),
   );
-  if (Result.isFailure(edited)) {
-    if (runtime.state?.status === "active") {
-      yield* pauseGoalAfterFailureEffect(
-        pi,
-        runtime,
-        ctx,
-        `Goal objective could not be updated: ${edited.failure.message}`,
-        "Automatic continuation is stopped. Retry /goal edit after session storage recovers.",
-      );
-    } else {
-      reportError(ctx, "Goal objective could not be updated", edited.failure);
-    }
+  if (Result.isSuccess(edited)) return;
+  if (runtime.state?.status === "active") {
+    yield* pauseGoalAfterFailureEffect(
+      pi,
+      runtime,
+      ctx,
+      `Goal objective could not be updated: ${edited.failure.message}`,
+      "Automatic continuation is stopped. Retry /goal edit after session storage recovers.",
+    );
+  } else {
+    reportError(ctx, "Goal objective could not be updated", edited.failure);
   }
-  return;
+});
+
+const saveNewGoalEffect = Effect.fnUntraced(function* (
+  { pi, runtime, ctx }: GoalCommandScope,
+  objective: string,
+  verification: GoalFileVerification | undefined,
+  unfinished: boolean,
+  hold: ContinuationHold,
+): Effect.fn.Return<void, GoalPersistenceError | GoalTransitionError> {
+  const now = yield* Clock.currentTimeMillis;
+  const state = createNewGoalState(
+    objective,
+    sumBranchTokens(ctx),
+    verification,
+    now,
+    { maxTurns: DEFAULT_GOAL_MAX_TURNS },
+  );
+  const replaced =
+    runtime.state !== undefined && runtime.state.status !== "complete";
+  yield* persistGoalStateEffect(
+    pi,
+    runtime,
+    replaced ? "replace" : "set",
+    state,
+  );
+  endGoalTurn(runtime);
+  runtime.continuationScheduled = false;
+  if (unfinished) runtime.automaticCompaction = undefined;
+  if (runtime.continuationHeld === hold) runtime.continuationHeld = undefined;
+  const scheduled = yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
+  if (scheduled && ctx.mode !== "tui") {
+    ctx.ui.notify(
+      `${replaced ? "Goal replaced" : "Goal started"}. Each turn must record continue, complete, or a blocker decision before another turn starts.`,
+      "info",
+    );
+  }
+});
+
+const startHeldGoalEffect = Effect.fnUntraced(function* (
+  scope: GoalCommandScope,
+  objective: string,
+  unfinished: boolean,
+  hold: ContinuationHold,
+): Effect.fn.Return<void, GoalCommandFailure> {
+  const { pi, runtime, ctx, ownsCommand } = scope;
+  const waited = yield* Effect.result(waitForIdleEffect(ctx));
+  if (!ownsCommand()) return;
+  if (Result.isFailure(waited)) {
+    reportError(ctx, "Goal could not wait for the active turn", waited.failure);
+    return;
+  }
+  const failureLabel = `Goal could not be ${unfinished ? "replaced" : "started"}`;
+  const inferred = yield* Effect.result(inferVerification(objective, ctx.cwd));
+  if (!ownsCommand()) return;
+  if (Result.isFailure(inferred)) {
+    reportError(ctx, failureLabel, inferred.failure);
+    return;
+  }
+  const created = yield* Effect.result(
+    saveNewGoalEffect(scope, objective, inferred.success, unfinished, hold),
+  );
+  if (Result.isSuccess(created)) return;
+  if (unfinished && runtime.state?.status === "active") {
+    yield* pauseGoalAfterFailureEffect(
+      pi,
+      runtime,
+      ctx,
+      `${failureLabel}: ${created.failure.message}`,
+      "Automatic continuation is stopped. Retry replacement after session storage recovers.",
+    );
+  } else {
+    reportError(ctx, failureLabel, created.failure);
+  }
 });
 
 const startGoalEffect = Effect.fnUntraced(function* (
@@ -583,7 +643,8 @@ const startGoalEffect = Effect.fnUntraced(function* (
   objective: string,
 ): Effect.fn.Return<void, GoalCommandFailure> {
   const { pi, runtime, ctx, generation, ownsCommand } = scope;
-  const unfinished = runtime.state && runtime.state.status !== "complete";
+  const unfinished =
+    runtime.state !== undefined && runtime.state.status !== "complete";
   if (unfinished) {
     if (!ctx.hasUI) {
       ctx.ui.notify(
@@ -605,109 +666,13 @@ const startGoalEffect = Effect.fnUntraced(function* (
 
   const hold: ContinuationHold = { keepsManualRecovery: false };
   runtime.continuationHeld = hold;
-  const body = Effect.gen(function* () {
-    const waitOutcome = yield* Effect.result(
-      Effect.tryPromise({
-        try: () => ctx.waitForIdle(),
-        catch: waitError,
-      }),
-    );
-    if (!ownsCommand()) return;
-    if (Result.isFailure(waitOutcome)) {
-      reportError(
-        ctx,
-        "Goal could not wait for the active turn",
-        waitOutcome.failure,
-      );
-      return;
-    }
-    const verificationOutcome = yield* Effect.result(
-      inferVerification(objective, ctx.cwd),
-    );
-    if (Result.isFailure(verificationOutcome)) {
-      if (!ownsCommand()) return;
-      if (!unfinished) {
-        reportError(
-          ctx,
-          "Goal could not be started",
-          verificationOutcome.failure,
-        );
-      } else {
-        reportError(
-          ctx,
-          "Goal could not be replaced",
-          verificationOutcome.failure,
-        );
-      }
-      return;
-    }
-    if (!ownsCommand()) return;
-    const verification = verificationOutcome.success;
-    const created = yield* Effect.result(
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const state = createNewGoalState(
-          objective,
-          sumBranchTokens(ctx),
-          verification,
-          now,
-          {
-            maxTurns: DEFAULT_GOAL_MAX_TURNS,
-          },
-        );
-        const replaced =
-          runtime.state !== undefined && runtime.state.status !== "complete";
-        yield* persistGoalStateEffect(
-          pi,
-          runtime,
-          replaced ? "replace" : "set",
-          state,
-        );
-        endGoalTurn(runtime);
-        runtime.continuationScheduled = false;
-        if (unfinished) runtime.automaticCompaction = undefined;
-        if (runtime.continuationHeld === hold)
-          runtime.continuationHeld = undefined;
-        const scheduled = yield* scheduleGoalContinuationEffect(
-          pi,
-          runtime,
-          ctx,
-        );
-        if (scheduled && ctx.mode !== "tui") {
-          ctx.ui.notify(
-            `${replaced ? "Goal replaced" : "Goal started"}. Each turn must record continue, complete, or a blocker decision before another turn starts.`,
-            "info",
-          );
-        }
-      }),
-    );
-    if (Result.isFailure(created)) {
-      if (!unfinished) {
-        reportError(ctx, "Goal could not be started", created.failure);
-      } else if (runtime.state?.status === "active") {
-        yield* pauseGoalAfterFailureEffect(
-          pi,
-          runtime,
-          ctx,
-          `Goal could not be replaced: ${created.failure.message}`,
-          "Automatic continuation is stopped. Retry replacement after session storage recovers.",
-        );
-      } else {
-        reportError(ctx, "Goal could not be replaced", created.failure);
-      }
-    }
-  });
-  const bodyExit = yield* Effect.exit(body);
+  const started = yield* Effect.exit(
+    startHeldGoalEffect(scope, objective, unfinished, hold),
+  );
   const released = releaseContinuationHold(pi, runtime, ctx, hold);
-  if (released && runtime.lifecycleGeneration === generation) {
-    const scheduled = yield* Effect.result(
-      scheduleGoalContinuationEffect(pi, runtime, ctx),
-    );
-    if (Result.isFailure(scheduled))
-      return yield* Effect.fail(scheduled.failure);
-  }
-  if (Exit.isFailure(bodyExit)) return yield* Effect.failCause(bodyExit.cause);
-  return;
+  if (released && runtime.lifecycleGeneration === generation)
+    yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
+  if (Exit.isFailure(started)) return yield* Effect.failCause(started.cause);
 });
 
 export function registerGoalCommand(
@@ -764,25 +729,19 @@ export function registerGoalCommand(
     };
     switch (command.kind) {
       case "status":
-        yield* showGoalStatusEffect(scope, (control) =>
+        return yield* showGoalStatusEffect(scope, (control) =>
           handleGoalCommandEffect(control, ctx),
         );
-        return;
       case "clear":
-        yield* clearGoalEffect(scope);
-        return;
+        return yield* clearGoalEffect(scope);
       case "pause":
-        yield* pauseGoalCommandEffect(scope);
-        return;
+        return yield* pauseGoalCommandEffect(scope);
       case "resume":
-        yield* resumeGoalCommandEffect(scope);
-        return;
+        return yield* resumeGoalCommandEffect(scope);
       case "edit":
-        yield* editGoalEffect(scope, command.objective);
-        return;
+        return yield* editGoalEffect(scope, command.objective);
       case "objective":
-        yield* startGoalEffect(scope, command.objective);
-        return;
+        return yield* startGoalEffect(scope, command.objective);
       default: {
         const unhandled: never = command;
         return unhandled;

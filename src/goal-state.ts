@@ -2,11 +2,10 @@ import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, open, type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { Effect, Option, Predicate, Schema } from "./effect.ts";
+import { Effect, Option, Schema } from "./effect.ts";
 import { sameFileIdentity } from "./file-identity.ts";
 import type {
   GoalBlockerAudit,
-  GoalContinueReport,
   GoalFileBaseline,
   GoalFileVerification,
   GoalPendingDecision,
@@ -14,7 +13,6 @@ import type {
   GoalStateCommon,
   GoalStatus,
   GoalTurnDecision,
-  GoalTurnPhase,
 } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { hasErrorCode } from "./errors.ts";
@@ -44,20 +42,10 @@ export interface GoalTransitionOptions {
   maxTurns?: number;
 }
 
-const GoalStatusSchema = Schema.Literals([
-  "active",
-  "paused",
-  "blocked",
-  "complete",
-]);
-const GoalTurnPhaseSchema = Schema.Literals([
-  "ready",
-  "in-flight",
-  "authorized",
-]);
 const IncrementableNaturalSchema = Schema.Natural.check(
   Schema.isLessThan(Number.MAX_SAFE_INTEGER),
 );
+const PositiveIntSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const FiniteNonNegativeSchema = Schema.Finite.check(
   Schema.isGreaterThanOrEqualTo(0),
 );
@@ -67,46 +55,26 @@ const BlockerKeySchema = Schema.String.check(
 const ContentHashSchema = Schema.String.check(
   Schema.isPattern(/^[a-f0-9]{64}$/u),
 );
-const MaxTurnsSchema = Schema.Int.check(
-  Schema.isGreaterThanOrEqualTo(1),
-  Schema.isLessThanOrEqualTo(GOAL_MAX_TURNS),
-);
+const isIncrementable = Schema.is(IncrementableNaturalSchema);
 
-function decodeNatural(value: unknown): number | undefined {
-  return Option.getOrUndefined(
-    Schema.decodeUnknownOption(Schema.Natural)(value),
-  );
+function advanceCounter(
+  value: number,
+  amount: number,
+  message: string,
+): number {
+  const next = value + amount;
+  if (!isIncrementable(next)) throw new Error(message);
+  return next;
 }
 
-function decodeIncrementable(value: unknown): number | undefined {
-  return Option.getOrUndefined(
-    Schema.decodeUnknownOption(IncrementableNaturalSchema)(value),
-  );
-}
-
-function decodeGoalStatus(value: unknown): GoalStatus | undefined {
-  return Option.getOrUndefined(
-    Schema.decodeUnknownOption(GoalStatusSchema)(value),
-  );
-}
-
-function decodeGoalTurnPhase(value: unknown): GoalTurnPhase | undefined {
-  return Option.getOrUndefined(
-    Schema.decodeUnknownOption(GoalTurnPhaseSchema)(value),
-  );
-}
-
-function decodeMaxTurns(value: unknown): number | undefined {
-  return Option.getOrUndefined(
-    Schema.decodeUnknownOption(MaxTurnsSchema)(value),
-  );
-}
-
-function addGoalMilliseconds(accumulated: number, interval: number): number {
-  const total = accumulated + interval;
-  if (decodeNatural(total) === undefined)
-    throw new Error("Goal active duration exceeds the safe integer range");
-  return total;
+function omitUndefined<T extends object>(value: T): T {
+  let defined: T | undefined;
+  for (const key in value) {
+    if (value[key] !== undefined) continue;
+    defined ??= { ...value };
+    delete defined[key];
+  }
+  return defined ?? value;
 }
 
 function codePointCount(value: string): number {
@@ -115,83 +83,66 @@ function codePointCount(value: string): number {
   return length;
 }
 
-function persistedTextSchema(limit: number, required = true) {
+function fitsCodePoints(value: string, limit: number): boolean {
+  return (
+    value.length <= limit ||
+    (value.length <= limit * 2 && codePointCount(value) <= limit)
+  );
+}
+
+function persistedTextSchema(limit: number) {
   return Schema.String.check(
-    Schema.makeFilter<string>((value) =>
-      (required ? Boolean(value.trim()) : true) &&
-      value === value.trim() &&
-      safeTerminalText(value) === value &&
-      codePointCount(value) <= limit
-        ? undefined
-        : "invalid persisted text",
+    Schema.makeFilter<string>(
+      (value) =>
+        value === value.trim() &&
+        fitsCodePoints(value, limit) &&
+        safeTerminalText(value) === value,
     ),
   );
 }
 
-const PersistedEvidenceSchema = persistedTextSchema(GOAL_EVIDENCE_LIMIT);
-const PersistedResultSchema = persistedTextSchema(GOAL_EVIDENCE_LIMIT, false);
-const PersistedPathSchema = persistedTextSchema(GOAL_OBJECTIVE_LIMIT);
-const ObjectiveSchema = Schema.String.check(
-  Schema.makeFilter<string>((value) =>
-    Boolean(value.trim()) &&
-    safeTerminalText(value) === value &&
-    codePointCount(value.trim()) <= GOAL_OBJECTIVE_LIMIT
-      ? undefined
-      : "invalid objective",
-  ),
+const PersistedResultSchema = persistedTextSchema(GOAL_EVIDENCE_LIMIT);
+const PersistedEvidenceSchema = PersistedResultSchema.check(
+  Schema.isNonEmpty(),
 );
-
-function decodePersistedText(
-  schema: ReturnType<typeof persistedTextSchema>,
-  value: unknown,
-): string | undefined {
-  return Option.getOrUndefined(Schema.decodeUnknownOption(schema)(value));
-}
+const ObjectiveSchema = Schema.String.check(
+  Schema.makeFilter<string>((value) => {
+    const objective = value.trim();
+    return (
+      objective !== "" &&
+      fitsCodePoints(objective, GOAL_OBJECTIVE_LIMIT) &&
+      safeTerminalText(value) === value
+    );
+  }),
+);
 
 export function normalizeGoalText(
   value: string,
   limit: number,
   label: string,
 ): string {
-  if (codePointCount(value) > limit)
+  if (!fitsCodePoints(value, limit))
     throw new Error(`${label} must not exceed ${limit} characters`);
   const normalized = safeTerminalText(value).trim();
   if (!normalized) throw new Error(`${label} must not be empty`);
-  if (codePointCount(normalized) > limit)
-    throw new Error(`${label} must not exceed ${limit} characters`);
   return normalized;
 }
 
-const ContinueDecisionSchema = Schema.Struct({
-  kind: Schema.Literal("continue"),
-  turn: Schema.Int,
+const ContinueReportSchema = Schema.Struct({
+  turn: PositiveIntSchema,
   evidence: PersistedEvidenceSchema,
   nextAction: PersistedEvidenceSchema,
 });
-const ContinueReportSchema = Schema.Struct({
-  turn: Schema.Int,
-  evidence: PersistedEvidenceSchema,
-  nextAction: PersistedEvidenceSchema,
+const ContinueDecisionSchema = Schema.Struct({
+  kind: Schema.Literal("continue"),
+  ...ContinueReportSchema.fields,
 });
 const BlockerAuditDecisionSchema = Schema.Struct({
   kind: Schema.Literal("blocker-audit"),
-  turn: Schema.Int,
+  turn: PositiveIntSchema,
   blockerKey: BlockerKeySchema,
-  streak: Schema.Int,
+  streak: Schema.Literals([1, 2]),
   evidence: PersistedEvidenceSchema,
-});
-const BlockedDecisionSchema = Schema.Struct({
-  kind: Schema.Literal("blocked"),
-  turn: Schema.Int,
-  blockerKey: BlockerKeySchema,
-  streak: Schema.Int,
-  evidence: PersistedEvidenceSchema,
-});
-const CompleteDecisionSchema = Schema.Struct({
-  kind: Schema.Literal("complete"),
-  turn: Schema.Int,
-  evidence: PersistedEvidenceSchema,
-  verification: Schema.Literals(["file", "model-reported"]),
 });
 const PendingDecisionSchema = Schema.Union([
   ContinueDecisionSchema,
@@ -200,69 +151,20 @@ const PendingDecisionSchema = Schema.Union([
 const TurnDecisionSchema = Schema.Union([
   ContinueDecisionSchema,
   BlockerAuditDecisionSchema,
-  BlockedDecisionSchema,
-  CompleteDecisionSchema,
+  Schema.Struct({
+    kind: Schema.Literal("blocked"),
+    turn: PositiveIntSchema,
+    blockerKey: BlockerKeySchema,
+    streak: Schema.Literal(3),
+    evidence: PersistedEvidenceSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("complete"),
+    turn: PositiveIntSchema,
+    evidence: PersistedEvidenceSchema,
+    verification: Schema.Literals(["file", "model-reported"]),
+  }),
 ]);
-
-function turnInRange(turn: number, turns: number): boolean {
-  return turn >= 1 && turn <= turns;
-}
-
-function decodeContinueReport(
-  value: unknown,
-  turns: number,
-): GoalContinueReport | undefined {
-  const decoded = Option.getOrUndefined(
-    Schema.decodeUnknownOption(ContinueReportSchema)(value),
-  );
-  if (decoded === undefined || !turnInRange(decoded.turn, turns))
-    return undefined;
-  return decoded;
-}
-
-function decodePendingDecision(
-  value: unknown,
-  turns: number,
-): GoalPendingDecision | undefined {
-  const decoded = Option.getOrUndefined(
-    Schema.decodeUnknownOption(PendingDecisionSchema)(value),
-  );
-  if (decoded === undefined || !turnInRange(decoded.turn, turns))
-    return undefined;
-  if (
-    decoded.kind === "blocker-audit" &&
-    !(decoded.streak >= 1 && decoded.streak < 3)
-  )
-    return undefined;
-  return decoded;
-}
-
-function decodeTurnDecision(
-  value: unknown,
-  turns: number,
-): GoalTurnDecision | undefined {
-  const decoded = Option.getOrUndefined(
-    Schema.decodeUnknownOption(TurnDecisionSchema)(value),
-  );
-  if (decoded === undefined || !turnInRange(decoded.turn, turns))
-    return undefined;
-  if (
-    decoded.kind === "blocker-audit" &&
-    !(decoded.streak >= 1 && decoded.streak < 3)
-  )
-    return undefined;
-  if (decoded.kind === "blocked") {
-    if (decoded.streak !== 3) return undefined;
-    return {
-      kind: "blocked",
-      turn: decoded.turn,
-      blockerKey: decoded.blockerKey,
-      streak: 3,
-      evidence: decoded.evidence,
-    };
-  }
-  return decoded;
-}
 
 const GoalFileBaselineSchema = Schema.Union([
   Schema.Struct({
@@ -281,31 +183,31 @@ const GoalFileBaselineSchema = Schema.Union([
   }),
 ]);
 
+const URL_PREFIX_PATTERN = /^(?:https?|file):\/\//iu;
+const TRAILING_SEPARATOR_PATTERN = /[\\/]$/u;
+const CONTROL_CHARACTER_PATTERN = /\p{Cc}/u;
+const CLOSING_BRACKETS = new Map([
+  [")", "("],
+  ["]", "["],
+  ["}", "{"],
+]);
+
 function isAbsoluteFilePath(value: string): boolean {
-  if (!value || /^(?:https?|file):\/\//iu.test(value) || /[\\\/]$/u.test(value))
-    return false;
-  return path.isAbsolute(value) || path.win32.isAbsolute(value);
+  return (
+    path.win32.isAbsolute(value) &&
+    !URL_PREFIX_PATTERN.test(value) &&
+    !TRAILING_SEPARATOR_PATTERN.test(value)
+  );
 }
 
 function stripUnquotedPathPunctuation(value: string): string {
   let stripped = value;
   while (true) {
-    const withoutMarks = stripped.replace(/[.,;:!?]+$/u, "");
-    if (withoutMarks !== stripped) {
-      stripped = withoutMarks;
-      continue;
-    }
+    stripped = stripped.replace(/[.,;:!?]+$/u, "");
     const closer = stripped.at(-1);
-    const opener =
-      closer === ")"
-        ? "("
-        : closer === "]"
-          ? "["
-          : closer === "}"
-            ? "{"
-            : undefined;
+    if (closer === undefined) return stripped;
+    const opener = CLOSING_BRACKETS.get(closer);
     if (
-      closer === undefined ||
       opener === undefined ||
       stripped.split(closer).length <= stripped.split(opener).length
     )
@@ -314,291 +216,100 @@ function stripUnquotedPathPunctuation(value: string): string {
   }
 }
 
-const GoalFileVerificationSchema = Schema.Struct({
-  kind: Schema.Literal("file"),
-  path: PersistedPathSchema,
-  baseline: GoalFileBaselineSchema,
+const SavedGoalSchema = Schema.Struct({
+  version: Schema.Literal(GOAL_VERSION),
+  revision: IncrementableNaturalSchema.check(Schema.isGreaterThanOrEqualTo(1)),
+  objective: ObjectiveSchema,
+  createdAt: Schema.Natural,
+  updatedAt: Schema.Natural,
+  activeMilliseconds: IncrementableNaturalSchema,
+  turns: IncrementableNaturalSchema,
+  blockedAuditStartTurn: Schema.optional(Schema.Natural),
+  baselineTokens: Schema.Natural,
+  verification: Schema.optional(
+    Schema.Struct({
+      kind: Schema.Literal("file"),
+      path: persistedTextSchema(GOAL_OBJECTIVE_LIMIT).check(
+        Schema.makeFilter<string>(isAbsoluteFilePath),
+      ),
+      baseline: GoalFileBaselineSchema,
+    }),
+  ),
+  maxTurns: Schema.optional(
+    PositiveIntSchema.check(Schema.isLessThanOrEqualTo(GOAL_MAX_TURNS)),
+  ),
+  turnPhase: Schema.optional(
+    Schema.Literals(["ready", "in-flight", "authorized"]),
+  ),
+  turnDecision: Schema.optional(PendingDecisionSchema),
+  lastDecision: Schema.optional(TurnDecisionSchema),
+  lastContinueReport: Schema.optional(ContinueReportSchema),
+  stopReason: Schema.optional(PersistedEvidenceSchema),
+  status: Schema.Literals(["active", "paused", "blocked", "complete"]),
+  activeStartedAt: Schema.optional(Schema.Natural),
+  result: Schema.optional(PersistedResultSchema),
+  blockerAudit: Schema.optional(
+    Schema.Struct({
+      key: BlockerKeySchema,
+      streak: Schema.Literals([1, 2, 3]),
+      lastTurn: PositiveIntSchema,
+      evidence: Schema.optional(PersistedEvidenceSchema),
+    }),
+  ),
+  resumeAfterManualCompaction: Schema.optional(Schema.Literal(true)),
 });
+type SavedGoal = typeof SavedGoalSchema.Type;
+const decodeSavedGoal = Schema.decodeUnknownOption(SavedGoalSchema);
 
-function decodeGoalFileVerification(
-  value: unknown,
-): GoalFileVerification | undefined {
-  const decoded = Option.getOrUndefined(
-    Schema.decodeUnknownOption(GoalFileVerificationSchema)(value),
+function hasConsistentTurns(saved: SavedGoal): boolean {
+  const { turns, turnPhase, turnDecision } = saved;
+  return (
+    (saved.blockedAuditStartTurn ?? 0) <= turns &&
+    (saved.blockerAudit?.lastTurn ?? 0) <= turns &&
+    (saved.lastDecision?.turn ?? 0) <= turns &&
+    (saved.lastContinueReport?.turn ?? 0) <= turns &&
+    (turnDecision === undefined || turnDecision.turn === turns) &&
+    (turnPhase === "authorized") === (turnDecision !== undefined)
   );
-  if (decoded === undefined || !isAbsoluteFilePath(decoded.path))
-    return undefined;
-  return decoded;
 }
 
-const GoalBlockerAuditSchema = Schema.Struct({
-  key: BlockerKeySchema,
-  streak: Schema.Int,
-  lastTurn: Schema.Int,
-  evidence: Schema.optional(PersistedEvidenceSchema),
-});
-
-function decodeGoalBlockerAudit(
-  value: unknown,
-  turns: number,
-  status: GoalStatus,
-): GoalBlockerAudit | undefined {
-  const decoded = Option.getOrUndefined(
-    Schema.decodeUnknownOption(GoalBlockerAuditSchema)(value),
-  );
+function hasConsistentStatus(saved: SavedGoal): saved is SavedGoal & GoalState {
+  const { status, lastDecision, blockerAudit } = saved;
   if (
-    decoded === undefined ||
-    decoded.streak < 1 ||
-    decoded.streak > 3 ||
-    decoded.lastTurn < 1 ||
-    decoded.lastTurn > turns
+    (status === "active") !== (saved.activeStartedAt !== undefined) ||
+    (status !== "paused" &&
+      (saved.stopReason !== undefined ||
+        saved.resumeAfterManualCompaction !== undefined)) ||
+    ((status === "blocked" || status === "complete") &&
+      (saved.turnPhase !== undefined || saved.result === undefined)) ||
+    (blockerAudit !== undefined &&
+      (status === "complete" ||
+        (blockerAudit.streak === 3) !== (status === "blocked")))
   )
-    return undefined;
-  if (status === "complete") return undefined;
-  return status === "blocked"
-    ? decoded.streak === 3
-      ? decoded
-      : undefined
-    : decoded.streak < 3
-      ? decoded
-      : undefined;
+    return false;
+  if (lastDecision?.kind === "blocked") return status === "blocked";
+  if (lastDecision?.kind === "complete")
+    return (
+      status === "complete" &&
+      (lastDecision.verification === "file") ===
+        (saved.verification !== undefined)
+    );
+  return true;
 }
 
 export function parseGoalState(value: unknown): GoalState | undefined {
-  if (!Predicate.isObject(value)) return undefined;
-  const {
-    version,
-    revision,
-    objective,
-    status,
-    createdAt,
-    updatedAt,
-    activeMilliseconds,
-    activeStartedAt,
-    turns,
-    blockedAuditStartTurn,
-    baselineTokens,
-    result,
-    resumeAfterManualCompaction,
-    blockerAudit,
-    verification,
-    maxTurns,
-    turnPhase,
-    turnDecision,
-    lastDecision,
-    lastContinueReport,
-    stopReason,
-  } = value;
-  if (version !== GOAL_VERSION) return undefined;
-  const revisionDecoded = decodeIncrementable(revision);
-  if (revisionDecoded === undefined || revisionDecoded < 1) return undefined;
-  const objectiveDecoded = Option.getOrUndefined(
-    Schema.decodeUnknownOption(ObjectiveSchema)(objective),
-  );
-  if (objectiveDecoded === undefined) return undefined;
-  const statusDecoded = decodeGoalStatus(status);
-  if (statusDecoded === undefined) return undefined;
-  const createdAtDecoded = decodeNatural(createdAt);
-  if (createdAtDecoded === undefined) return undefined;
-  const updatedAtDecoded = decodeNatural(updatedAt);
-  if (updatedAtDecoded === undefined) return undefined;
-  const activeMillisecondsDecoded = decodeIncrementable(activeMilliseconds);
-  if (activeMillisecondsDecoded === undefined) return undefined;
-  const turnsDecoded = decodeIncrementable(turns);
-  if (turnsDecoded === undefined) return undefined;
-  const blockedAuditStartTurnDecoded =
-    blockedAuditStartTurn === undefined
-      ? undefined
-      : decodeNatural(blockedAuditStartTurn);
+  const saved = Option.getOrUndefined(decodeSavedGoal(value));
   if (
-    blockedAuditStartTurn !== undefined &&
-    (blockedAuditStartTurnDecoded === undefined ||
-      blockedAuditStartTurnDecoded > turnsDecoded)
+    saved === undefined ||
+    !hasConsistentTurns(saved) ||
+    !hasConsistentStatus(saved)
   )
     return undefined;
-  const baselineTokensDecoded = decodeNatural(baselineTokens);
-  if (baselineTokensDecoded === undefined) return undefined;
-  const resultDecoded =
-    result === undefined
-      ? undefined
-      : decodePersistedText(PersistedResultSchema, result);
-  if (result !== undefined && resultDecoded === undefined) return undefined;
-  const verificationDecoded =
-    verification === undefined
-      ? undefined
-      : decodeGoalFileVerification(verification);
-  if (verification !== undefined && verificationDecoded === undefined)
-    return undefined;
-  const maxTurnsDecoded =
-    maxTurns === undefined ? undefined : decodeMaxTurns(maxTurns);
-  if (maxTurns !== undefined && maxTurnsDecoded === undefined) return undefined;
-  if (
-    resumeAfterManualCompaction !== undefined &&
-    resumeAfterManualCompaction !== true
-  )
-    return undefined;
-  const resumeAfterManualCompactionDecoded: true | undefined =
-    resumeAfterManualCompaction === true ? true : undefined;
-  const blockerAuditDecoded =
-    blockerAudit === undefined
-      ? undefined
-      : decodeGoalBlockerAudit(blockerAudit, turnsDecoded, statusDecoded);
-  if (blockerAudit !== undefined && blockerAuditDecoded === undefined)
-    return undefined;
-  const turnPhaseDecoded =
-    turnPhase === undefined ? undefined : decodeGoalTurnPhase(turnPhase);
-  if (turnPhase !== undefined && turnPhaseDecoded === undefined)
-    return undefined;
-  const pendingDecoded =
-    turnDecision === undefined
-      ? undefined
-      : decodePendingDecision(turnDecision, turnsDecoded);
-  if (turnDecision !== undefined && pendingDecoded === undefined)
-    return undefined;
-  const lastDecisionDecoded =
-    lastDecision === undefined
-      ? undefined
-      : decodeTurnDecision(lastDecision, turnsDecoded);
-  if (lastDecision !== undefined && lastDecisionDecoded === undefined)
-    return undefined;
-  const lastContinueReportDecoded =
-    lastContinueReport === undefined
-      ? undefined
-      : decodeContinueReport(lastContinueReport, turnsDecoded);
-  if (
-    lastContinueReport !== undefined &&
-    lastContinueReportDecoded === undefined
-  )
-    return undefined;
-  const stopReasonDecoded =
-    stopReason === undefined
-      ? undefined
-      : decodePersistedText(PersistedEvidenceSchema, stopReason);
-  if (stopReason !== undefined && stopReasonDecoded === undefined)
-    return undefined;
-
-  const pending = pendingDecoded;
-  if (pending !== undefined && pending.turn !== turnsDecoded) return undefined;
-  if (lastDecisionDecoded !== undefined) {
-    if (lastDecisionDecoded.kind === "complete") {
-      if (statusDecoded !== "complete") return undefined;
-      if (
-        (lastDecisionDecoded.verification === "file") !==
-        (verificationDecoded !== undefined)
-      )
-        return undefined;
-    }
-    if (lastDecisionDecoded.kind === "blocked" && statusDecoded !== "blocked")
-      return undefined;
-  }
-  if (pending !== undefined && turnPhaseDecoded !== "authorized")
-    return undefined;
-  if (turnPhaseDecoded === "authorized" && pending === undefined)
-    return undefined;
-  if (turnPhaseDecoded === "ready" && pending !== undefined) return undefined;
-  if (
-    statusDecoded === "complete" &&
-    (turnPhaseDecoded !== undefined || pending !== undefined)
-  )
-    return undefined;
-  if (
-    statusDecoded === "blocked" &&
-    (turnPhaseDecoded !== undefined || pending !== undefined)
-  )
-    return undefined;
-  if (
-    statusDecoded === "paused" &&
-    turnPhaseDecoded === "ready" &&
-    pending !== undefined
-  )
-    return undefined;
-  if (stopReasonDecoded !== undefined && statusDecoded !== "paused")
-    return undefined;
-
-  const common: GoalStateCommon = {
-    version: GOAL_VERSION,
-    revision: revisionDecoded,
-    objective: objectiveDecoded.trim(),
-    createdAt: createdAtDecoded,
-    updatedAt: updatedAtDecoded,
-    activeMilliseconds: activeMillisecondsDecoded,
-    turns: turnsDecoded,
-    blockedAuditStartTurn: blockedAuditStartTurnDecoded ?? 0,
-    baselineTokens: baselineTokensDecoded,
-    ...(verificationDecoded === undefined
-      ? {}
-      : { verification: verificationDecoded }),
-    ...(maxTurnsDecoded === undefined ? {} : { maxTurns: maxTurnsDecoded }),
-    ...(turnPhaseDecoded === undefined ? {} : { turnPhase: turnPhaseDecoded }),
-    ...(pending === undefined ? {} : { turnDecision: pending }),
-    ...(lastDecisionDecoded === undefined
-      ? {}
-      : { lastDecision: lastDecisionDecoded }),
-    ...(lastContinueReportDecoded === undefined
-      ? {}
-      : { lastContinueReport: lastContinueReportDecoded }),
-    ...(stopReasonDecoded === undefined
-      ? {}
-      : { stopReason: stopReasonDecoded }),
-  };
-  switch (statusDecoded) {
-    case "active": {
-      const activeStartedAtDecoded = decodeNatural(activeStartedAt);
-      if (
-        activeStartedAtDecoded === undefined ||
-        resumeAfterManualCompaction !== undefined
-      )
-        return undefined;
-      return {
-        ...common,
-        status: statusDecoded,
-        activeStartedAt: activeStartedAtDecoded,
-        ...(resultDecoded === undefined ? {} : { result: resultDecoded }),
-        ...(blockerAuditDecoded === undefined
-          ? {}
-          : { blockerAudit: blockerAuditDecoded }),
-      };
-    }
-    case "paused":
-      if (activeStartedAt !== undefined) return undefined;
-      return {
-        ...common,
-        status: statusDecoded,
-        ...(resultDecoded === undefined ? {} : { result: resultDecoded }),
-        ...(blockerAuditDecoded === undefined
-          ? {}
-          : { blockerAudit: blockerAuditDecoded }),
-        ...(resumeAfterManualCompactionDecoded === undefined
-          ? {}
-          : {
-              resumeAfterManualCompaction: resumeAfterManualCompactionDecoded,
-            }),
-      };
-    case "blocked":
-      if (
-        activeStartedAt !== undefined ||
-        resumeAfterManualCompaction !== undefined ||
-        resultDecoded === undefined
-      )
-        return undefined;
-      return {
-        ...common,
-        status: statusDecoded,
-        result: resultDecoded,
-        ...(blockerAuditDecoded === undefined
-          ? {}
-          : { blockerAudit: blockerAuditDecoded }),
-      };
-    case "complete":
-      if (
-        activeStartedAt !== undefined ||
-        resumeAfterManualCompaction !== undefined ||
-        resultDecoded === undefined ||
-        blockerAudit !== undefined
-      )
-        return undefined;
-      return { ...common, status: statusDecoded, result: resultDecoded };
-  }
+  return omitUndefined({
+    ...saved,
+    objective: saved.objective.trim(),
+    blockedAuditStartTurn: saved.blockedAuditStartTurn ?? 0,
+  });
 }
 
 class GoalDeliverableChangedError extends Schema.TaggedError<GoalDeliverableChangedError>()(
@@ -616,20 +327,12 @@ class GoalFileError extends Schema.TaggedError<GoalFileError>()(
   },
 ) {}
 
-class GoalFileMissingError extends Schema.TaggedError<GoalFileMissingError>()(
-  "GoalFileMissingError",
-  {},
-) {}
-
 class GoalVerificationError extends Schema.TaggedError<GoalVerificationError>()(
   "GoalVerificationError",
   {
     message: Schema.String,
   },
 ) {}
-
-const GOAL_DELIVERABLE_CHANGED_MESSAGE =
-  "Goal deliverable changed while it was being inspected";
 
 function goalFileError(cause: unknown): GoalFileError {
   return new GoalFileError({
@@ -640,7 +343,7 @@ function goalFileError(cause: unknown): GoalFileError {
 
 function changedError(): GoalDeliverableChangedError {
   return new GoalDeliverableChangedError({
-    message: GOAL_DELIVERABLE_CHANGED_MESSAGE,
+    message: "Goal deliverable changed while it was being inspected",
   });
 }
 
@@ -657,7 +360,7 @@ const snapshotHandleEffect = Effect.fnUntraced(function* (
 ): Effect.fn.Return<BigIntStats, GoalFileError> {
   return yield* Effect.tryPromise({
     try: () => handle.stat({ bigint: true }),
-    catch: (cause) => goalFileError(cause),
+    catch: goalFileError,
   });
 });
 
@@ -679,7 +382,7 @@ const hashFileEffect = Effect.fnUntraced(function* (
     const length = Math.min(buffer.length, size - position);
     const { bytesRead } = yield* Effect.tryPromise({
       try: () => handle.read(buffer, 0, length, position),
-      catch: (cause) => goalFileError(cause),
+      catch: goalFileError,
     });
     if (bytesRead === 0) return yield* changedError();
     hash.update(buffer.subarray(0, bytesRead));
@@ -698,14 +401,15 @@ const captureGoalFileBaselineEffect = Effect.fnUntraced(function* (
   GoalFileBaseline,
   GoalDeliverableChangedError | GoalFileError
 > {
-  const inspected: BigIntStats | undefined = yield* Effect.tryPromise({
+  const inspected = yield* Effect.tryPromise({
     try: () => lstat(filePath, { bigint: true }),
-    catch: (cause) =>
-      hasErrorCode(cause, "ENOENT")
-        ? new GoalFileMissingError({})
-        : goalFileError(cause),
+    catch: goalFileError,
   }).pipe(
-    Effect.catchTag("GoalFileMissingError", () => Effect.succeed(undefined)),
+    Effect.catchTag("GoalFileError", (error) =>
+      hasErrorCode(error.cause, "ENOENT")
+        ? Effect.succeed(undefined)
+        : Effect.fail(error),
+    ),
   );
   if (inspected === undefined) return { exists: false };
   const size = Number(inspected.size);
@@ -719,7 +423,7 @@ const captureGoalFileBaselineEffect = Effect.fnUntraced(function* (
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise({
       try: () => open(filePath, "r"),
-      catch: (cause) => goalFileError(cause),
+      catch: goalFileError,
     }),
     (handle) =>
       Effect.gen(function* () {
@@ -751,26 +455,28 @@ const GOAL_LIST_FILE_PATTERN =
 const GOAL_RELATIVE_FILE_PATTERN =
   /(?:^|[\s"'`(\[{,;])((?:\.{1,2}[\\/])*[A-Za-z0-9_][A-Za-z0-9_.-]*(?:[\\/][A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,12})\b/gu;
 
-function isQuotedGoalFileMention(raw: string): boolean {
-  const value = raw.trim();
-  if (
-    !value ||
-    /\p{Cc}/u.test(value) ||
-    /^(?:https?|file):\/\//iu.test(value) ||
-    /[\\/]$/u.test(value)
-  )
-    return false;
-  return /[\/\\.:]/u.test(value);
+const GOAL_DESTINATION_PATTERN =
+  /\b(?:create|write|save|generate)\b[^\r\n]{0,160}?\b(?:file|document|markdown|report|spreadsheet|presentation|image)\b\s+(?:to|at|as|destination(?:\s+is)?|output(?:\s+(?:to|at))?)\b\s*(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([A-Za-z]:\\[^\s,;]+|\/[^\s,;]+))/giu;
+const GOAL_DIRECT_PATTERN =
+  /\b(?:create|update|edit|fix|refactor|migrate)\s+(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/giu;
+
+function quotedText(match: RegExpExecArray): string | undefined {
+  return match[1] ?? match[2] ?? match[3];
 }
 
-function isPathShapedGoalCandidate(raw: string): boolean {
-  if (/\p{Cc}/u.test(raw)) return false;
+function isQuotedGoalFileMention(raw: string): boolean {
   const value = raw.trim();
-  if (!value || /[\\\/]$/u.test(value)) return false;
-  if (path.isAbsolute(value) || path.win32.isAbsolute(value)) return true;
-  if (URL.canParse(value)) return false;
   return (
-    /[\\\/]/u.test(value) ||
+    /[\\/.:]/u.test(value) &&
+    !URL_PREFIX_PATTERN.test(value) &&
+    !TRAILING_SEPARATOR_PATTERN.test(value)
+  );
+}
+
+function isPathShapedGoalCandidate(value: string): boolean {
+  if (TRAILING_SEPARATOR_PATTERN.test(value)) return false;
+  return (
+    /[\\/]/u.test(value) ||
     (value.startsWith(".") && value !== "." && value !== "..") ||
     /\.[A-Za-z0-9]{1,12}$/u.test(value)
   );
@@ -785,7 +491,7 @@ function goalPathIdentity(filePath: string): string {
 }
 
 function absoluteGoalFilePath(value: string, cwd: string): string {
-  if (path.isAbsolute(value) || path.win32.isAbsolute(value)) return value;
+  if (path.win32.isAbsolute(value)) return value;
   const nativePath = value.replaceAll("/", "\\");
   return nativePath.split(path.sep).includes("..")
     ? `${path.resolve(cwd)}${path.sep}${nativePath}`
@@ -799,7 +505,11 @@ function normalizeGoalFileMention(
 ): string | undefined {
   const trimmed = raw.trim();
   const value = quoted ? trimmed : stripUnquotedPathPunctuation(trimmed);
-  if (!value || /\p{Cc}/u.test(value) || (!quoted && /\s/u.test(value)))
+  if (
+    !value ||
+    CONTROL_CHARACTER_PATTERN.test(value) ||
+    (!quoted && /\s/u.test(value))
+  )
     return undefined;
   const absolute = absoluteGoalFilePath(value, cwd);
   if (!isAbsoluteFilePath(absolute)) return undefined;
@@ -829,19 +539,20 @@ function countGoalTargetFiles(
   };
   add(target, targetQuoted);
   for (const match of source.matchAll(GOAL_QUOTED_PATTERN)) {
-    const raw = match[1] ?? match[2] ?? match[3] ?? "";
-    if (isQuotedGoalFileMention(raw)) add(raw, true);
+    const quoted = quotedText(match);
+    if (quoted !== undefined && isQuotedGoalFileMention(quoted))
+      add(quoted, true);
   }
   for (const match of source.matchAll(GOAL_LIST_FILE_PATTERN)) {
-    const quoted = match[1] ?? match[2] ?? match[3];
+    const quoted = quotedText(match);
     if (quoted !== undefined) add(quoted, true);
   }
   for (const match of prose.matchAll(GOAL_ABSOLUTE_PATTERN)) {
-    if (match[1]) add(stripUnquotedPathPunctuation(match[1].trim()));
+    if (match[1]) add(match[1]);
   }
   for (const match of prose.matchAll(GOAL_LIST_FILE_PATTERN)) {
-    if (match[4]) add(match[4]);
-    if (match[5]) add(match[5]);
+    const raw = match[4] ?? match[5];
+    if (raw !== undefined) add(raw);
   }
   for (const match of prose.matchAll(GOAL_RELATIVE_FILE_PATTERN)) {
     if (match[1]) add(match[1]);
@@ -859,39 +570,31 @@ export const inferGoalVerificationEffect = Effect.fn(
   GoalDeliverableChangedError | GoalFileError
 > {
   const candidates: Array<{ raw: string; quoted: boolean }> = [];
-  const destination =
-    /\b(?:create|write|save|generate)\b[^\r\n]{0,160}?\b(?:file|document|markdown|report|spreadsheet|presentation|image)\b\s+(?:to|at|as|destination(?:\s+is)?|output(?:\s+(?:to|at))?)\b\s*(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([A-Za-z]:\\[^\s,;]+|\/[^\s,;]+))/giu;
-  for (const match of objective.matchAll(destination)) {
-    const quoted = match[1] ?? match[2] ?? match[3];
+  for (const match of objective.matchAll(GOAL_DESTINATION_PATTERN)) {
+    const quoted = quotedText(match);
     candidates.push({
-      raw:
-        quoted !== undefined
-          ? quoted
-          : stripUnquotedPathPunctuation((match[4] ?? "").trim()),
+      raw: quoted ?? stripUnquotedPathPunctuation(match[4] ?? ""),
       quoted: quoted !== undefined,
     });
   }
-  const direct =
-    /\b(?:create|update|edit|fix|refactor|migrate)\s+(`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/giu;
-  for (const match of objective.matchAll(direct)) {
-    const quoted = match[2] ?? match[3] ?? match[4];
+  for (const match of objective.matchAll(GOAL_DIRECT_PATTERN)) {
+    const quoted = quotedText(match);
     if (quoted !== undefined) candidates.push({ raw: quoted, quoted: true });
   }
   const operands = new Set<string>();
   const resolved = new Map<string, { filePath: string; quoted: boolean }>();
   for (const candidate of candidates) {
     const value = candidate.raw.trim();
-    if (!value || /\p{Cc}/u.test(value)) continue;
-    const alreadyAbsolute =
-      path.isAbsolute(value) || path.win32.isAbsolute(value);
-    if (!alreadyAbsolute && URL.canParse(value)) continue;
+    if (
+      !value ||
+      CONTROL_CHARACTER_PATTERN.test(value) ||
+      (!path.win32.isAbsolute(value) && URL.canParse(value))
+    )
+      continue;
     const absolute = absoluteGoalFilePath(value, cwd);
     const identity = goalPathIdentity(absolute);
     operands.add(identity);
-    if (
-      !isPathShapedGoalCandidate(candidate.raw) ||
-      !isAbsoluteFilePath(absolute)
-    )
+    if (!isPathShapedGoalCandidate(value) || !isAbsoluteFilePath(absolute))
       continue;
     const existing = resolved.get(identity);
     resolved.set(identity, {
@@ -900,7 +603,7 @@ export const inferGoalVerificationEffect = Effect.fn(
     });
   }
   if (operands.size !== 1 || resolved.size !== 1) return undefined;
-  const target = resolved.values().next().value;
+  const [target] = resolved.values();
   if (
     target === undefined ||
     countGoalTargetFiles(objective, cwd, target.filePath, target.quoted) > 1
@@ -926,28 +629,25 @@ export const verifyGoalDeliverableEffect = Effect.fn(
   if (!artifact.isFile()) {
     return yield* new GoalVerificationError({ message: notRegularMessage });
   }
-  if (!verification.baseline.exists) return;
-  if (verification.baseline.contentHash === null) {
-    return yield* new GoalVerificationError({
-      message: cannotVerifyMessage,
-    });
+  const { baseline } = verification;
+  if (!baseline.exists) return;
+  if (baseline.contentHash === null) {
+    return yield* new GoalVerificationError({ message: cannotVerifyMessage });
   }
-  if (verification.baseline.contentHash !== undefined) {
-    const current = yield* captureGoalFileBaselineEffect(verification.path);
-    if (!current.exists || current.contentHash === null) {
-      return yield* new GoalVerificationError({
-        message: cannotVerifyMessage,
-      });
-    }
-    if (current.contentHash === verification.baseline.contentHash) {
+  if (baseline.contentHash === undefined) {
+    if (
+      artifact.size === baseline.size &&
+      artifact.mtimeMs === baseline.mtimeMs
+    ) {
       return yield* new GoalVerificationError({ message: notChangedMessage });
     }
+    return;
   }
-  if (
-    verification.baseline.contentHash === undefined &&
-    artifact.size === verification.baseline.size &&
-    artifact.mtimeMs === verification.baseline.mtimeMs
-  ) {
+  const current = yield* captureGoalFileBaselineEffect(verification.path);
+  if (!current.exists || current.contentHash === null) {
+    return yield* new GoalVerificationError({ message: cannotVerifyMessage });
+  }
+  if (current.contentHash === baseline.contentHash) {
     return yield* new GoalVerificationError({ message: notChangedMessage });
   }
 });
@@ -956,11 +656,11 @@ export function boundGoalText(
   value: string,
   limit = GOAL_EVIDENCE_LIMIT,
 ): string {
+  const text = safeTerminalText(value).trim();
+  if (fitsCodePoints(text, limit)) return text;
   let remaining = limit;
   let bounded = "";
-  for (const { segment } of graphemeSegmenter.segment(
-    safeTerminalText(value).trim(),
-  )) {
+  for (const { segment } of graphemeSegmenter.segment(text)) {
     remaining -= codePointCount(segment);
     if (remaining < 0) break;
     bounded += segment;
@@ -970,8 +670,9 @@ export function boundGoalText(
 
 export function validateGoalObjective(input: string): string | undefined {
   const objective = input.trim();
-  if (!objective || safeTerminalText(objective) !== objective) return undefined;
-  return codePointCount(objective) <= GOAL_OBJECTIVE_LIMIT
+  return objective !== "" &&
+    fitsCodePoints(objective, GOAL_OBJECTIVE_LIMIT) &&
+    safeTerminalText(objective) === objective
     ? objective
     : undefined;
 }
@@ -979,51 +680,45 @@ export function validateGoalObjective(input: string): string | undefined {
 export function goalElapsedMilliseconds(state: GoalState, now: number): number {
   const activeInterval =
     state.status === "active" ? Math.max(0, now - state.activeStartedAt) : 0;
-  return addGoalMilliseconds(state.activeMilliseconds, activeInterval);
+  return advanceCounter(
+    state.activeMilliseconds,
+    activeInterval,
+    "Goal active duration exceeds the safe integer range",
+  );
 }
 
-function commonGoalState(state: GoalState): GoalStateCommon {
+function stoppedGoalFields(state: GoalState, now: number): GoalStateCommon {
+  const {
+    status: _status,
+    activeStartedAt: _startedAt,
+    result: _result,
+    blockerAudit: _audit,
+    resumeAfterManualCompaction: _resume,
+    turnPhase: _phase,
+    turnDecision: _decision,
+    stopReason: _reason,
+    ...common
+  } = state;
   return {
-    version: state.version,
-    revision: state.revision,
-    objective: state.objective,
-    createdAt: state.createdAt,
-    updatedAt: state.updatedAt,
-    activeMilliseconds: state.activeMilliseconds,
-    turns: state.turns,
-    blockedAuditStartTurn: state.blockedAuditStartTurn,
-    baselineTokens: state.baselineTokens,
-    ...(state.verification === undefined
-      ? {}
-      : { verification: state.verification }),
-    ...(state.maxTurns === undefined ? {} : { maxTurns: state.maxTurns }),
-    ...(state.turnPhase === undefined ? {} : { turnPhase: state.turnPhase }),
-    ...(state.turnDecision === undefined
-      ? {}
-      : { turnDecision: state.turnDecision }),
-    ...(state.lastDecision === undefined
-      ? {}
-      : { lastDecision: state.lastDecision }),
-    ...(state.lastContinueReport === undefined
-      ? {}
-      : { lastContinueReport: state.lastContinueReport }),
-    ...(state.status === "paused" && state.stopReason !== undefined
-      ? { stopReason: state.stopReason }
-      : {}),
+    ...common,
+    activeMilliseconds: goalElapsedMilliseconds(state, now),
   };
 }
 
-function stopGoalClock(state: GoalState, now: number): GoalStateCommon {
-  const common = commonGoalState(state);
-  return state.status === "active"
-    ? {
-        ...common,
-        activeMilliseconds: addGoalMilliseconds(
-          common.activeMilliseconds,
-          Math.max(0, now - state.activeStartedAt),
-        ),
-      }
-    : common;
+function pausedGoalFields(
+  current: GoalState,
+  result: string | undefined,
+  hold: GoalTurnHold | undefined,
+) {
+  return {
+    status: "paused" as const,
+    turnPhase: hold ? current.turnPhase : ("ready" as const),
+    turnDecision: hold ? current.turnDecision : undefined,
+    result,
+    stopReason: result === undefined ? undefined : boundGoalText(result),
+    resumeAfterManualCompaction:
+      hold === "manual-compaction" ? (true as const) : undefined,
+  };
 }
 
 export function createNewGoalState(
@@ -1033,7 +728,7 @@ export function createNewGoalState(
   now: number,
   controls: { maxTurns?: number } = {},
 ): GoalState {
-  return {
+  return omitUndefined({
     version: GOAL_VERSION,
     revision: 1,
     objective,
@@ -1046,39 +741,36 @@ export function createNewGoalState(
     blockedAuditStartTurn: 0,
     baselineTokens,
     turnPhase: "ready",
-    ...(verification === undefined ? {} : { verification }),
-    ...(controls.maxTurns === undefined ? {} : { maxTurns: controls.maxTurns }),
-  };
+    verification,
+    maxTurns: controls.maxTurns,
+  });
 }
 
-function nextRevision(current: { revision: number }): number {
-  if (decodeIncrementable(current.revision) === undefined) {
-    throw new Error("Goal revision cannot advance safely");
-  }
-  return current.revision + 1;
+function nextRevision(current: GoalState): number {
+  return advanceCounter(
+    current.revision,
+    1,
+    "Goal revision cannot advance safely",
+  );
 }
 
 export function beginGoalTurnState(
   current: Extract<GoalState, { status: "active" }>,
   now: number,
 ): Extract<GoalState, { status: "active" }> {
-  if (decodeIncrementable(current.turns) === undefined)
-    throw new Error("Goal turn counter cannot advance safely");
-  const {
-    turnDecision: _decision,
-    turnPhase: _phase,
-    ...withoutPending
-  } = current;
-  return {
-    ...withoutPending,
+  return omitUndefined({
+    ...current,
+    turns: advanceCounter(
+      current.turns,
+      1,
+      "Goal turn counter cannot advance safely",
+    ),
     revision: nextRevision(current),
-    turns: current.turns + 1,
     updatedAt: now,
     turnPhase: "in-flight",
-    ...(current.turnDecision === undefined
-      ? {}
-      : { lastDecision: current.turnDecision }),
-  };
+    turnDecision: undefined,
+    lastDecision: current.turnDecision ?? current.lastDecision,
+  });
 }
 
 export function checkpointActiveGoalState(
@@ -1086,15 +778,11 @@ export function checkpointActiveGoalState(
   now: number,
 ): GoalState {
   return {
-    ...stopGoalClock(current, now),
+    ...current,
+    activeMilliseconds: goalElapsedMilliseconds(current, now),
     revision: nextRevision(current),
-    status: "active",
     updatedAt: now,
     activeStartedAt: now,
-    ...(current.result === undefined ? {} : { result: current.result }),
-    ...(current.blockerAudit === undefined
-      ? {}
-      : { blockerAudit: current.blockerAudit }),
   };
 }
 
@@ -1104,28 +792,11 @@ export function pauseGoalState(
   now: number,
   hold?: GoalTurnHold,
 ): GoalState {
-  const common = stopGoalClock(current, now);
-  const {
-    turnDecision: _decision,
-    turnPhase: _phase,
-    ...withoutPending
-  } = common;
-  return {
-    ...withoutPending,
-    status: "paused",
-    turnPhase: hold ? current.turnPhase : "ready",
-    ...(hold && current.turnDecision !== undefined
-      ? { turnDecision: current.turnDecision }
-      : {}),
-    ...(result === undefined ? {} : { result }),
-    ...(result === undefined ? {} : { stopReason: boundGoalText(result) }),
-    ...(current.blockerAudit === undefined
-      ? {}
-      : { blockerAudit: current.blockerAudit }),
-    ...(hold === "manual-compaction"
-      ? { resumeAfterManualCompaction: true as const }
-      : {}),
-  };
+  return omitUndefined({
+    ...stoppedGoalFields(current, now),
+    ...pausedGoalFields(current, result, hold),
+    blockerAudit: current.blockerAudit,
+  });
 }
 
 export function checkpointWithoutManualRecovery(
@@ -1172,7 +843,7 @@ export function editGoalState(
   if (current.status !== "active" && current.status !== "paused") {
     throw new Error("Only an active or paused goal can be edited");
   }
-  const common: GoalStateCommon = {
+  const common = {
     version: current.version,
     revision: nextRevision(current),
     objective,
@@ -1182,25 +853,24 @@ export function editGoalState(
     turns: current.turns,
     blockedAuditStartTurn: current.turns,
     baselineTokens: current.baselineTokens,
-    turnPhase: "ready",
-    ...(current.maxTurns === undefined ? {} : { maxTurns: current.maxTurns }),
-    ...(verification === undefined ? {} : { verification }),
+    turnPhase: "ready" as const,
+    maxTurns: current.maxTurns,
+    verification,
+    result: current.result,
   };
   return current.status === "active"
-    ? {
+    ? omitUndefined({
         ...common,
-        status: "active",
+        status: current.status,
         activeStartedAt: current.activeStartedAt,
-        ...(current.result === undefined ? {} : { result: current.result }),
-      }
-    : {
+      })
+    : omitUndefined({
         ...common,
-        status: "paused",
-        ...(current.result === undefined ? {} : { result: current.result }),
-        ...(keepManualRecovery && current.resumeAfterManualCompaction === true
-          ? { resumeAfterManualCompaction: true }
-          : {}),
-      };
+        status: current.status,
+        resumeAfterManualCompaction: keepManualRecovery
+          ? current.resumeAfterManualCompaction
+          : undefined,
+      });
 }
 
 export function transitionGoalState(
@@ -1210,10 +880,10 @@ export function transitionGoalState(
   options: GoalTransitionOptions,
   now: number,
 ): GoalState {
-  const stopped = stopGoalClock(current, now);
+  const stopped = stoppedGoalFields(current, now);
   const common: GoalStateCommon = {
     ...stopped,
-    revision: nextRevision(stopped),
+    revision: nextRevision(current),
     updatedAt: now,
     blockedAuditStartTurn: options.resetBlockedAudit
       ? stopped.turns
@@ -1222,71 +892,42 @@ export function transitionGoalState(
   const blockerAudit = options.resetBlockedAudit
     ? undefined
     : (options.blockerAudit ?? current.blockerAudit);
-  const pending =
-    options.resume === "next-turn" ? current.turnDecision : undefined;
-  const {
-    turnDecision: _decision,
-    turnPhase: _phase,
-    stopReason: _stopReason,
-    ...withoutPending
-  } = common;
   switch (status) {
-    case "active":
-      return {
-        ...withoutPending,
-        ...(current.status === "blocked" ? { lastDecision: undefined } : {}),
+    case "active": {
+      const turnDecision =
+        options.resume === "next-turn" ? current.turnDecision : undefined;
+      const undecidedPhase =
+        options.resume === "same-turn" ? "in-flight" : "ready";
+      return omitUndefined({
+        ...common,
         status,
         activeStartedAt: now,
-        turnPhase:
-          pending !== undefined
-            ? "authorized"
-            : options.resume === "same-turn"
-              ? "in-flight"
-              : "ready",
-        ...(options.maxTurns === undefined
-          ? {}
-          : { maxTurns: options.maxTurns }),
-        ...(pending === undefined ? {} : { turnDecision: pending }),
-        ...(blockerAudit === undefined ? {} : { blockerAudit }),
-      };
+        turnPhase: turnDecision === undefined ? undecidedPhase : "authorized",
+        turnDecision,
+        lastDecision:
+          current.status === "blocked" ? undefined : common.lastDecision,
+        maxTurns: options.maxTurns ?? common.maxTurns,
+        blockerAudit,
+      });
+    }
     case "paused":
-      return {
-        ...withoutPending,
-        status,
-        turnPhase: options.hold ? current.turnPhase : "ready",
-        ...(options.hold && current.turnDecision !== undefined
-          ? { turnDecision: current.turnDecision }
-          : {}),
-        ...(result === undefined
-          ? {}
-          : { result, stopReason: boundGoalText(result) }),
-        ...(blockerAudit === undefined ? {} : { blockerAudit }),
-        ...(options.hold === "manual-compaction"
-          ? { resumeAfterManualCompaction: true }
-          : {}),
-      };
+      return omitUndefined({
+        ...common,
+        ...pausedGoalFields(current, result, options.hold),
+        blockerAudit,
+      });
     case "blocked":
+    case "complete": {
       if (result === undefined)
-        throw new Error("A blocked goal requires a result");
-      return {
-        ...withoutPending,
-        status,
+        throw new Error(`A ${status} goal requires a result`);
+      const settled = {
+        ...common,
         result,
-        ...(options.decision === undefined
-          ? {}
-          : { lastDecision: options.decision }),
-        ...(blockerAudit === undefined ? {} : { blockerAudit }),
+        lastDecision: options.decision ?? common.lastDecision,
       };
-    case "complete":
-      if (result === undefined)
-        throw new Error("A complete goal requires a result");
-      return {
-        ...withoutPending,
-        status,
-        result,
-        ...(options.decision === undefined
-          ? {}
-          : { lastDecision: options.decision }),
-      };
+      return status === "blocked"
+        ? omitUndefined({ ...settled, status, blockerAudit })
+        : omitUndefined({ ...settled, status });
+    }
   }
 }
