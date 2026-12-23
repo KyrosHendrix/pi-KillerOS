@@ -268,6 +268,35 @@ test("a compaction that frees little waits for context to grow before the next o
   });
 }, 120_000);
 
+test("context that stays above the threshold after a compaction compacts again once it grows", function* (t) {
+  const options = {
+    killeros: { autoCompaction: { enabled: true } },
+    actions: ["custom", "custom"],
+  } as const;
+  yield* run(t, options, function* (pi) {
+    yield* ask(
+      pi,
+      "Leave 80k against a 75k threshold.",
+      working("Compacting.", 90_000),
+      say("Still above the threshold.", 80_000),
+    );
+    assert.equal(attempts(pi), 1);
+    yield* ask(
+      pi,
+      "Grow by less than a tenth of the window.",
+      say("Waiting.", 88_000),
+    );
+    assert.equal(attempts(pi), 1);
+    yield* ask(
+      pi,
+      "Grow past a tenth of the window.",
+      working("Compacting again.", 92_000),
+      say("Finished.", 10_000),
+    );
+    assert.equal(attempts(pi), 2);
+  });
+}, 120_000);
+
 for (const [ending, callsTool] of [
   ["a final answer", false],
   ["a tool call that ends the request", true],
@@ -363,6 +392,15 @@ test("an extension prompt that fails at settlement shows no auto-compact usage e
       );
     },
   );
+}, 120_000);
+
+test("a finished request still compacts when another extension registers /auto-compact", function* (t) {
+  yield* run(t, { actions: ["custom"], rivalCommand: true }, function* (pi) {
+    pi.provider.enqueue(say("The review is finished.", 90_000));
+    yield* pi.settled(yield* pi.prompt("Review this."));
+    yield* pi.compacted(1);
+    pi.counts({ requests: 1, compactions: 1 });
+  });
 }, 120_000);
 
 for (const goal of [false, true])
@@ -481,6 +519,116 @@ test("a finished TUI request keeps its receipt and completion sound when it comp
     assert.deepEqual(receipts(pi), ["done"]);
     assert.equal(pi.terminal.bellCount, 1);
     pi.counts({ requests: 1 });
+  });
+}, 120_000);
+
+const heldGoalTurn = Effect.fnUntraced(function* (
+  pi: ScenarioPi,
+  decided: boolean,
+  reply: ProviderReply = say("The goal turn ends.", 10_000),
+) {
+  yield* ask(pi, "Hello.", say("Hello.", 10_000));
+  if (decided) pi.provider.enqueue(decide(continueReading, 10_000));
+  const turn = pi.provider.hold(reply);
+  yield* pi.prompt("/goal Original objective");
+  yield* pi.request(decided ? 3 : 2);
+  return turn;
+});
+const nextGoalTurn = say("The goal turn ran.", 10_000);
+const fillsContext = working("This fills the context.", 90_000);
+
+test("/compact after an accepted turn decision starts the next goal turn", function* (t) {
+  yield* run(t, { actions: ["custom"] }, function* (pi) {
+    const turn = yield* heldGoalTurn(pi, true);
+    pi.provider.enqueue(nextGoalTurn);
+    yield* pi.command("compact");
+    turn.release();
+    assert.match(
+      JSON.stringify((yield* pi.request(4)).body.messages),
+      /Turn: 2.*Read the second file/u,
+    );
+  });
+}, 120_000);
+
+for (const [compaction, action] of [
+  ["manual compaction", "custom"],
+  ["manual compaction that is cancelled", "cancel"],
+  ["automatic compaction", "custom"],
+  ["automatic compaction that is cancelled", "cancel"],
+] as const)
+  test(`a goal resumed during ${compaction} starts its next turn once`, function* (t) {
+    yield* run(t, { actions: [action], held: [1] }, function* (pi) {
+      const automatic = compaction.startsWith("automatic");
+      const turn = yield* heldGoalTurn(
+        pi,
+        false,
+        automatic ? fillsContext : undefined,
+      );
+      pi.provider.enqueue(nextGoalTurn);
+      if (automatic) turn.release();
+      else void pi.background("compact");
+      yield* pi.event("held", { token: "summary-1" });
+      turn.release();
+      yield* pi.prompt("/goal resume");
+      const before = pi.cursor();
+      pi.release(1);
+      assert.match(
+        JSON.stringify((yield* pi.request(3)).body.messages),
+        /Turn: 2/u,
+      );
+      yield* pi.settled(before);
+      yield* Effect.sleep(500);
+      pi.counts({ requests: 3 });
+    });
+  }, 120_000);
+
+test("a goal edit applies when the running turn ends by pausing the goal", function* (t) {
+  yield* run(t, {}, function* (pi) {
+    const turn = yield* heldGoalTurn(pi, false);
+    const editing = pi.background("prompt", {
+      message: "/goal edit Revised objective",
+    });
+    yield* Effect.sleep(500);
+    turn.release();
+    assert.equal(yield* wait(editing), undefined);
+    assert.ok(
+      (yield* pi.notices()).some(
+        ({ message }) =>
+          message ===
+          "Goal objective updated. The goal is paused; run /goal resume to continue.",
+      ),
+    );
+    has(pi.goal(), { status: "paused", objective: "Revised objective" });
+  });
+}, 120_000);
+
+test("the newest of two waiting goal edits applies", function* (t) {
+  yield* run(t, {}, function* (pi) {
+    const turn = yield* heldGoalTurn(pi, true);
+    pi.provider.enqueue(nextGoalTurn);
+    for (const objective of ["First revision", "Second revision"]) {
+      void pi.background("prompt", { message: `/goal edit ${objective}` });
+      yield* Effect.sleep(300);
+    }
+    turn.release();
+    const sent = JSON.stringify((yield* pi.request(4)).body.messages);
+    assert.match(sent, /Second revision/u);
+    assert.doesNotMatch(sent, /First revision/u);
+  });
+}, 120_000);
+
+test("a goal edit waiting through automatic compaction applies and the goal continues", function* (t) {
+  yield* run(t, { actions: ["custom"], held: [1] }, function* (pi) {
+    const turn = yield* heldGoalTurn(pi, false, fillsContext);
+    pi.provider.enqueue(nextGoalTurn);
+    void pi.background("prompt", { message: "/goal edit Revised objective" });
+    yield* Effect.sleep(500);
+    turn.release();
+    yield* pi.event("held", { token: "summary-1" });
+    pi.release(1);
+    const sent = JSON.stringify((yield* pi.request(3)).body.messages);
+    assert.match(sent, /Revised objective/u);
+    assert.doesNotMatch(sent, /Original objective/u);
   });
 }, 120_000);
 

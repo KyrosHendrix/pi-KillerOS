@@ -201,6 +201,7 @@ function measureThreshold(
 ):
   | {
       readonly tokens: number;
+      readonly contextWindow: number;
       readonly threshold: number;
       readonly piCompacts: boolean;
     }
@@ -225,6 +226,7 @@ function measureThreshold(
   );
   return {
     tokens,
+    contextWindow,
     threshold: Math.max(0, threshold),
     piCompacts: tokens > piThreshold,
   };
@@ -234,11 +236,16 @@ function advanceGuard(
   guard: CompactionGuard | undefined,
   tokens: number,
   threshold: number,
+  contextWindow: number,
 ): CompactionGuard | undefined {
   if (guard?.threshold !== threshold) return undefined;
   const minimum = threshold * MIN_FREED_RATIO;
-  if (guard.tokensBefore - tokens >= minimum) return undefined;
-  const resumeAt = guard.resumeAt ?? tokens + minimum;
+  const belowThreshold = tokens < threshold;
+  if (belowThreshold && guard.tokensBefore - tokens >= minimum)
+    return undefined;
+  const resumeAt =
+    guard.resumeAt ??
+    tokens + (belowThreshold ? minimum : contextWindow * MIN_FREED_RATIO);
   return tokens < resumeAt ? { ...guard, resumeAt } : undefined;
 }
 
@@ -611,10 +618,11 @@ export function registerAutoCompaction(
       settings,
     );
     if (!measured) return;
-    const { tokens, threshold, piCompacts } = measured;
-    guard = advanceGuard(guard, tokens, threshold);
+    const { tokens, contextWindow, threshold, piCompacts } = measured;
+    const advanced = advanceGuard(guard, tokens, threshold, contextWindow);
     const atThreshold = tokens >= threshold;
-    if (!atThreshold) armed = true;
+    if (!atThreshold || (guard && !advanced)) armed = true;
+    guard = advanced;
     if (!armed || !atThreshold || guard || boundary === "cancelled-turn")
       return;
     if (piCompacts && boundary === "turn") return;
@@ -764,6 +772,7 @@ export function registerAutoCompaction(
         event.message.customType === GOAL_CONTINUATION_TYPE);
     if (rearmOnNextLogicalRequest && startsNewLogicalRequest) {
       armed = true;
+      guard = undefined;
       rearmOnNextLogicalRequest = false;
     }
   });

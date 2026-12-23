@@ -118,7 +118,7 @@ For a single named file like `tour.md`, KillerOS checks that Pi created it or ch
 <details>
 <summary><b>Why did Pi compact anyway, or refuse a handoff?</b></summary>
 
-`/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction. If a request in progress passes Pi's own `reserveTokens` limit, Pi compacts it instead of KillerOS. If automatic compaction fails, KillerOS tries again in your next request. If a compaction frees less than 10% of the threshold, KillerOS waits until context grows by that much before it compacts again.
+`/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction. If a request in progress passes Pi's own `reserveTokens` limit, Pi compacts it instead of KillerOS. If automatic compaction fails, KillerOS tries again in your next request. If a compaction frees less than 10% of the threshold, KillerOS waits until context grows by that much before it compacts again. If context is still above the threshold after a compaction, KillerOS waits until it grows by 10% of the context window.
 
 For `/handoff`, wait until your saved session is idle and no goal is active. If there's too little context left, run `/compact` or lower `handoffMaxTokens`. If KillerOS detects a credential in the handoff summary or the saved goal, it stops before creating the linked session and names the kind of match without displaying the secret. It also stops if the summary leaves your focus out of `Exact next action`, or leaves out the saved goal's last evidence, blocker, next action, or deliverable path, or changes any of them; run `/handoff` again.
 

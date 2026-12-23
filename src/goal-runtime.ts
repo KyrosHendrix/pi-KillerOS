@@ -377,7 +377,6 @@ export const persistGoalStateEffect = Effect.fnUntraced(function* (
   state: GoalState,
 ): Effect.fn.Return<void, GoalPersistenceError> {
   yield* saveGoalEntryEffect(pi, runtime, event, state);
-  runtime.mutation = Symbol();
 });
 
 export const recordGoalProgressEffect = Effect.fnUntraced(function* (
@@ -395,7 +394,6 @@ export const clearGoalStateEffect = Effect.fnUntraced(function* (
   runtime: GoalRuntime,
 ): Effect.fn.Return<void, GoalPersistenceError> {
   yield* saveGoalEntryEffect(pi, runtime, "clear", undefined);
-  runtime.mutation = Symbol();
   runtime.lifecycleGeneration += 1;
   runtime.continuationHeld = undefined;
 });

@@ -334,12 +334,6 @@ export class ScenarioPi {
     );
   }
 
-  /**
-   * Resizes the terminal and waits until Pi has redrawn the editor and footer.
-   *
-   * The old frame is wrapped to the new width before Pi redraws it. A wrapped
-   * border leaves a remainder, or repeats when it divides evenly.
-   */
   resize(columns: number, rows: number): Effect.Effect<string> {
     return Effect.suspend(() => {
       const after = this.terminal.sequence;
