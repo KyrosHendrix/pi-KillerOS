@@ -13,6 +13,7 @@ const ScenarioPlan = Schema.Struct({
     ),
   ),
   held: Schema.optional(Schema.Array(Schema.Number)),
+  compactionEndDelay: Schema.optional(Schema.Number),
   heldFiles: Schema.optional(
     Schema.Array(Schema.Struct({ path: Schema.String, call: Schema.Number })),
   ),
@@ -264,13 +265,18 @@ export default function scenarioProbe(pi: ExtensionAPI): void {
       "Fixture summary. Preserve the current goal state and next authorized step.";
     return { compaction: { summary, firstKeptEntryId, tokensBefore } };
   });
-  pi.on("session_compact", ({ compactionEntry, fromExtension, reason }) =>
-    report("session_compact", {
-      index: compactionCount(),
-      reason,
-      fromExtension,
-      summary: compactionEntry.summary,
-    }),
+  pi.on(
+    "session_compact",
+    async ({ compactionEntry, fromExtension, reason }) => {
+      report("session_compact", {
+        index: compactionCount(),
+        reason,
+        fromExtension,
+        summary: compactionEntry.summary,
+      });
+      const { compactionEndDelay } = plan();
+      if (compactionEndDelay) await sleep(compactionEndDelay);
+    },
   );
   pi.on("session_compact_failed", (event) =>
     report("session_compact_failed", {

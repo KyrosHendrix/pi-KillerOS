@@ -632,6 +632,127 @@ test("a goal edit waiting through automatic compaction applies and the goal cont
   });
 }, 120_000);
 
+for (const { turn: stopped, decided, action, pause, slow } of [
+  { turn: "an undecided turn", decided: false, action: "custom" },
+  { turn: "a decided turn", decided: true, action: "custom" },
+  {
+    turn: "a turn whose compaction is cancelled",
+    decided: false,
+    action: "cancel",
+  },
+  {
+    turn: "a turn the user then pauses",
+    decided: false,
+    action: "custom",
+    pause: true,
+  },
+  {
+    turn: "a turn before the edit's file check ends",
+    decided: false,
+    action: "custom",
+    slow: true,
+  },
+] as const satisfies readonly {
+  turn: string;
+  decided: boolean;
+  action: "custom" | "cancel";
+  pause?: boolean;
+  slow?: boolean;
+}[])
+  test(`a goal edit waiting when /compact stops ${stopped} saves the objective and continues only when allowed`, function* (t) {
+    yield* run(t, { actions: [action], held: [1] }, function* (pi) {
+      const objective = slow
+        ? "Revised objective: update `large.bin`"
+        : "Revised objective";
+      const edited = { status: "paused", objective: "Revised objective" };
+      if (slow)
+        writeFileSync(
+          path.join(pi.project, "large.bin"),
+          Buffer.alloc(60_000_000),
+        );
+      const turn = yield* heldGoalTurn(pi, decided);
+      pi.provider.enqueue(nextGoalTurn);
+      const editing = pi.background("prompt", {
+        message: `/goal edit ${objective}`,
+      });
+      yield* Effect.sleep(500);
+      void pi.background("compact");
+      yield* pi.event("held", { token: "summary-1" });
+      turn.release();
+      if (!slow) {
+        assert.equal(yield* wait(editing), undefined);
+        assert.ok(
+          (yield* pi.notices()).some(({ message }) =>
+            message.startsWith("Goal objective updated."),
+          ),
+        );
+        has(pi.goal(), edited);
+      }
+      if (pause) yield* pi.prompt("/goal pause");
+      const before = pi.cursor();
+      pi.release(1);
+      const sentBefore = decided ? 3 : 2;
+      if (pause || action === "cancel") {
+        yield* pi.event(pause ? "session_compact" : "session_compact_failed");
+        yield* Effect.sleep(500);
+        has(pi.goal(), edited);
+        pi.counts({ requests: sentBefore, plans: 1 });
+        return;
+      }
+      const next = yield* pi.request(sentBefore + 1);
+      const sent = JSON.stringify(next.body.messages);
+      assert.match(sent, /Turn: 2/u);
+      assert.match(sent, /Revised objective/u);
+      assert.doesNotMatch(sent, /Original objective/u);
+      yield* pi.settled(before);
+      yield* Effect.sleep(500);
+      pi.counts({ requests: sentBefore + 1 });
+    });
+  }, 120_000);
+
+test("a message queued during /compact carries the interrupted goal turn and its continuation", function* (t) {
+  const options = {
+    mode: "tui",
+    actions: ["custom"],
+    held: [1],
+    compactionEndDelay: 300,
+  } as const;
+  yield* run(t, options, function* (pi) {
+    pi.provider.enqueue(say("Hello.", 10_000));
+    yield* pi.settled(yield* pi.prompt("Hello."));
+    const turn = pi.provider.hold(say("The goal turn ends.", 10_000));
+    const answer = pi.provider.hold(say("Four.", 10_000));
+    pi.provider.enqueue(nextGoalTurn);
+    yield* pi.prompt("/goal Original objective");
+    yield* pi.request(2);
+    yield* pi.prompt("/compact");
+    const held = yield* pi.event("held", { token: "summary-1" });
+    turn.release();
+    yield* pi.prompt("What is two plus two?");
+    yield* pi.prompt("/probe-cancel none");
+    yield* pi.event("cancel_armed");
+    pi.release(1);
+    yield* pi.request(3);
+    yield* Effect.sleep(200);
+    answer.release();
+    yield* pi.event("agent_settled", {}, held.sequence);
+    assert.deepEqual(
+      pi
+        .events(undefined, {}, held.sequence)
+        .filter(({ type }) => ["message_start", "agent_start"].includes(type))
+        .map(({ customType, role, type }) => customType ?? role ?? type),
+      [
+        "agent_start",
+        "user",
+        "killeros-goal-turn",
+        "assistant",
+        goalContinuation,
+        "assistant",
+      ],
+    );
+  });
+}, 120_000);
+
 test("failed automatic compaction runs again in the next request and after /auto-compact on", function* (t) {
   yield* run(t, { actions: ["cancel", "cancel", "custom"] }, function* (pi) {
     for (const attempt of [1, 2]) {
