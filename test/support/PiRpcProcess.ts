@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { isRecord } from "./JsonRecord.ts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
@@ -9,7 +10,7 @@ import { shareLaunchCaches } from "./LaunchCaches.ts";
 import { nodeExecutable } from "./NodeRuntime.ts";
 import { piTimerResolutionOptions } from "./TimerResolution.ts";
 
-export type PiRpcRecord = Record<string, unknown>;
+type PiRpcRecord = Record<string, unknown>;
 
 type StoredRecord = { sequence: number; value: PiRpcRecord };
 type ProcessExit = { code: number | null; signal: NodeJS.Signals | null };
@@ -86,16 +87,17 @@ export class PiRpcProcess {
     });
   }
 
+  get pid(): number {
+    assert.ok(this.child.pid);
+    return this.child.pid;
+  }
+
   get currentSequence(): number {
     return this.sequence;
   }
 
   get retainedRecordCount(): number {
     return this.records.length;
-  }
-
-  get firstSequence(): number {
-    return this.records[0]?.sequence ?? this.sequence + 1;
   }
 
   acknowledge(sequence: number): void {

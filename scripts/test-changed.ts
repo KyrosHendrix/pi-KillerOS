@@ -40,12 +40,12 @@ export const moduleTests = {
     "test/Activity.e2e.test.ts",
     "test/runtime-startup.e2e.test.ts",
   ],
-  "bounded-text.ts": ["test/BoundedText.e2e.test.ts"],
+  "bounded-text.ts": ["test/BoundedText.test.ts"],
   "checks.ts": ["test/runtime-receipts.e2e.test.ts"],
   "codex-fast-state.ts": ["test/runtime-fast.e2e.test.ts"],
   "codex-fast.ts": ["test/runtime-fast.e2e.test.ts"],
   "commands.ts": ["test/SlashCommands.e2e.test.ts"],
-  "display.ts": ["test/Display.e2e.test.ts"],
+  "display.ts": ["test/Display.test.ts"],
   "effect.ts": ["test/runtime-startup.e2e.test.ts"],
   "errors.ts": [],
   "file-identity.ts": [],
@@ -96,10 +96,7 @@ export const moduleTests = {
   "shell-ui-view.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
   "shell-ui.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
   "task-list.ts": ["test/TaskList.e2e.test.ts"],
-  "worked-for.ts": [
-    "test/runtime-receipts.e2e.test.ts",
-    "test/runtime-receipt-conversion.e2e.test.ts",
-  ],
+  "worked-for.ts": ["test/runtime-receipts.e2e.test.ts"],
 } as const satisfies Record<string, readonly string[]>;
 
 const owners: Readonly<Partial<Record<string, readonly string[]>>> =

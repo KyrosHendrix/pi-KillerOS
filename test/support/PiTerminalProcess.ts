@@ -23,7 +23,6 @@ export class PiTerminalProcess {
   private exitCode: number | undefined;
   private parsedSequence = 0;
   private parsedBells = 0;
-  private parsedTitles = 0;
   private readonly parsedTitleHistory: string[] = [];
   private pendingWrites = 0;
   private readonly nativeResources = new Set<number>();
@@ -66,7 +65,6 @@ export class PiTerminalProcess {
       options.onBell?.();
     });
     this.terminal.onTitleChange((title) => {
-      this.parsedTitles++;
       this.parsedTitleHistory.push(title);
       if (this.parsedTitleHistory.length > 32) this.parsedTitleHistory.shift();
       options.onTitle?.(title);
@@ -133,9 +131,6 @@ export class PiTerminalProcess {
   }
   get bellCount(): number {
     return this.parsedBells;
-  }
-  get titleCount(): number {
-    return this.parsedTitles;
   }
   get titles(): readonly string[] {
     return this.parsedTitleHistory;

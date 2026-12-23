@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  constants,
-  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -23,7 +21,7 @@ import { nodeDirectory, nodeExecutable } from "./NodeRuntime.ts";
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 let template: ReturnType<typeof buildTemplate> | undefined;
 
-function resolveNpmCli(): string {
+export function resolveNpmCli(): string {
   const npmCli = [
     process.env.KILLEROS_TEST_NPM_CLI,
     process.env.npm_execpath,
@@ -446,15 +444,6 @@ function packageTemplate() {
   return template;
 }
 
-export function packedPackage(): Readonly<{
-  version: string;
-  archiveName: string;
-  archiveHash: string;
-  integrity: string;
-}> {
-  return packageTemplate().metadata;
-}
-
 export function materializePackedConsumer(directory: string): string {
   const { installedPackage } = packageTemplate();
   const consumer = path.resolve(directory);
@@ -476,12 +465,4 @@ export function materializePackedConsumer(directory: string): string {
     errorOnExist: true,
   });
   return installed;
-}
-
-export function materializePackedArchive(directory: string): string {
-  const { archive, metadata } = packageTemplate();
-  const destination = path.resolve(directory, metadata.archiveName);
-  mkdirSync(directory, { recursive: true });
-  copyFileSync(archive, destination, constants.COPYFILE_EXCL);
-  return destination;
 }
