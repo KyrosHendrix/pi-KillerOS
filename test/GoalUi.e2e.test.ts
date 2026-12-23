@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "./support/EffectTest.ts";
 import { goalState } from "./support/GoalFixtures.ts";
-import { record, stringField } from "./support/JsonRecord.ts";
 import { decide, say } from "./support/LocalProvider.ts";
 import {
   goalTool,
@@ -11,11 +10,11 @@ import {
 } from "./support/ScenarioPi.ts";
 
 const run = scenarioRunner("killeros-goal-ui-");
-const accent = "111;174;178";
-const warning = "189;163;108";
-const failure = "200;120;108";
-const success = "143;168;139";
-const muted = "128;128;128";
+const accent = "6faeb2";
+const warning = "bda36c";
+const failure = "c8786c";
+const success = "8fa88b";
+const muted = "808080";
 const unsafe =
   "safe\x1b[2Jspoof\x07\nnext\nosc\x1b]2;goal-ui-owned\x07safe\nline";
 
@@ -23,12 +22,12 @@ function assertColors(
   pi: ScenarioPi,
   labels: readonly (readonly [string, string])[],
 ): void {
-  const raw = Buffer.from(
-    stringField(record(JSON.parse(pi.terminal.diagnostics())), "rawBase64"),
-    "base64",
-  ).toString("utf8");
   for (const [label, color] of labels)
-    assert.ok(raw.includes(`\x1b[38;2;${color}m${label}`), label);
+    assert.deepEqual(
+      pi.terminal.foreground(label, label.split(" · ")[0]),
+      [color],
+      label,
+    );
 }
 
 const toggle = (pi: ScenarioPi, state: "expanded" | "collapsed") => {
@@ -117,7 +116,7 @@ test("Goal transcript events stay one row, use theme colors, and expand to the f
       assert.match(rows[8], /^Goal started · Objective .*…$/u);
       assertColors(
         pi,
-        events.map(([, label, color]) => [label.split(" · ")[0], color]),
+        events.map(([, label, color]) => [label, color]),
       );
       const expanded = yield* toggle(pi, "expanded");
       assert.equal(expanded.match(/Objective/gu)?.length, 100);

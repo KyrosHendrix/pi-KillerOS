@@ -322,11 +322,11 @@ test("Footer preserves model and fast mode information across widths", function*
         assert.doesNotMatch(usage, /openai/u);
         yield* resize(pi, 120);
       }
-      const { rawBase64 } = record(JSON.parse(pi.terminal.diagnostics()));
-      assert.ok(
-        Buffer.from(String(rawBase64), "base64")
-          .toString("utf8")
-          .includes("fast\x1b[39m \x1b[38;2;128;128;128mopenai"),
+      assert.deepEqual(
+        ["fast", "openai"].map((text) =>
+          pi.terminal.foreground("fast openai", text),
+        ),
+        [["f2f2f2"], ["808080"]],
       );
       for (const [offset, [, , , , label]] of slowModels.entries()) {
         const row = yield* select(fastModels.length + offset, label);

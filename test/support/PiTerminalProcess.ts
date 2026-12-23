@@ -147,6 +147,24 @@ export class PiTerminalProcess {
     return lines.join("\n");
   }
 
+  foreground(line: string, text = line): string[] {
+    const buffer = this.terminal.buffer.active;
+    for (let row = 0; row < this.terminal.rows; row++) {
+      const cells = buffer.getLine(buffer.viewportY + row);
+      const content = cells?.translateToString(true) ?? "";
+      if (!content.includes(line)) continue;
+      const start = content.indexOf(text);
+      const colors = Array.from(text, (_, offset) => {
+        const cell = cells?.getCell(start + offset);
+        return cell?.isFgRGB()
+          ? cell.getFgColor().toString(16).padStart(6, "0")
+          : "default";
+      });
+      return [...new Set(colors)];
+    }
+    return [];
+  }
+
   diagnostics(): string {
     return JSON.stringify({
       exitCode: this.exitCode,

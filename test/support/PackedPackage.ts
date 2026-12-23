@@ -15,7 +15,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as Predicate from "effect/Predicate";
+import { isRecord } from "./JsonRecord.ts";
 import { nodeDirectory, nodeExecutable } from "./NodeRuntime.ts";
 
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -94,8 +94,7 @@ function computeCacheKey(npmCli: string): string | undefined {
       readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
     );
     const dependencies =
-      Predicate.isObject(rootManifest) &&
-      Predicate.isObject(rootManifest.dependencies)
+      isRecord(rootManifest) && isRecord(rootManifest.dependencies)
         ? Object.keys(rootManifest.dependencies).sort()
         : [];
     for (const dependency of dependencies) {
@@ -116,7 +115,7 @@ function templateFromDirectory(directory: string) {
     const metadataRaw: unknown = JSON.parse(
       readFileSync(path.join(directory, "metadata.json"), "utf8"),
     );
-    assert.ok(Predicate.isObject(metadataRaw));
+    assert.ok(isRecord(metadataRaw));
     const version: unknown = metadataRaw.version;
     const archiveName: unknown = metadataRaw.archiveName;
     const archiveHash: unknown = metadataRaw.archiveHash;
@@ -151,8 +150,8 @@ function templateFromDirectory(directory: string) {
     const rootManifest: unknown = JSON.parse(
       readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
     );
-    assert.ok(Predicate.isObject(manifest));
-    assert.ok(Predicate.isObject(rootManifest));
+    assert.ok(isRecord(manifest));
+    assert.ok(isRecord(rootManifest));
     assert.equal(manifest.name, rootManifest.name);
     assert.equal(manifest.name, "killeros");
     assert.equal(manifest.version, rootManifest.version);
@@ -267,7 +266,7 @@ function buildTemplate(directory: string) {
     assert.equal(packed.length, 1, "npm pack must report exactly one archive");
     entry = packed[0];
   } else {
-    assert.ok(Predicate.isObject(packed), "Invalid npm pack output");
+    assert.ok(isRecord(packed), "Invalid npm pack output");
     assert.deepEqual(
       Object.keys(packed),
       ["killeros"],
@@ -275,7 +274,7 @@ function buildTemplate(directory: string) {
     );
     entry = packed.killeros;
   }
-  assert.ok(Predicate.isObject(entry), "Invalid npm pack archive metadata");
+  assert.ok(isRecord(entry), "Invalid npm pack archive metadata");
   assert.ok(
     typeof entry.filename === "string" &&
       typeof entry.integrity === "string" &&
@@ -305,8 +304,7 @@ function buildTemplate(directory: string) {
     readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
   );
   const manifestDependencies =
-    Predicate.isObject(rootManifest) &&
-    Predicate.isObject(rootManifest.dependencies)
+    isRecord(rootManifest) && isRecord(rootManifest.dependencies)
       ? rootManifest.dependencies
       : {};
   const dependencyFolders = Object.keys(manifestDependencies).map((name) =>

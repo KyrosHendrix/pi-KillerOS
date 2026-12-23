@@ -10,9 +10,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { TestContext } from "node:test";
+import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { test } from "./support/EffectTest.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { has, record, stringField } from "./support/JsonRecord.ts";
 import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
@@ -77,51 +76,59 @@ const verify = (directory: string, env = authorized) =>
     env,
   );
 
-test("release validator accepts complete and README-pinned metadata", (t) => {
-  const repositoryReadme = readFileSync(
-    path.join(repositoryRoot, "README.md"),
-    "utf8",
-  ).replaceAll(stringField(manifest, "version"), version);
-  assert.match(repositoryReadme, /`npm:killeros@2\.1\.31`/u);
-  assert.match(
-    repositoryReadme,
-    /`git:github\.com\/KyrosHendrix\/pi-KillerOS@v2\.1\.31`/u,
-  );
-  for (const readme of [
-    undefined,
-    repositoryReadme,
-    "Pin with\n`npm:killeros@2.1.31` or\n`git:github.com/KyrosHendrix/pi-KillerOS@v2.1.31`.\n",
-  ])
-    has(verify(releaseFixture(t, { readme })), { status: 0, stderr: "" });
-}, 120_000);
+test(
+  "release validator accepts complete and README-pinned metadata",
+  { timeout: 120_000 },
+  (t) => {
+    const repositoryReadme = readFileSync(
+      path.join(repositoryRoot, "README.md"),
+      "utf8",
+    ).replaceAll(stringField(manifest, "version"), version);
+    assert.match(repositoryReadme, /`npm:killeros@2\.1\.31`/u);
+    assert.match(
+      repositoryReadme,
+      /`git:github\.com\/KyrosHendrix\/pi-KillerOS@v2\.1\.31`/u,
+    );
+    for (const readme of [
+      undefined,
+      repositoryReadme,
+      "Pin with\n`npm:killeros@2.1.31` or\n`git:github.com/KyrosHendrix/pi-KillerOS@v2.1.31`.\n",
+    ])
+      has(verify(releaseFixture(t, { readme })), { status: 0, stderr: "" });
+  },
+);
 
-test("release validator rejects direct publication and identity drift", (t) => {
-  const lockError = "package.json and pnpm-lock.yaml do not match";
-  const readmeError = `README.md does not reference @v${version} in the pinned release example`;
-  for (const [files, error] of [
-    [{ lock: lockDependency("4.1.0") }, lockError],
-    [{ lock: "" }, lockError],
-    [
-      { changelog: "## [Unreleased]\n" },
-      `CHANGELOG.md has no section for version ${version}`,
-    ],
-    ...[
-      "Use `npm:killeros@2.1.30` or append `@v2.1.31` to the Git source.",
-      "Use `npm:killeros@2.1.31` or append `@v2.1.30` to the Git source.",
-      "Use `npm:killeros@2.1.31` or `git:github.com/KyrosHendrix/pi-KillerOS@v2.1.31+old`.",
-      "Use `npm:killeros@2.1.31+old` or `@v2.1.31`.",
-      "Use\n`npm:killeros@2.1.31` or\n`git:github.com/KyrosHendrix/pi-KillerOS@v2.1.30`.",
-      "Use\n`npm:killeros@2.1.30` or\n`git:github.com/KyrosHendrix/pi-KillerOS@v2.1.31`.",
-      "Install with `pi install npm:killeros`.",
-      "Current version @v2.1.31.\nPin a release by appending its tag, for example `@v2.1.30`.",
-    ].map((readme) => [{ readme }, readmeError] as const),
-  ] as const)
-    has(verify(releaseFixture(t, files)), {
-      status: 1,
-      stdout: "",
-      stderr: `${error}\n`,
-    });
-}, 120_000);
+test(
+  "release validator rejects direct publication and identity drift",
+  { timeout: 120_000 },
+  (t) => {
+    const lockError = "package.json and pnpm-lock.yaml do not match";
+    const readmeError = `README.md does not reference @v${version} in the pinned release example`;
+    for (const [files, error] of [
+      [{ lock: lockDependency("4.1.0") }, lockError],
+      [{ lock: "" }, lockError],
+      [
+        { changelog: "## [Unreleased]\n" },
+        `CHANGELOG.md has no section for version ${version}`,
+      ],
+      ...[
+        "Use `npm:killeros@2.1.30` or append `@v2.1.31` to the Git source.",
+        "Use `npm:killeros@2.1.31` or append `@v2.1.30` to the Git source.",
+        "Use `npm:killeros@2.1.31` or `git:github.com/KyrosHendrix/pi-KillerOS@v2.1.31+old`.",
+        "Use `npm:killeros@2.1.31+old` or `@v2.1.31`.",
+        "Use\n`npm:killeros@2.1.31` or\n`git:github.com/KyrosHendrix/pi-KillerOS@v2.1.30`.",
+        "Use\n`npm:killeros@2.1.30` or\n`git:github.com/KyrosHendrix/pi-KillerOS@v2.1.31`.",
+        "Install with `pi install npm:killeros`.",
+        "Current version @v2.1.31.\nPin a release by appending its tag, for example `@v2.1.30`.",
+      ].map((readme) => [{ readme }, readmeError] as const),
+    ] as const)
+      has(verify(releaseFixture(t, files)), {
+        status: 1,
+        stdout: "",
+        stderr: `${error}\n`,
+      });
+  },
+);
 
 function npm(
   directory: string,
@@ -160,29 +167,39 @@ if (process.argv[1]?.endsWith("verify-release.ts")) appendFileSync(${JSON.string
 const publish = ["publish", ".", "--dry-run"];
 const enabled = [...publish, "--ignore-scripts=false"];
 
-test("publication lifecycle: pinned npm probe reports the release npm and Node", (t) => {
-  const release = readFileSync(
-    path.join(repositoryRoot, ".github/workflows/release.yml"),
-    "utf8",
-  );
-  const pinned = /npm install --global npm@(\d+\.\d+\.\d+)/u.exec(release)?.[1];
-  assert.ok(pinned);
-  const probe = run(releaseFixture(t), [resolveNpmCli(), "--version"], {});
-  assert.equal(probe.status, 0, probe.stderr);
-  if (process.env.KILLEROS_TEST_NPM_CLI)
-    assert.equal(probe.stdout.trim(), pinned);
-});
+test(
+  "publication lifecycle: pinned npm probe reports the release npm and Node",
+  { timeout: 60_000 },
+  (t) => {
+    const release = readFileSync(
+      path.join(repositoryRoot, ".github/workflows/release.yml"),
+      "utf8",
+    );
+    const pinned = /npm install --global npm@(\d+\.\d+\.\d+)/u.exec(
+      release,
+    )?.[1];
+    assert.ok(pinned);
+    const probe = run(releaseFixture(t), [resolveNpmCli(), "--version"], {});
+    assert.equal(probe.status, 0, probe.stderr);
+    if (process.env.KILLEROS_TEST_NPM_CLI)
+      assert.equal(probe.stdout.trim(), pinned);
+  },
+);
 
 for (const [label, env] of [
   ["unauthorized publish", {}],
   ["publish without the release flag", { GITHUB_ACTIONS: "true" }],
 ] as const)
-  test(`publication lifecycle: ${label} invokes the validator once and is blocked`, (t) => {
-    const result = npm(releaseFixture(t), enabled, env);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Only the verified/u);
-    assert.equal(result.validators, 1);
-  }, 120_000);
+  test(
+    `publication lifecycle: ${label} invokes the validator once and is blocked`,
+    { timeout: 120_000 },
+    (t) => {
+      const result = npm(releaseFixture(t), enabled, env);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Only the verified/u);
+      assert.equal(result.validators, 1);
+    },
+  );
 
 for (const [label, env] of [
   ["authorized publish", {}],
@@ -191,27 +208,47 @@ for (const [label, env] of [
     { npm_config_ignore_scripts: "true" },
   ],
 ] as const)
-  test(`publication lifecycle: ${label} invokes the validator once and succeeds`, (t) => {
-    has(npm(releaseFixture(t), enabled, { ...authorized, ...env }), {
-      status: 0,
-      validators: 1,
-    });
-  }, 120_000);
-
-test("publication lifecycle: omitted script enablement bypasses the validator", (t) => {
-  has(npm(releaseFixture(t), publish, { npm_config_ignore_scripts: "true" }), {
-    status: 0,
-    validators: 0,
-  });
-}, 120_000);
-
-test("publication lifecycle: pack and tarball publish bypass prepublishOnly", (t) => {
-  const directory = releaseFixture(t);
-  const bypassed = { status: 0, validators: 0 };
-  has(npm(directory, ["pack", "--ignore-scripts"]), bypassed);
-  const archive = path.join(directory, `killeros-${version}.tgz`);
-  has(
-    npm(directory, ["publish", archive, "--dry-run", "--ignore-scripts=false"]),
-    bypassed,
+  test(
+    `publication lifecycle: ${label} invokes the validator once and succeeds`,
+    { timeout: 120_000 },
+    (t) => {
+      has(npm(releaseFixture(t), enabled, { ...authorized, ...env }), {
+        status: 0,
+        validators: 1,
+      });
+    },
   );
-}, 120_000);
+
+test(
+  "publication lifecycle: omitted script enablement bypasses the validator",
+  { timeout: 120_000 },
+  (t) => {
+    has(
+      npm(releaseFixture(t), publish, { npm_config_ignore_scripts: "true" }),
+      {
+        status: 0,
+        validators: 0,
+      },
+    );
+  },
+);
+
+test(
+  "publication lifecycle: pack and tarball publish bypass prepublishOnly",
+  { timeout: 120_000 },
+  (t) => {
+    const directory = releaseFixture(t);
+    const bypassed = { status: 0, validators: 0 };
+    has(npm(directory, ["pack", "--ignore-scripts"]), bypassed);
+    const archive = path.join(directory, `killeros-${version}.tgz`);
+    has(
+      npm(directory, [
+        "publish",
+        archive,
+        "--dry-run",
+        "--ignore-scripts=false",
+      ]),
+      bypassed,
+    );
+  },
+);
