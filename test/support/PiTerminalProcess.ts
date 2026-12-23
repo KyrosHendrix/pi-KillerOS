@@ -23,7 +23,6 @@ export class PiTerminalProcess {
   private exitCode: number | undefined;
   private parsedSequence = 0;
   private parsedBells = 0;
-  private parsedTitles = 0;
   private readonly parsedTitleHistory: string[] = [];
   private pendingWrites = 0;
   private readonly nativeResources = new Set<number>();
@@ -66,7 +65,6 @@ export class PiTerminalProcess {
       options.onBell?.();
     });
     this.terminal.onTitleChange((title) => {
-      this.parsedTitles++;
       this.parsedTitleHistory.push(title);
       if (this.parsedTitleHistory.length > 32) this.parsedTitleHistory.shift();
       options.onTitle?.(title);
@@ -134,9 +132,6 @@ export class PiTerminalProcess {
   get bellCount(): number {
     return this.parsedBells;
   }
-  get titleCount(): number {
-    return this.parsedTitles;
-  }
   get titles(): readonly string[] {
     return this.parsedTitleHistory;
   }
@@ -150,6 +145,24 @@ export class PiTerminalProcess {
       );
     }
     return lines.join("\n");
+  }
+
+  foreground(line: string, text = line): string[] {
+    const buffer = this.terminal.buffer.active;
+    for (let row = 0; row < this.terminal.rows; row++) {
+      const cells = buffer.getLine(buffer.viewportY + row);
+      const content = cells?.translateToString(true) ?? "";
+      if (!content.includes(line)) continue;
+      const start = content.indexOf(text);
+      const colors = Array.from(text, (_, offset) => {
+        const cell = cells?.getCell(start + offset);
+        return cell?.isFgRGB()
+          ? cell.getFgColor().toString(16).padStart(6, "0")
+          : "default";
+      });
+      return [...new Set(colors)];
+    }
+    return [];
   }
 
   diagnostics(): string {
@@ -186,6 +199,10 @@ export class PiTerminalProcess {
     options: { signal: AbortSignal; after?: number; timeoutMs?: number },
   ): Promise<string> {
     return Effect.runPromise(this.waitForScreenEffect(predicate, options));
+  }
+
+  waitForExit(): Promise<number | undefined> {
+    return Effect.runPromise(this.waitForExitEffect(15_000));
   }
 
   close(options: { force?: boolean } = {}): Promise<TerminalCloseResult> {
@@ -344,7 +361,7 @@ export class PiTerminalProcess {
           if (Exit.isFailure(outcome))
             closeFailures.push(Cause.squash(outcome.cause));
         });
-        if (this.exitCode === undefined) {
+        if (this.exitCode === undefined && this.pty.exitCode === null) {
           if (force) {
             const outcome = yield* Effect.exit(
               Effect.sync(() => this.pty.kill("SIGKILL")),

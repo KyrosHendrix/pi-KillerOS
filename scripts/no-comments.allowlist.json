@@ -2,56 +2,6 @@
   "Killeros.ts": [
     "/** Output-token budget for /handoff summaries; invalid values fall back to killeros.json, then the default. */"
   ],
-  "test/Activity.e2e.test.ts": [
-    "// Explicit Enter avoids ConPTY translating a bare CR into Shift+Enter.",
-    "// Explicit Enter avoids ConPTY translating a bare CR into Shift+Enter."
-  ],
-  "test/BlockedGoalCompletion.e2e.test.ts": [
-    "// Vector: the legacy non-string evidence value 42 reaches the real Pi path: typebox converts",
-    "// it to \"42\", so the eligible window completes with that string instead of rejecting."
-  ],
-  "test/BoundedText.e2e.test.ts": [
-    "// ConPTY/xterm interpret emoji and combining cells differently from Pi. The producer",
-    "// assertion checks every source grapheme; compare parsed rows for ASCII and CJK."
-  ],
-  "test/CompactionManual.e2e.test.ts": [
-    "// Probe files can lead stdout delivery. A native response bounds earlier RPC notifications."
-  ],
-  "test/CompactionSessionBoundaries.e2e.test.ts": [
-    "// Pi labels that request manual even though KillerOS initiated it automatically."
-  ],
-  "test/Display.e2e.test.ts": [
-    "// Explicit Enter avoids ConPTY translating a bare CR into Shift+Enter.",
-    "// JSON exponent overflow preserves actual infinities on native load instead of serializing NaN as null."
-  ],
-  "test/Footer.e2e.test.ts": [
-    "// Model-argument completion can consume the first Enter without executing the command.",
-    "// The first Enter may accept Pi's argument completion rather than run /model.",
-    "// ConPTY clamps its physical size to at least two columns."
-  ],
-  "test/GoalCompletionVerification.e2e.test.ts": [
-    "// Windows file IDs exceed 2^53, so numeric inode values can collide for distinct files."
-  ],
-  "test/Goals.e2e.test.ts": [
-    "// Compaction estimates context from the last assistant usage, so padded seeds carry a larger count.",
-    "// A conversation is required for SessionManager to flush the seeded file before Pi starts.",
-    "// Compaction estimates context from the last assistant usage, so padded seeds carry a larger count.",
-    "// Pi omits the tools field entirely when nothing is declared to the model."
-  ],
-  "test/HandoffTerminal.e2e.test.ts": [
-    "// A writer may be between truncation and its synchronous write. The next watch event checks the full file."
-  ],
-  "test/PiExtensionContract.test.ts": [
-    "// Observe input while the probe is alive; native PTY exit can discard unread final bytes."
-  ],
-  "test/ShellUi.e2e.test.ts": ["// ConPTY's physical minimum is two columns."],
-  "test/runtime-native-provider.e2e.test.ts": [
-    "// Paste keeps argument autocomplete from consuming Enter instead of submitting the command."
-  ],
-  "test/runtime-tools.e2e.test.ts": [
-    "// Pi serializes a whole batch if any tool is sequential, so isolate each decision tool.",
-    "// Pi keeps the run's system prompt while completion removes the tool before its follow-up."
-  ],
   "test/support/TimerResolution.ts": [
     "// Plain JavaScript spares every Pi child from loading Node's type stripper."
   ],

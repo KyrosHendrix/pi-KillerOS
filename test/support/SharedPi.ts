@@ -71,9 +71,10 @@ export function sharedPi(prefix: string) {
         temporary: path.join(directory, "tmp"),
         directory: scenario,
         project: path.join(scenario, "project"),
-        sessions: path.join(scenario, "sessions"),
+        sessions: path.join(directory, "sessions"),
       };
-      rmSync(folders.agent, { recursive: true, force: true });
+      for (const folder of [folders.agent, folders.sessions])
+        rmSync(folder, { recursive: true, force: true });
       for (const folder of Object.values(folders))
         mkdirSync(folder, { recursive: true });
       return folders;
