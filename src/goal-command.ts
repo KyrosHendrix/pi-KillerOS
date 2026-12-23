@@ -6,7 +6,12 @@ import type {
 import { Cause, Clock, Effect, Exit, Result, Schema } from "./effect.ts";
 import { formatTime, formatTokens } from "./display.ts";
 import { errorMessage, reportError } from "./errors.ts";
-import type { GoalRuntime, GoalState, GoalStatus } from "./goal-model.ts";
+import type {
+  GoalFileVerification,
+  GoalRuntime,
+  GoalState,
+  GoalStatus,
+} from "./goal-model.ts";
 import {
   clearGoalStateEffect,
   endGoalTurn,
@@ -219,7 +224,6 @@ interface GoalCommandScope {
   runtime: GoalRuntime;
   ctx: ExtensionCommandContext;
   generation: number;
-  initiatingState: GoalState | undefined;
   ownsGoal: () => boolean;
   ownsCommand: () => boolean;
 }
@@ -456,67 +460,78 @@ const resumeGoalCommandEffect = Effect.fnUntraced(function* (
   return;
 });
 
+const COMPACTION_RETRY_MILLISECONDS = 10;
+
+const prepareGoalEditEffect = Effect.fnUntraced(function* (
+  scope: GoalCommandScope,
+  objective: string,
+  ownsEdit: () => boolean,
+): Effect.fn.Return<
+  { verification: GoalFileVerification | undefined } | undefined,
+  GoalWaitError | GoalVerificationError
+> {
+  const { runtime, ctx } = scope;
+  for (;;) {
+    yield* Effect.tryPromise({
+      try: () => ctx.waitForIdle(),
+      catch: waitError,
+    });
+    if (!ownsEdit()) return undefined;
+    if (runtime.automaticCompaction?.outcome === "pending") {
+      yield* Effect.sleep(COMPACTION_RETRY_MILLISECONDS);
+      if (!ownsEdit()) return undefined;
+      continue;
+    }
+    const state = runtime.state;
+    const verification = yield* inferVerification(objective, ctx.cwd);
+    if (!ownsEdit()) return undefined;
+    if (runtime.state === state && ctx.isIdle()) return { verification };
+  }
+});
+
 const editGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
   objective: string,
 ): Effect.fn.Return<void, GoalCommandFailure> {
-  const { pi, runtime, ctx, generation, initiatingState } = scope;
-  const mutation = runtime.mutation;
-  const ownsEdit = (): boolean =>
-    runtime.lifecycleGeneration === generation &&
-    runtime.mutation === mutation &&
-    runtime.state?.status === initiatingState?.status;
+  const { pi, runtime, ctx, generation } = scope;
+  const submittedWhileActive = runtime.state?.status === "active";
   const hold = Symbol();
   runtime.continuationHeld = hold;
-  const waitOutcome = yield* Effect.result(
-    Effect.tryPromise({
-      try: () => ctx.waitForIdle(),
-      catch: waitError,
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          releaseContinuationHold(pi, runtime, ctx, hold);
-        }),
-      ),
-    ),
+  const ownsEdit = (): boolean =>
+    runtime.lifecycleGeneration === generation &&
+    runtime.continuationHeld === hold;
+  const prepared = yield* Effect.result(
+    prepareGoalEditEffect(scope, objective, ownsEdit),
   );
-  if (!ownsEdit()) {
-    if (runtime.lifecycleGeneration === generation)
-      yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
-    return;
-  }
-  if (Result.isFailure(waitOutcome)) {
-    reportError(
-      ctx,
-      "Goal objective could not be updated",
-      waitOutcome.failure,
-    );
+  if (!ownsEdit()) return;
+  releaseContinuationHold(pi, runtime, ctx, hold);
+  if (Result.isFailure(prepared)) {
+    reportError(ctx, "Goal objective could not be updated", prepared.failure);
     yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
     return;
   }
+  if (prepared.success === undefined) return;
+  const { verification } = prepared.success;
   const state = runtime.state;
-  const verificationOutcome = yield* Effect.result(
-    inferVerification(objective, ctx.cwd),
-  );
-  if (Result.isFailure(verificationOutcome)) {
-    if (!ownsEdit() || runtime.state !== state) return;
-    reportError(
-      ctx,
-      "Goal objective could not be updated",
-      verificationOutcome.failure,
+  if (!state || (state.status !== "active" && state.status !== "paused")) {
+    ctx.ui.notify(
+      `Goal objective was not updated: the goal is ${state?.status ?? "cleared"}`,
+      "warning",
     );
-    yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
     return;
   }
-  if (!ownsEdit() || runtime.state !== state) return;
-  if (!state || (state.status !== "active" && state.status !== "paused"))
-    return;
-  const verification = verificationOutcome.success;
   const edited = yield* Effect.result(
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const next = yield* Effect.try({
-        try: () => editGoalState(state, objective, verification, now),
+        try: () =>
+          editGoalState(
+            state,
+            objective,
+            verification,
+            now,
+            submittedWhileActive,
+          ),
         catch: editStateError,
       });
       yield* persistGoalStateEffect(pi, runtime, "edit", next);
@@ -525,7 +540,9 @@ const editGoalEffect = Effect.fnUntraced(function* (
       if (next.status === "paused") {
         if (ctx.mode !== "tui")
           ctx.ui.notify(
-            "Goal objective updated. The goal is paused; run /goal resume to continue.",
+            next.resumeAfterManualCompaction === true
+              ? "Goal objective updated. The goal is paused. If /compact is running, KillerOS will continue the goal after Pi saves the summary. Otherwise, run /goal resume to continue."
+              : "Goal objective updated. The goal is paused; run /goal resume to continue.",
             "info",
           );
       } else {
@@ -736,7 +753,6 @@ export function registerGoalCommand(
       runtime,
       ctx,
       generation,
-      initiatingState,
       ownsGoal,
       ownsCommand,
     };

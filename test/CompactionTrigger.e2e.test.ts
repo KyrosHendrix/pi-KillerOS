@@ -255,6 +255,7 @@ let sequence = 0;
 let compactionIndex = 0;
 let agentEndHeld = false;
 let settledPromptSent = false;
+let releaseCompaction = () => {};
 const readPlan = () => JSON.parse(readFileSync(planPath, "utf8"));
 function record(type, details = {}) {
   appendFileSync(observerPath, JSON.stringify({ sequence: ++sequence, type, ...details }) + "\n", "utf8");
@@ -295,6 +296,10 @@ export default function observeCompaction(pi) {
         terminate: true,
       };
     },
+  });
+  pi.registerCommand("fixture-compaction-release", {
+    description: "Finish the held compaction",
+    handler: async () => releaseCompaction(),
   });
   pi.registerCommand("fixture-compaction-abort", {
     description: "Abort the real request before releasing the observed agent-end barrier",
@@ -366,7 +371,13 @@ export default function observeCompaction(pi) {
       hasSummarizableMessages: event.preparation.messagesToSummarize.length > 0,
       signalAbortedAtEntry: event.signal.aborted,
     });
-    if (action === "custom") {
+    if (action.startsWith("held-")) {
+      const released = new Promise((resolve) => { releaseCompaction = resolve; });
+      record("compaction_held");
+      await released;
+    }
+    if (action === "held-cancel") return { cancel: true };
+    if (action === "custom" || action === "held-custom") {
       return { compaction: {
         summary: "Local compaction fixture summary.",
         firstKeptEntryId: event.preparation.firstKeptEntryId,
@@ -381,11 +392,15 @@ export default function observeCompaction(pi) {
     }
     return undefined;
   });
-  pi.on("session_compact", (event) => record("session_compact", {
-    reason: event.reason,
-    fromExtension: event.fromExtension,
-    summary: event.compactionEntry.summary,
-  }));
+  pi.on("session_compact", async (event) => {
+    record("session_compact", {
+      reason: event.reason,
+      fromExtension: event.fromExtension,
+      summary: event.compactionEntry.summary,
+    });
+    const { compactionEndDelay } = readPlan();
+    if (compactionEndDelay) await new Promise((resolve) => setTimeout(resolve, compactionEndDelay));
+  });
   pi.on("session_compact_failed", (event) => record("session_compact_failed", {
     reason: event.reason,
     errorMessage: event.errorMessage ?? null,
@@ -799,6 +814,7 @@ function writeProbePlan(
   filePath: string,
   plan: {
     compactActions: string[];
+    compactionEndDelay?: number;
     holdAtAgentEnd?: boolean;
     settledPrompt?: string;
     toolOutputLength?: number;
@@ -3465,6 +3481,513 @@ test(
         undefined,
         "default",
       ),
+    ),
+);
+
+test(
+  "context that stays above the threshold after a compaction compacts again once it grows",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "compaction-still-high",
+        ["custom", "custom"],
+        (fixture) =>
+          Effect.gen(function* () {
+            yield* expectCompactions(
+              fixture,
+              [90_000, 80_000],
+              1,
+              "The first compaction leaves 80k against a 75k threshold.",
+            );
+            yield* expectCompactions(
+              fixture,
+              [88_000],
+              1,
+              "Growth below a tenth of the window does not compact again.",
+            );
+            yield* expectCompactions(
+              fixture,
+              [92_000, 10_000],
+              2,
+              "Growth past a tenth of the window compacts again.",
+            );
+          }),
+        undefined,
+        "default",
+      ),
+    ),
+);
+
+const goalObjective = (fixture: RpcFixture) =>
+  Effect.map(getRpcEntries(fixture), (entries) => {
+    const saved = entries
+      .filter((entry) => entry.customType === "killeros-goal")
+      .at(-1);
+    const state = record(record(saved?.data, "goal entry").state, "goal state");
+    return `${stringField(state, "status")}: ${stringField(state, "objective")}`;
+  });
+
+const startHeldGoalTurn = Effect.fnUntraced(function* (
+  fixture: RpcFixture,
+  decided: boolean,
+  held: ProviderReply = {
+    kind: "text",
+    content: "The goal turn ends.",
+    usageTokens: 10_000,
+  },
+) {
+  fixture.provider.enqueue({
+    kind: "text",
+    content: "Hello.",
+    usageTokens: 10_000,
+  });
+  const cursor = yield* submitRpcPrompt(fixture, "Hello.");
+  yield* waitForSettlements(fixture, cursor, 1, "first request");
+  if (decided)
+    fixture.provider.enqueue({
+      kind: "goal",
+      decision: {
+        status: "continue",
+        evidence: "The first step is done",
+        nextAction: "Take the second step",
+      },
+      usageTokens: 10_000,
+    });
+  const barrier = fixture.provider.holdNext(held);
+  yield* submitRpcPrompt(fixture, "/goal Original objective", "handled");
+  yield* waitForProviderRequest(fixture, decided ? 3 : 2);
+  return barrier;
+});
+
+const enqueueGoalTurnEnd = (fixture: RpcFixture): void =>
+  fixture.provider.enqueue({
+    kind: "text",
+    content: "The goal turn ran.",
+    usageTokens: 10_000,
+  });
+
+const goalTools = "killeros_goal_update";
+
+test(
+  "/compact after an accepted turn decision starts the next goal turn",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "manual-compaction-decided",
+        ["custom"],
+        (fixture) =>
+          Effect.gen(function* () {
+            const barrier = yield* startHeldGoalTurn(fixture, true);
+            enqueueGoalTurnEnd(fixture);
+            yield* rpcCommand(fixture, "compact");
+            barrier.release();
+            const request = yield* waitForProviderRequest(fixture, 4);
+            assert.match(
+              JSON.stringify(request.body.messages),
+              /Turn: 2.*Take the second step/u,
+            );
+          }),
+        undefined,
+        15,
+        goalTools,
+      ),
+    ),
+);
+
+for (const { compaction, action } of [
+  { compaction: "manual compaction", action: "held-custom" },
+  { compaction: "manual compaction that is cancelled", action: "held-cancel" },
+  { compaction: "automatic compaction", action: "held-custom" },
+  {
+    compaction: "automatic compaction that is cancelled",
+    action: "held-cancel",
+  },
+])
+  test(
+    `a goal resumed during ${compaction} starts its next turn once`,
+    { timeout: 240_000 },
+    (t: TestContext) =>
+      Effect.runPromise(
+        withTriggerFixture(
+          t,
+          "goal-resumed-during-compaction",
+          [action],
+          (fixture) =>
+            Effect.gen(function* () {
+              const automatic = compaction.startsWith("automatic");
+              const barrier = yield* startHeldGoalTurn(
+                fixture,
+                false,
+                automatic
+                  ? {
+                      kind: "text",
+                      content: "This fills the context.",
+                      usageTokens: 90_000,
+                      callsTool: true,
+                    }
+                  : undefined,
+              );
+              enqueueGoalTurnEnd(fixture);
+              if (automatic) barrier.release();
+              else void fixture.rpc.send({ type: "compact", id: "held" });
+              yield* waitForProbe(
+                fixture,
+                (event) => event.type === "compaction_held",
+                "held compaction",
+              );
+              barrier.release();
+              yield* submitRpcPrompt(fixture, "/goal resume", "handled");
+              const cursor = yield* submitRpcPrompt(
+                fixture,
+                "/fixture-compaction-release",
+                "handled",
+              );
+              const request = yield* waitForProviderRequest(fixture, 3);
+              assert.match(JSON.stringify(request.body.messages), /Turn: 2/u);
+              yield* waitForSettlements(fixture, cursor, 1, "resumed turn");
+              yield* Effect.sleep(500);
+              assert.equal(fixture.provider.requests.length, 3);
+            }),
+          undefined,
+          15,
+          goalTools,
+        ),
+      ),
+  );
+
+test(
+  "a goal edit applies when the running turn ends by pausing the goal",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "goal-edit-paused",
+        [],
+        (fixture) =>
+          Effect.gen(function* () {
+            const barrier = yield* startHeldGoalTurn(fixture, false);
+            const cursor = fixture.rpc.currentSequence;
+            void fixture.rpc.send({
+              type: "prompt",
+              id: "edit",
+              message: "/goal edit Revised objective",
+            });
+            yield* Effect.sleep(500);
+            barrier.release();
+            yield* waitForNotification(
+              fixture,
+              cursor,
+              (message) =>
+                message ===
+                "Goal objective updated. The goal is paused; run /goal resume to continue.",
+              "edit of a paused goal",
+            );
+            assert.equal(
+              yield* goalObjective(fixture),
+              "paused: Revised objective",
+            );
+          }),
+        undefined,
+        15,
+        goalTools,
+      ),
+    ),
+);
+
+test(
+  "the newest of two waiting goal edits applies",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "goal-edit-twice",
+        [],
+        (fixture) =>
+          Effect.gen(function* () {
+            const barrier = yield* startHeldGoalTurn(fixture, true);
+            enqueueGoalTurnEnd(fixture);
+            for (const objective of ["First revision", "Second revision"]) {
+              void fixture.rpc.send({
+                type: "prompt",
+                id: objective,
+                message: `/goal edit ${objective}`,
+              });
+              yield* Effect.sleep(300);
+            }
+            barrier.release();
+            const request = yield* waitForProviderRequest(fixture, 4);
+            const sent = JSON.stringify(request.body.messages);
+            assert.match(sent, /Second revision/u);
+            assert.doesNotMatch(sent, /First revision/u);
+          }),
+        undefined,
+        15,
+        goalTools,
+      ),
+    ),
+);
+
+test(
+  "a goal edit waiting through automatic compaction applies and the goal continues",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      withTriggerFixture(
+        t,
+        "goal-edit-compaction",
+        ["held-custom"],
+        (fixture) =>
+          Effect.gen(function* () {
+            const barrier = yield* startHeldGoalTurn(fixture, false, {
+              kind: "text",
+              content: "This fills the context.",
+              usageTokens: 90_000,
+              callsTool: true,
+            });
+            enqueueGoalTurnEnd(fixture);
+            void fixture.rpc.send({
+              type: "prompt",
+              id: "edit",
+              message: "/goal edit Revised objective",
+            });
+            yield* Effect.sleep(500);
+            barrier.release();
+            yield* waitForProbe(
+              fixture,
+              (event) => event.type === "compaction_held",
+              "held compaction",
+            );
+            yield* submitRpcPrompt(
+              fixture,
+              "/fixture-compaction-release",
+              "handled",
+            );
+            const request = yield* waitForProviderRequest(fixture, 3);
+            const sent = JSON.stringify(request.body.messages);
+            assert.match(sent, /Revised objective/u);
+            assert.doesNotMatch(sent, /Original objective/u);
+          }),
+        undefined,
+        15,
+        goalTools,
+      ),
+    ),
+);
+
+for (const { turn, decided, action, pause, slow } of [
+  { turn: "an undecided turn", decided: false, action: "held-custom" },
+  { turn: "a decided turn", decided: true, action: "held-custom" },
+  {
+    turn: "a turn whose compaction is cancelled",
+    decided: false,
+    action: "held-cancel",
+  },
+  {
+    turn: "a turn the user then pauses",
+    decided: false,
+    action: "held-custom",
+    pause: true,
+  },
+  {
+    turn: "a turn before the edit's file check ends",
+    decided: false,
+    action: "held-custom",
+    slow: true,
+  },
+])
+  test(
+    `a goal edit waiting when /compact stops ${turn} saves the objective and continues only when allowed`,
+    { timeout: 240_000 },
+    (t: TestContext) =>
+      Effect.runPromise(
+        withTriggerFixture(
+          t,
+          "goal-edit-manual-compaction",
+          [action],
+          (fixture) =>
+            Effect.gen(function* () {
+              const objective = slow
+                ? "Revised objective: update `large.bin`"
+                : "Revised objective";
+              if (slow)
+                writeFileSync(
+                  path.join(fixture.project, "large.bin"),
+                  Buffer.alloc(60_000_000),
+                );
+              const barrier = yield* startHeldGoalTurn(fixture, decided);
+              enqueueGoalTurnEnd(fixture);
+              const cursor = fixture.rpc.currentSequence;
+              void fixture.rpc.send({
+                type: "prompt",
+                id: "edit",
+                message: `/goal edit ${objective}`,
+              });
+              yield* Effect.sleep(500);
+              void fixture.rpc.send({ type: "compact", id: "held" });
+              yield* waitForProbe(
+                fixture,
+                (event) => event.type === "compaction_held",
+                "held compaction",
+              );
+              barrier.release();
+              if (!slow) {
+                yield* waitForNotification(
+                  fixture,
+                  cursor,
+                  (message) => message.startsWith("Goal objective updated."),
+                  "edit before the compaction ends",
+                );
+                assert.equal(
+                  yield* goalObjective(fixture),
+                  "paused: Revised objective",
+                );
+              }
+              if (pause)
+                yield* submitRpcPrompt(fixture, "/goal pause", "handled");
+              const released = yield* submitRpcPrompt(
+                fixture,
+                "/fixture-compaction-release",
+                "handled",
+              );
+              const sentBefore = decided ? 3 : 2;
+              if (pause || action === "held-cancel") {
+                yield* waitForProbe(
+                  fixture,
+                  (event) =>
+                    event.type ===
+                    (pause ? "session_compact" : "session_compact_failed"),
+                  "end of the compaction",
+                );
+                yield* Effect.sleep(500);
+                assert.equal(
+                  yield* goalObjective(fixture),
+                  "paused: Revised objective",
+                );
+                assert.equal(fixture.provider.requests.length, sentBefore);
+                return;
+              }
+              const request = yield* waitForProviderRequest(
+                fixture,
+                sentBefore + 1,
+              );
+              const sent = JSON.stringify(request.body.messages);
+              assert.match(sent, /Turn: 2/u);
+              assert.match(sent, /Revised objective/u);
+              assert.doesNotMatch(sent, /Original objective/u);
+              yield* waitForSettlements(fixture, released, 1, "edited turn");
+              yield* Effect.sleep(500);
+              assert.equal(fixture.provider.requests.length, sentBefore + 1);
+            }),
+          undefined,
+          15,
+          goalTools,
+        ),
+      ),
+  );
+
+test(
+  "a message queued during /compact carries the interrupted goal turn and its continuation",
+  { timeout: 240_000 },
+  (t: TestContext) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const tui = yield* startTuiFixture({
+          label: "goal-message-during-compaction",
+          tools: goalTools,
+          percentRemaining: 15,
+          reserveTokens: 1,
+          keepRecentTokens: 1,
+          compactActions: ["held-custom"],
+          signal: t.signal,
+        });
+        const outcome = yield* Effect.exit(
+          Effect.gen(function* () {
+            const submit = (text: string) =>
+              Effect.promise(() =>
+                tui.terminal.submitEditorText(text, { signal: t.signal }),
+              );
+            writeProbePlan(tui.planFile, {
+              compactActions: ["held-custom"],
+              compactionEndDelay: 300,
+            });
+            const answer = (content: string): ProviderReply => ({
+              kind: "text",
+              content,
+              usageTokens: 10_000,
+            });
+            tui.provider.enqueue(answer("Hello."));
+            yield* submit("Hello.");
+            yield* waitForProbe(
+              tui,
+              (event) => event.type === "agent_settled",
+              "first request",
+            );
+            const goalTurn = tui.provider.holdNext(
+              answer("The goal turn ends."),
+            );
+            const userAnswer = tui.provider.holdNext(answer("Four."));
+            tui.provider.enqueue(answer("The goal turn ran."));
+            yield* submit("/goal Original objective");
+            yield* waitForProviderRequest(tui, 2);
+            yield* submit("/compact");
+            const held = yield* waitForProbe(
+              tui,
+              (event) => event.type === "compaction_held",
+              "held compaction",
+            );
+            goalTurn.release();
+            yield* submit("What is two plus two?");
+            yield* submit("/fixture-compaction-release");
+            yield* waitForProviderRequest(tui, 3);
+            yield* Effect.sleep(200);
+            userAnswer.release();
+            yield* waitForProbe(
+              tui,
+              (event) => event.type === "agent_settled",
+              "queued request",
+              held.sequence,
+            );
+            assert.deepEqual(
+              readProbeEvents(tui)
+                .filter(
+                  (event) =>
+                    event.sequence > held.sequence &&
+                    ["message_start", "agent_start"].includes(event.type),
+                )
+                .map((event) => event.customType ?? event.role ?? event.type),
+              [
+                "agent_start",
+                "user",
+                "killeros-goal-turn",
+                "assistant",
+                "killeros-goal-continuation",
+                "assistant",
+              ],
+            );
+          }),
+        );
+        const evidence = captureFailureEvidence([tui]);
+        const errors = [
+          ...(Exit.isFailure(outcome) ? [Cause.squash(outcome.cause)] : []),
+          ...(yield* closeFixture(tui)),
+          ...(yield* removeFixture(tui)),
+        ];
+        if (errors.length > 0)
+          yield* reportFailure({
+            scenarioId: "goal-message-during-compaction",
+            message:
+              "Message queued during /compact failed or did not clean up",
+            errors,
+            evidence,
+            details: {},
+          });
+      }),
     ),
 );
 

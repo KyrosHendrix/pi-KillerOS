@@ -24,9 +24,41 @@ import { boundGoalText } from "./goal-state.ts";
 import type { GoalRuntime, GoalState } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
+const IDLE_RETRY_MILLISECONDS = 10;
+
 const deferGoalTurnWorkEffect = (work: () => void): Effect.Effect<void> =>
   Effect.sync(() => {
     setImmediate(work);
+  });
+
+const deferUntilCompactionEndsEffect = (
+  runtime: GoalRuntime,
+  ctx: ExtensionContext,
+  work: () => void,
+): Effect.Effect<void> => {
+  const { lifecycleGeneration, state } = runtime;
+  const attempt = (): void => {
+    if (
+      runtime.lifecycleGeneration !== lifecycleGeneration ||
+      runtime.state !== state
+    )
+      return;
+    const editWaits = runtime.continuationHeld !== undefined;
+    if (ctx.signal !== undefined || (ctx.isIdle() && !editWaits)) work();
+    else setTimeout(attempt, IDLE_RETRY_MILLISECONDS);
+  };
+  return deferGoalTurnWorkEffect(attempt);
+};
+
+const continueGoalAfterCompactionEffect = (
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  ctx: ExtensionContext,
+  notice: string,
+): Effect.Effect<void> =>
+  deferUntilCompactionEndsEffect(runtime, ctx, () => {
+    if (scheduleGoalContinuation(pi, runtime, ctx) && ctx.mode !== "tui")
+      ctx.ui.notify(notice, "info");
   });
 
 function pauseGoalForPossibleManualCompaction(
@@ -57,9 +89,9 @@ const recoverGoalAfterManualCompactionEffect = Effect.fnUntraced(function* (
   )
     return false;
   const state = runtime.state;
-  const resumeUndecidedTurn = state.turnDecision === undefined;
+  const resumeUndecidedTurn =
+    state.turnDecision === undefined && state.turnPhase !== "ready";
   const turn = runtime.goalTurn?.turn ?? state.turns;
-  const generation = runtime.lifecycleGeneration;
   const transitionExit = yield* Effect.exit(
     Effect.try({
       try: () =>
@@ -82,7 +114,6 @@ const recoverGoalAfterManualCompactionEffect = Effect.fnUntraced(function* (
     );
     return false;
   }
-  const resumed: GoalState = transitionExit.value;
   runtime.automaticCompaction = undefined;
   if (resumeUndecidedTurn) {
     runtime.goalTurn = {
@@ -96,17 +127,16 @@ const recoverGoalAfterManualCompactionEffect = Effect.fnUntraced(function* (
         "Manual compaction complete. The interrupted goal turn resumed.",
         "info",
       );
-    yield* deferGoalTurnWorkEffect(() => {
-      if (
-        runtime.lifecycleGeneration !== generation ||
-        runtime.state !== resumed
-      )
-        return;
+    yield* deferUntilCompactionEndsEffect(runtime, ctx, () => {
       resumeInterruptedGoalTurn(pi, runtime, ctx);
     });
   } else {
-    if (scheduleGoalContinuation(pi, runtime, ctx) && ctx.mode !== "tui")
-      ctx.ui.notify("Manual compaction complete. Goal resumed.", "info");
+    yield* continueGoalAfterCompactionEffect(
+      pi,
+      runtime,
+      ctx,
+      "Manual compaction complete. Goal resumed.",
+    );
   }
   return true;
 });
@@ -473,12 +503,31 @@ const agentSettledEffect = Effect.fnUntraced(function* (
   settleGoalTurn(pi, runtime, ctx, settledTurn);
 });
 
+const continueGoalResumedDuringCompactionEffect = Effect.fnUntraced(function* (
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  event: { reason: string },
+  ctx: ExtensionContext,
+): Effect.fn.Return<void> {
+  if (
+    event.reason !== "manual" ||
+    runtime.state?.status !== "active" ||
+    runtime.goalTurnInFlight
+  )
+    return;
+  yield* continueGoalAfterCompactionEffect(pi, runtime, ctx, "Goal resumed");
+});
+
 const sessionCompactEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   event: { reason: string },
   ctx: ExtensionContext,
 ): Effect.fn.Return<void> {
+  if (runtime.state?.status === "active") {
+    yield* continueGoalResumedDuringCompactionEffect(pi, runtime, event, ctx);
+    return;
+  }
   if (runtime.automaticCompaction !== undefined) return;
   if (event.reason !== "manual") return;
   yield* recoverGoalAfterManualCompactionEffect(pi, runtime, ctx);
@@ -494,6 +543,12 @@ export function registerGoalSettlement(
 
   pi.on("session_compact", (event, ctx) => {
     Effect.runSync(sessionCompactEffect(pi, runtime, event, ctx));
+  });
+
+  pi.on("session_compact_failed", (event, ctx) => {
+    Effect.runSync(
+      continueGoalResumedDuringCompactionEffect(pi, runtime, event, ctx),
+    );
   });
 
   return {
