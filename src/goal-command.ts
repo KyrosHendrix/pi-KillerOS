@@ -7,6 +7,7 @@ import { Cause, Clock, Effect, Exit, Result, Schema } from "./effect.ts";
 import { formatTime, formatTokens } from "./display.ts";
 import { errorMessage, reportError } from "./errors.ts";
 import type {
+  ContinuationHold,
   GoalFileVerification,
   GoalRuntime,
   GoalState,
@@ -483,6 +484,8 @@ const prepareGoalEditEffect = Effect.fnUntraced(function* (
       continue;
     }
     const state = runtime.state;
+    if (state?.status !== "active" && state?.status !== "paused")
+      return { verification: undefined };
     const verification = yield* inferVerification(objective, ctx.cwd);
     if (!ownsEdit()) return undefined;
     if (runtime.state === state && ctx.isIdle()) return { verification };
@@ -494,8 +497,11 @@ const editGoalEffect = Effect.fnUntraced(function* (
   objective: string,
 ): Effect.fn.Return<void, GoalCommandFailure> {
   const { pi, runtime, ctx, generation } = scope;
-  const submittedWhileActive = runtime.state?.status === "active";
-  const hold = Symbol();
+  const hold: ContinuationHold = {
+    keepsManualRecovery:
+      runtime.state?.status === "active" ||
+      runtime.continuationHeld?.keepsManualRecovery === true,
+  };
   runtime.continuationHeld = hold;
   const ownsEdit = (): boolean =>
     runtime.lifecycleGeneration === generation &&
@@ -530,7 +536,7 @@ const editGoalEffect = Effect.fnUntraced(function* (
             objective,
             verification,
             now,
-            submittedWhileActive,
+            hold.keepsManualRecovery,
           ),
         catch: editStateError,
       });
@@ -597,7 +603,7 @@ const startGoalEffect = Effect.fnUntraced(function* (
     if (!replace || !ownsCommand()) return;
   }
 
-  const hold = Symbol();
+  const hold: ContinuationHold = { keepsManualRecovery: false };
   runtime.continuationHeld = hold;
   const body = Effect.gen(function* () {
     const waitOutcome = yield* Effect.result(
