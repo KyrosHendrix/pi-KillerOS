@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import * as Effect from "effect/Effect";
 import { createSlashCommandResolver } from "../src/commands.ts";
-import { test } from "./support/EffectTest.ts";
+import { test, wait } from "./support/EffectTest.ts";
 import { has, record, records, type Json } from "./support/JsonRecord.ts";
 import { scenarioRunner, type ScenarioPi } from "./support/ScenarioPi.ts";
 
@@ -282,6 +282,7 @@ for (const active of [false, true])
       }
       const before = yield* pi.prompt("/exit");
       yield* pi.event("session_shutdown", { reason: "quit" }, before);
+      assert.equal(yield* wait(pi.terminal.waitForExit()), 0);
       assert.deepEqual(
         pi.events("agent_end").map(({ stopReason }) => stopReason),
         active ? ["aborted"] : [],
