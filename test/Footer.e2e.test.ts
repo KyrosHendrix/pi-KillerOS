@@ -35,19 +35,13 @@ const footer = (
     usageRow,
   );
 const resize = Effect.fnUntraced(function* (pi: ScenarioPi, width: number) {
-  const after = pi.terminal.sequence;
-  pi.terminal.resize(width, 34);
-  const border = "─".repeat(width);
-  const screen = yield* pi.screenUntil(
-    (value) => value.split("\n").includes(border),
-    after,
-  );
+  const screen = yield* pi.resize(width, 34);
   const rows = screen.split("\n");
   assert.ok(
     rows.every((row) => visibleWidth(row) <= width),
     `the screen fits ${width} columns`,
   );
-  const start = rows.lastIndexOf(border) + 1;
+  const start = rows.lastIndexOf("─".repeat(width)) + 1;
   return { usage: rows[start] ?? "", workspace: rows[start + 1] ?? "" };
 });
 

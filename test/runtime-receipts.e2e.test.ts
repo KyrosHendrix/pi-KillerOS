@@ -364,11 +364,9 @@ test("real Pi describes saved observed checks without verification claims", func
       [45, "✓ Done · 1s · ↑ 1 tokens · 73.4 tok/s · Mod…"],
       [30, "✓ Done · 1s · ↑ 1 tokens · 7…"],
     ] as const) {
-      pi.terminal.resize(columns, 100);
-      const narrow = yield* pi.screenUntil((screen) =>
-        receiptLines(screen).includes(line),
-      );
-      assert.equal(receiptLines(narrow).length, expected(false).length);
+      const narrow = receiptLines(yield* pi.resize(columns, 100));
+      assert.ok(narrow.includes(line), `${columns} columns`);
+      assert.equal(narrow.length, expected(false).length);
     }
   });
 });

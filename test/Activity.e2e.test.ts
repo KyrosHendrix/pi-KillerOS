@@ -321,12 +321,9 @@ test("Activity renders the orange glyph loop and contextual status styling", fun
       const partial = pi.provider.holdPartialResponse("Styled response");
       const next = yield* pi.prompt("Resize the terminal.");
       yield* shows(pi, responding);
-      pi.terminal.resize(44, 32);
-      const narrow = yield* pi.screenUntil((screen) => {
-        const [line] = activity(screen);
-        return line !== undefined && !line.includes("gpt-5.4");
-      });
-      assert.ok(narrow.includes("Responding…"));
+      const narrow = yield* pi.resize(44, 32);
+      const [line] = activity(narrow);
+      assert.ok(line.startsWith("Responding…") && !line.includes("gpt-5.4"));
       assert.ok(narrow.split("\n").every((line) => visibleWidth(line) <= 44));
       partial.release();
       yield* settles(pi, next);

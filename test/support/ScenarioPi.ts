@@ -105,6 +105,20 @@ export function declares(request: ProviderRequest, tool: string): boolean {
   );
 }
 
+function redrawnAt(screen: string, columns: number): boolean {
+  const rows = screen.split("\n");
+  const borders = rows.flatMap((row, index) =>
+    row.startsWith("─") ? [index] : [],
+  );
+  const [top, bottom] = borders;
+  return (
+    borders.length === 2 &&
+    borders.every((index) => rows[index] === "─".repeat(columns)) &&
+    bottom - top > 1 &&
+    Boolean(rows[bottom + 2])
+  );
+}
+
 export const goalTool = "killeros_goal_update";
 export const goalContinuation = "killeros-goal-continuation";
 export const ordinaryContinuation = "killeros-auto-compaction";
@@ -318,6 +332,20 @@ export class ScenarioPi {
     return wait(
       this.terminal.waitForScreen(matches, { ...this.waiting, after }),
     );
+  }
+
+  /**
+   * Resizes the terminal and waits until Pi has redrawn the editor and footer.
+   *
+   * The old frame is wrapped to the new width before Pi redraws it. A wrapped
+   * border leaves a remainder, or repeats when it divides evenly.
+   */
+  resize(columns: number, rows: number): Effect.Effect<string> {
+    return Effect.suspend(() => {
+      const after = this.terminal.sequence;
+      this.terminal.resize(columns, rows);
+      return this.screenUntil((screen) => redrawnAt(screen, columns), after);
+    });
   }
 
   private drain(): Effect.Effect<void> {

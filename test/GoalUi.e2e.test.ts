@@ -141,7 +141,7 @@ test("Goal update results stay compact, hide terminal controls, and expand to th
     ["Goal completed", success],
   ] as const;
   yield* run(t, { mode: "tui" }, function* (pi) {
-    pi.terminal.resize(110, 200);
+    yield* pi.resize(110, 200);
     pi.provider.enqueue(
       decide({
         status: "continue",
@@ -167,17 +167,8 @@ test("Goal update results stay compact, hide terminal controls, and expand to th
     );
     yield* pi.settled(yield* pi.prompt("Complete the saved goal"));
     for (const width of [110, 40]) {
-      const after = pi.terminal.sequence;
-      pi.terminal.resize(width, 200);
-      const collapsed = trimmed(
-        yield* pi.screenUntil(
-          (screen) =>
-            screen.includes("The goal ends.") &&
-            screen.split("\n").includes("─".repeat(width)) &&
-            !screen.includes("─".repeat(width + 1)),
-          width === 110 ? undefined : after,
-        ),
-      );
+      if (width !== 110) yield* pi.resize(width, 200);
+      const collapsed = trimmed(yield* pi.screen("The goal ends."));
       for (const [label] of labels)
         assert.equal(
           collapsed.filter((row) => row.startsWith(label)).length,

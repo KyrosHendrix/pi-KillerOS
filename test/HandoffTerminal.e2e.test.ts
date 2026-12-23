@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import * as Effect from "effect/Effect";
 import { test, wait } from "./support/EffectTest.ts";
@@ -34,7 +34,7 @@ const summary = [
 const sessionFiles = (pi: ScenarioPi): string[] =>
   readdirSync(pi.sessions).map((name) => path.join(pi.sessions, name));
 
-const cancel = Effect.fnUntraced(function* (pi: ScenarioPi, title?: string) {
+const cancel = Effect.fnUntraced(function* (pi: ScenarioPi) {
   const entries = savedEntries(pi.sessionFile);
   yield* pi.screen("Generating handoff");
   const after = pi.terminal.sequence;
@@ -42,8 +42,7 @@ const cancel = Effect.fnUntraced(function* (pi: ScenarioPi, title?: string) {
   const screen = yield* pi.screenUntil(
     (text) =>
       text.includes("Handoff cancelled") &&
-      !text.includes("Generating handoff") &&
-      (title === undefined || pi.terminal.titles.includes(title)),
+      !text.includes("Generating handoff"),
     after,
   );
   assert.doesNotMatch(
@@ -128,22 +127,22 @@ test("Escape cancels TUI generation and aborts the provider request without repl
 });
 
 test("Escape cancels provider-managed authentication before handoff creates a destination", function* (t) {
-  const extension = `export default (pi) => {
-  let ui;
-  pi.on("session_start", (_event, ctx) => { ui = ctx.ui; });
+  const extension = `import { appendFileSync } from "node:fs";
+const report = (step) => appendFileSync(new URL("./authentication.log", import.meta.url), step + "\\n");
+export default (pi) => {
   const model = { id: "local", name: "Local", provider: "compaction", baseUrl: "http://127.0.0.1:9/v1",
     api: "openai-completions", reasoning: false, input: ["text"], contextWindow: 128000, maxTokens: 16384,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-  const stream = () => { ui.setTitle("Provider stream started"); throw new Error("Unexpected stream"); };
+  const stream = () => { report("stream started"); throw new Error("Unexpected stream"); };
   pi.registerProvider({
     id: "compaction", name: "Authentication fixture", getModels: () => [model], stream, streamSimple: stream,
     auth: { apiKey: {
       name: "Controlled authentication",
       check: async () => ({ type: "api_key", source: "fixture" }),
       resolve: ({ signal }) => new Promise((_resolve, reject) => {
-        ui.setTitle("Authentication waiting");
+        report("waiting");
         signal.addEventListener("abort", () => {
-          ui.setTitle("Authentication aborted");
+          report("aborted");
           reject(new Error("Authentication aborted"));
         }, { once: true });
       }),
@@ -151,12 +150,11 @@ test("Escape cancels provider-managed authentication before handoff creates a de
   });
 };`;
   yield* run(t, { mode: "tui", settings, extension }, function* (pi) {
+    const log = path.join(pi.directory, "authentication.log");
     yield* pi.prompt("/handoff");
-    yield* pi.screenUntil(() =>
-      pi.terminal.titles.includes("Authentication waiting"),
-    );
-    yield* cancel(pi, "Authentication aborted");
-    assert.equal(pi.terminal.titles.includes("Provider stream started"), false);
+    yield* pi.screenUntil(() => existsSync(log));
+    yield* cancel(pi);
+    assert.equal(readFileSync(log, "utf8"), "waiting\naborted\n");
     pi.counts({ requests: 0 });
   });
 });
