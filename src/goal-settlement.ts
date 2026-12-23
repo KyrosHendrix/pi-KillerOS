@@ -21,7 +21,7 @@ import {
   transitionGoal,
 } from "./goal-runtime.ts";
 import { boundGoalText } from "./goal-state.ts";
-import type { GoalRuntime, GoalState } from "./goal-model.ts";
+import type { ContinuationHold, GoalRuntime, GoalState } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 const IDLE_RETRY_MILLISECONDS = 10;
@@ -44,7 +44,7 @@ const deferUntilCompactionEndsEffect = (
     )
       return;
     const editWaits = runtime.continuationHeld !== undefined;
-    if (ctx.signal !== undefined || (ctx.isIdle() && !editWaits)) work();
+    if (!editWaits && (ctx.signal !== undefined || ctx.isIdle())) work();
     else setTimeout(attempt, IDLE_RETRY_MILLISECONDS);
   };
   return deferGoalTurnWorkEffect(attempt);
@@ -197,13 +197,8 @@ const finalizeAutomaticCompactionEffect = Effect.fnUntraced(function* (
     };
     runtime.goalTurnInFlight = false;
     runtime.agentEndObserved = false;
-    yield* deferGoalTurnWorkEffect(() => {
-      if (
-        runtime.lifecycleGeneration !== generation ||
-        runtime.state !== resumed ||
-        runtime.goalTurn?.turn !== recovery.turn
-      )
-        return;
+    yield* deferUntilCompactionEndsEffect(runtime, ctx, () => {
+      if (runtime.goalTurn?.turn !== recovery.turn) return;
       runtime.goalTurnInFlight = true;
       resumeInterruptedGoalTurn(pi, runtime, ctx);
     });
@@ -303,7 +298,7 @@ const releaseContinuationHoldEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-  hold: symbol,
+  hold: ContinuationHold,
 ): Effect.fn.Return<boolean> {
   if (runtime.continuationHeld !== hold) return false;
   runtime.continuationHeld = undefined;
@@ -315,7 +310,7 @@ export function releaseContinuationHold(
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-  hold: symbol,
+  hold: ContinuationHold,
 ): boolean {
   return Effect.runSync(releaseContinuationHoldEffect(pi, runtime, ctx, hold));
 }
@@ -503,19 +498,18 @@ const agentSettledEffect = Effect.fnUntraced(function* (
   settleGoalTurn(pi, runtime, ctx, settledTurn);
 });
 
-const continueGoalResumedDuringCompactionEffect = Effect.fnUntraced(function* (
+const continueActiveGoalAfterCompactionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
-  event: { reason: string },
   ctx: ExtensionContext,
 ): Effect.fn.Return<void> {
-  if (
-    event.reason !== "manual" ||
-    runtime.state?.status !== "active" ||
-    runtime.goalTurnInFlight
-  )
-    return;
-  yield* continueGoalAfterCompactionEffect(pi, runtime, ctx, "Goal resumed");
+  if (runtime.state?.status !== "active" || runtime.goalTurnInFlight) return;
+  yield* continueGoalAfterCompactionEffect(
+    pi,
+    runtime,
+    ctx,
+    "Compaction ended. Goal continues.",
+  );
 });
 
 const sessionCompactEffect = Effect.fnUntraced(function* (
@@ -525,7 +519,7 @@ const sessionCompactEffect = Effect.fnUntraced(function* (
   ctx: ExtensionContext,
 ): Effect.fn.Return<void> {
   if (runtime.state?.status === "active") {
-    yield* continueGoalResumedDuringCompactionEffect(pi, runtime, event, ctx);
+    yield* continueActiveGoalAfterCompactionEffect(pi, runtime, ctx);
     return;
   }
   if (runtime.automaticCompaction !== undefined) return;
@@ -545,10 +539,8 @@ export function registerGoalSettlement(
     Effect.runSync(sessionCompactEffect(pi, runtime, event, ctx));
   });
 
-  pi.on("session_compact_failed", (event, ctx) => {
-    Effect.runSync(
-      continueGoalResumedDuringCompactionEffect(pi, runtime, event, ctx),
-    );
+  pi.on("session_compact_failed", (_event, ctx) => {
+    Effect.runSync(continueActiveGoalAfterCompactionEffect(pi, runtime, ctx));
   });
 
   return {

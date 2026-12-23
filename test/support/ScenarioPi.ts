@@ -134,6 +134,7 @@ export class ScenarioPi {
   private child: PiRpcProcess | PiTerminalProcess;
   private readonly relaunch: () => PiRpcProcess;
   private readonly unanswered = new Set<{ after: number }>();
+  private readonly plans: ScenarioPlan[] = [];
   private read = 0;
   private interface: Json[] = [];
   private problems: unknown[] = [];
@@ -418,12 +419,21 @@ export class ScenarioPi {
   }
 
   plan(plan: ScenarioPlan): void {
+    this.plans.push(plan);
     writeFileSync(path.join(this.directory, "plan.json"), JSON.stringify(plan));
   }
 
   release(token: number | "agent-end" | `file-${number}`): void {
     const name = typeof token === "string" ? token : `summary-${token}`;
     writeFileSync(path.join(this.directory, `${name}.release`), "");
+  }
+
+  releaseHolds(initial: ScenarioPlan): void {
+    for (const { held = [], heldFiles = [] } of [initial, ...this.plans]) {
+      for (const index of held) this.release(index);
+      for (const index of heldFiles.keys()) this.release(`file-${index}`);
+    }
+    this.release("agent-end");
   }
 
   failGoalWrites(mode: "deny-next" | "deny-one" | "allow-one" | "off"): void {
@@ -687,10 +697,7 @@ export function scenarioRunner(prefix: string) {
           assert.deepEqual(yield* started.extensionErrors(), []);
       }),
       () => {
-        for (const index of options.held ?? []) pi?.release(index);
-        for (const [index] of (options.heldFiles ?? []).entries())
-          pi?.release(`file-${index}`);
-        pi?.release("agent-end");
+        pi?.releaseHolds(options);
         local.releaseAll();
         const closing = Effect.gen(function* () {
           if (child instanceof PiRpcProcess) yield* shared.release(child);

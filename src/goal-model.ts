@@ -141,10 +141,14 @@ type BlockedGoalCompletion =
     }
   | { kind: "accepted"; generation: number };
 
+export interface ContinuationHold {
+  readonly keepsManualRecovery: boolean;
+}
+
 export interface GoalRuntime {
   state?: GoalState;
   continuationScheduled: boolean;
-  continuationHeld?: symbol;
+  continuationHeld?: ContinuationHold;
   goalTurnInFlight: boolean;
   agentEndObserved: boolean;
   goalTurn?: GoalTurnExecution;

@@ -789,6 +789,7 @@ const resumeInterruptedGoalTurnEffect = Effect.fnUntraced(function* (
   const state = runtime.state;
   if (
     state?.status !== "active" ||
+    runtime.continuationHeld !== undefined ||
     (state.turnPhase !== "in-flight" && state.turnPhase !== "authorized") ||
     !runtime.goalTurnInFlight
   )

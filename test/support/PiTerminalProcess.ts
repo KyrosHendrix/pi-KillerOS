@@ -148,19 +148,30 @@ export class PiTerminalProcess {
   }
 
   foreground(line: string, text = line): string[] {
+    if (text === "") return [];
     const buffer = this.terminal.buffer.active;
     for (let row = 0; row < this.terminal.rows; row++) {
       const cells = buffer.getLine(buffer.viewportY + row);
-      const content = cells?.translateToString(true) ?? "";
-      if (!content.includes(line)) continue;
+      if (!cells?.translateToString(true).includes(line)) continue;
+      let content = "";
+      const colors: string[] = [];
+      for (let column = 0; column < cells.length;) {
+        const cell = cells.getCell(column);
+        if (!cell) break;
+        const width = cell.getWidth();
+        if (width > 0) {
+          const chars = cell.getChars() || " ";
+          const color = cell.isFgRGB()
+            ? cell.getFgColor().toString(16).padStart(6, "0")
+            : "default";
+          content += chars;
+          for (let unit = 0; unit < chars.length; unit++) colors.push(color);
+        }
+        column += Math.max(width, 1);
+      }
       const start = content.indexOf(text);
-      const colors = Array.from(text, (_, offset) => {
-        const cell = cells?.getCell(start + offset);
-        return cell?.isFgRGB()
-          ? cell.getFgColor().toString(16).padStart(6, "0")
-          : "default";
-      });
-      return [...new Set(colors)];
+      if (start === -1) continue;
+      return [...new Set(colors.slice(start, start + text.length))];
     }
     return [];
   }
