@@ -700,7 +700,7 @@ test("handoff rejects summaries that drop the saved decision, deliverable, or fo
         [progress({ Decisions: focus }), `${goalLost}${focusLost}`, focus],
       ],
       document: progress({
-        ...state(`Saved: ${evidence.replace("\n", " ")}`),
+        ...state(`Saved: ${evidence.replaceAll("\n", " ")}`),
         ...next(`Focus: ${focus}\nSaved: ${nextAction}`),
       }),
       focus,
