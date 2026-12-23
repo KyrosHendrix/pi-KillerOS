@@ -574,7 +574,6 @@ const saveNewGoalEffect = Effect.fnUntraced(function* (
   { pi, runtime, ctx }: GoalCommandScope,
   objective: string,
   verification: GoalFileVerification | undefined,
-  unfinished: boolean,
   hold: ContinuationHold,
 ): Effect.fn.Return<void, GoalPersistenceError | GoalTransitionError> {
   const now = yield* Clock.currentTimeMillis;
@@ -595,7 +594,7 @@ const saveNewGoalEffect = Effect.fnUntraced(function* (
   );
   endGoalTurn(runtime);
   runtime.continuationScheduled = false;
-  if (unfinished) runtime.automaticCompaction = undefined;
+  runtime.automaticCompaction = undefined;
   if (runtime.continuationHeld === hold) runtime.continuationHeld = undefined;
   const scheduled = yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
   if (scheduled && ctx.mode !== "tui") {
@@ -627,7 +626,7 @@ const startHeldGoalEffect = Effect.fnUntraced(function* (
     return;
   }
   const created = yield* Effect.result(
-    saveNewGoalEffect(scope, objective, inferred.success, unfinished, hold),
+    saveNewGoalEffect(scope, objective, inferred.success, hold),
   );
   if (Result.isSuccess(created)) return;
   if (unfinished && runtime.state?.status === "active") {
