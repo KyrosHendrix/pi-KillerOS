@@ -243,6 +243,31 @@ for (const [contextWindow, threshold] of [
     );
   }, 120_000);
 
+test("a compaction that frees little waits for context to grow before the next one", function* (t) {
+  const options = {
+    killeros: { autoCompaction: { enabled: true } },
+    actions: ["custom", "custom"],
+  } as const;
+  yield* run(t, options, function* (pi) {
+    yield* ask(
+      pi,
+      "Free 6k of a 75k threshold.",
+      working("Compacting.", 80_000),
+      say("Little was freed.", 74_000),
+    );
+    assert.equal(attempts(pi), 1);
+    yield* ask(pi, "Grow by less than 7.5k.", say("Waiting.", 78_000));
+    assert.equal(attempts(pi), 1);
+    yield* ask(
+      pi,
+      "Grow by more than 7.5k.",
+      working("Compacting again.", 82_000),
+      say("Finished.", 10_000),
+    );
+    assert.equal(attempts(pi), 2);
+  });
+}, 120_000);
+
 for (const [ending, callsTool] of [
   ["a final answer", false],
   ["a tool call that ends the request", true],

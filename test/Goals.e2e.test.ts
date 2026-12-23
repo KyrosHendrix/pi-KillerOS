@@ -170,6 +170,47 @@ test("goal turns extend the previous request instead of changing it", function* 
   });
 });
 
+test("a goal turn started by the user's request carries its turn details", function* (t) {
+  const extension = `export default (pi) => {
+  pi.on("session_start", (event) => {
+    if (event.reason === "resume") pi.sendUserMessage("Look at the other half now");
+  });
+};`;
+  yield* run(t, { settings, extension }, function* (pi) {
+    pi.provider.enqueue(done);
+    const before = pi.cursor();
+    yield* pi.switchTo(
+      pi.seedGoal(
+        {
+          ...goalState("active", 1),
+          objective: "Finish the saved review",
+          lastDecision: {
+            kind: "continue",
+            turn: 1,
+            evidence: "Half is reviewed",
+            nextAction: "Review the other half",
+          },
+        },
+        "resume",
+      ),
+    );
+    yield* pi.settled(before);
+    const messages = assertGoalRequest(
+      pi.provider.requests[0],
+      "Finish the saved review",
+      2,
+    );
+    assert.match(
+      JSON.stringify(messages.at(-2)),
+      /Look at the other half now/u,
+    );
+    assert.match(
+      JSON.stringify(messages.at(-1)),
+      /not independently verified\):\\nReview the other half/u,
+    );
+  });
+});
+
 for (const [name, lastTurn, supplied] of [
   ["carries the previous turn's blocker audit", 2, 1],
   ["omits a blocker audit from an older turn", 1, 0],

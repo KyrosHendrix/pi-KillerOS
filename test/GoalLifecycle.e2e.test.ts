@@ -456,7 +456,7 @@ for (const mode of ["tui", "rpc"] as const)
         text(yield* pi.request(2)),
         /not found|not available|unknown tool/iu,
       );
-      assert.deepEqual(readdirSync(path.join(pi.directory, "sessions")), []);
+      assert.deepEqual(readdirSync(pi.sessions), []);
     });
   });
 
@@ -568,6 +568,48 @@ test("a pause that cannot be saved stops the TUI goal until storage recovers", f
     assert.equal(pi.goalEvents().at(-1), "pause");
     has(pi.goal(), { status: "paused" });
     pi.counts({ requests: 1 });
+  });
+});
+
+test("a goal that cannot be saved reports the failure and keeps the old goal", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    pi.failGoalWrites("deny-one");
+    yield* pi.prompt("/goal First objective");
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message: "Goal could not be started: session storage unavailable",
+        type: "error",
+      },
+    ]);
+    assert.deepEqual(pi.goals(), []);
+
+    const paused = { ...goalState("paused", 1), result: "Paused by the user" };
+    yield* pi.switchTo(pi.seedGoal(paused, "pause"));
+    yield* pi.notices();
+    pi.failGoalWrites("deny-one");
+    yield* pi.confirm("/goal New objective");
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message: "Goal could not be replaced: session storage unavailable",
+        type: "error",
+      },
+    ]);
+    assert.deepEqual(pi.goals(), [paused]);
+    pi.counts({ requests: 0 });
+  });
+});
+
+test("an active checkpoint from an older version restores as a paused goal", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const checkpoint = {
+      ...goalState("active", 2),
+      activeStartedAt: undefined,
+      turnPhase: undefined,
+    };
+    yield* pi.switchTo(pi.seedGoal(checkpoint, "checkpoint"));
+    assert.match(yield* status(pi), /Goal paused[^]*no turn decision/u);
+    has(pi.goal(), { status: "paused", objective: checkpoint.objective });
+    pi.counts({ requests: 0 });
   });
 });
 

@@ -257,6 +257,20 @@ function assertRejected(pi: ScenarioPi, pattern: RegExp): void {
 
 const changedGoal = /Goal changed while completion was being verified/u;
 
+test("a blocked goal without a counted turn cannot be completed", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const blocked = goalState("blocked", 0);
+    yield* pi.switchTo(pi.seedGoal(blocked, "blocked"));
+    yield* ask(pi, verify, completing("Audited objective"), done);
+    assert.match(
+      JSON.stringify(pi.provider.requests[1].body.messages),
+      /A zero-turn blocked goal cannot record completion/u,
+    );
+    assert.deepEqual(pi.goals(), [blocked]);
+    pi.counts({ requests: 2 });
+  });
+});
+
 test("blocked completion lands before a confirmed replacement starts as a new goal", function* (t) {
   yield* run(t, { settings, probeFirst: true }, function* (pi) {
     const { blocked, before } = yield* parkVerification(pi);

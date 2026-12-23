@@ -32,9 +32,7 @@ const summary = [
   .join("\n\n");
 
 const sessionFiles = (pi: ScenarioPi): string[] =>
-  readdirSync(path.join(pi.directory, "sessions")).map((name) =>
-    path.join(pi.directory, "sessions", name),
-  );
+  readdirSync(pi.sessions).map((name) => path.join(pi.sessions, name));
 
 const cancel = Effect.fnUntraced(function* (pi: ScenarioPi, title?: string) {
   const entries = savedEntries(pi.sessionFile);

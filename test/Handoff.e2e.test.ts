@@ -84,7 +84,7 @@ const pausedSummary = summary({
 });
 
 const sessionFiles = (pi: ScenarioPi): string[] =>
-  readdirSync(path.join(pi.directory, "sessions")).sort();
+  readdirSync(pi.sessions).sort();
 const configure = (pi: ScenarioPi, content: string): void =>
   writeFileSync(path.join(pi.agent, "killeros.json"), content);
 const requestedHandoff = (pi: ScenarioPi, index = -1) => {

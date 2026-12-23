@@ -116,7 +116,7 @@ export class ScenarioPi {
   readonly agent: string;
   readonly signal: AbortSignal;
   private readonly home: string;
-  private readonly sessions: string;
+  readonly sessions: string;
   private child: PiRpcProcess | PiTerminalProcess;
   private readonly relaunch: () => PiRpcProcess;
   private readonly unanswered = new Set<{ after: number }>();
