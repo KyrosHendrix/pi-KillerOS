@@ -201,6 +201,10 @@ export class PiTerminalProcess {
     return Effect.runPromise(this.waitForScreenEffect(predicate, options));
   }
 
+  waitForExit(): Promise<number | undefined> {
+    return Effect.runPromise(this.waitForExitEffect(15_000));
+  }
+
   close(options: { force?: boolean } = {}): Promise<TerminalCloseResult> {
     this.closing ??= Effect.runPromise(
       this.closeOwnedEffect(options.force === true),
@@ -357,7 +361,7 @@ export class PiTerminalProcess {
           if (Exit.isFailure(outcome))
             closeFailures.push(Cause.squash(outcome.cause));
         });
-        if (this.exitCode === undefined) {
+        if (this.exitCode === undefined && this.pty.exitCode === null) {
           if (force) {
             const outcome = yield* Effect.exit(
               Effect.sync(() => this.pty.kill("SIGKILL")),
