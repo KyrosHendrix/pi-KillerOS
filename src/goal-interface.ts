@@ -31,7 +31,12 @@ import {
   recordGoalDecision,
   verifyGoalDeliverableEffect,
 } from "./goal-state.ts";
-import type { GoalRuntime } from "./goal-model.ts";
+import type {
+  GoalBlockerAudit,
+  GoalPendingDecision,
+  GoalRuntime,
+  GoalState,
+} from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 const GoalUpdateParams = Type.Object({
@@ -72,6 +77,13 @@ const CONTINUE_NEXT_STEP =
 const BLOCKED_NEXT_STEP =
   "Next: automatic goal turns have stopped; do not call killeros_goal_update again. End this request by telling the user what blocks the goal and exactly what they must provide or do, then that /goal resume continues it.";
 
+interface GoalUpdateRequest {
+  status: "complete" | "continue" | "blocked";
+  evidence: string;
+  nextAction?: string;
+  blockerKey?: string;
+}
+
 interface GoalUpdateDetails {
   status: "complete" | "continue" | "blocked" | "blocker-audit";
   evidence: string;
@@ -99,6 +111,10 @@ type GoalUpdateToolResult = {
   details: GoalUpdateDetails;
 };
 
+function updateError(message: string): GoalUpdateError {
+  return new GoalUpdateError({ message });
+}
+
 function updateErrorFromCause(cause: unknown): GoalUpdateError {
   return new GoalUpdateError({ message: errorMessage(cause), cause });
 }
@@ -121,15 +137,75 @@ const saveDecisionEffect = Effect.fnUntraced(function* (
   return yield* Effect.failCause(saved.cause);
 });
 
+const recordPendingDecisionEffect = Effect.fnUntraced(function* (
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  state: Extract<GoalState, { status: "active" }>,
+  decision: GoalPendingDecision,
+  blockerAudit?: GoalBlockerAudit,
+): Effect.fn.Return<void, GoalSaveFailure> {
+  const now = yield* Clock.currentTimeMillis;
+  const recorded = yield* Effect.try({
+    try: () => recordGoalDecision(state, decision, now),
+    catch: updateErrorFromCause,
+  });
+  yield* recordGoalProgressEffect(
+    pi,
+    runtime,
+    decision.kind,
+    blockerAudit ? { ...recorded, blockerAudit } : recorded,
+  );
+});
+
+function normalizeUpdateText(
+  value: string,
+  label: string,
+): Effect.Effect<string, GoalUpdateError> {
+  return Effect.try({
+    try: () => normalizeGoalText(value, GOAL_EVIDENCE_LIMIT, label),
+    catch: updateErrorFromCause,
+  });
+}
+
+function goalUpdateResult(
+  text: string,
+  details: GoalUpdateDetails,
+): GoalUpdateToolResult {
+  return { content: [{ type: "text", text }], details };
+}
+
+function goalUpdateRejection(
+  state: Extract<GoalState, { status: "active" | "blocked" }>,
+  params: GoalUpdateRequest,
+  ownsDecision: boolean,
+): string | undefined {
+  if (state.status === "blocked") {
+    if (!ownsDecision)
+      return "A blocked goal can only be completed during an eligible later ordinary request";
+    if (params.status !== "complete")
+      return "A blocked goal accepts only complete; automatic continuation remains stopped";
+    if (state.turns === 0)
+      return "A zero-turn blocked goal cannot record completion; no accounted goal turn exists";
+  } else {
+    if (state.turnDecision !== undefined)
+      return "Only one goal decision may be accepted per logical goal turn";
+    if (!ownsDecision)
+      return "A goal decision can only be recorded during an active KillerOS goal turn";
+  }
+  if (
+    params.status !== "complete" &&
+    params.status !== "continue" &&
+    params.status !== "blocked"
+  )
+    return "Goal update status is invalid";
+  if (!Predicate.isString(params.evidence)) return "Goal evidence must be text";
+  return undefined;
+}
+
 const executeGoalUpdateEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
-  params: {
-    status: "complete" | "continue" | "blocked";
-    evidence: string;
-    nextAction?: string;
-    blockerKey?: string;
-  },
+  params: GoalUpdateRequest,
   signal: AbortSignal | undefined,
   ctx: ExtensionContext,
 ): Effect.fn.Return<
@@ -143,18 +219,12 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
     });
   yield* throwIfAborted();
   if (!isAutomationMode(ctx))
-    return yield* new GoalUpdateError({
-      message: "KillerOS goals require TUI or RPC mode",
-    });
+    return yield* updateError("KillerOS goals require TUI or RPC mode");
   if (!isSavedSession(ctx))
-    return yield* new GoalUpdateError({
-      message: "KillerOS goals require a saved session",
-    });
+    return yield* updateError("KillerOS goals require a saved session");
   const state = runtime.state;
   if (!state || (state.status !== "active" && state.status !== "blocked"))
-    return yield* new GoalUpdateError({
-      message: "There is no active KillerOS goal to update",
-    });
+    return yield* updateError("There is no active KillerOS goal to update");
   const generation = runtime.lifecycleGeneration;
   const permission = runtime.blockedCompletion;
   const ownsDecision = (): boolean =>
@@ -169,75 +239,24 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
         runtime.goalTurn?.turn === state.turns &&
         runtime.goalTurn.revision === state.revision &&
         state.turnDecision === undefined);
-  if (state.status === "blocked") {
-    if (!ownsDecision())
-      return yield* new GoalUpdateError({
-        message:
-          "A blocked goal can only be completed during an eligible later ordinary request",
-      });
-    if (params.status !== "complete")
-      return yield* new GoalUpdateError({
-        message:
-          "A blocked goal accepts only complete; automatic continuation remains stopped",
-      });
-    if (state.turns === 0)
-      return yield* new GoalUpdateError({
-        message:
-          "A zero-turn blocked goal cannot record completion; no accounted goal turn exists",
-      });
-  } else {
-    if (state.turnDecision !== undefined)
-      return yield* new GoalUpdateError({
-        message: "Only one goal decision may be accepted per logical goal turn",
-      });
-    if (!ownsDecision())
-      return yield* new GoalUpdateError({
-        message:
-          "A goal decision can only be recorded during an active KillerOS goal turn",
-      });
-  }
-  if (
-    params.status !== "complete" &&
-    params.status !== "continue" &&
-    params.status !== "blocked"
-  ) {
-    return yield* new GoalUpdateError({
-      message: "Goal update status is invalid",
-    });
-  }
-  if (!Predicate.isString(params.evidence))
-    return yield* new GoalUpdateError({
-      message: "Goal evidence must be text",
-    });
-  const evidence = yield* Effect.try({
-    try: () =>
-      normalizeGoalText(params.evidence, GOAL_EVIDENCE_LIMIT, "Goal evidence"),
-    catch: updateErrorFromCause,
-  });
+  const rejection = goalUpdateRejection(state, params, ownsDecision());
+  if (rejection !== undefined) return yield* updateError(rejection);
+  const evidence = yield* normalizeUpdateText(params.evidence, "Goal evidence");
+  const turn = state.turns;
 
   if (params.status === "complete") {
-    if (state.verification) {
-      const deliverable = state.verification;
-      yield* verifyGoalDeliverableEffect(deliverable).pipe(
+    if (state.verification)
+      yield* verifyGoalDeliverableEffect(state.verification).pipe(
         Effect.catchCause((cause) =>
           Effect.fail(updateErrorFromCause(Cause.squash(cause))),
         ),
       );
-    }
     yield* throwIfAborted();
     if (!ownsDecision())
-      return yield* new GoalUpdateError({
-        message: "Goal changed while completion was being verified",
-      });
-    const verification: "file" | "model-reported" = state.verification
-      ? "file"
-      : "model-reported";
-    const decision = {
-      kind: "complete" as const,
-      turn: state.turns,
-      evidence,
-      verification,
-    };
+      return yield* updateError(
+        "Goal changed while completion was being verified",
+      );
+    const verification = state.verification ? "file" : "model-reported";
     yield* saveDecisionEffect(
       pi,
       runtime,
@@ -245,150 +264,95 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
       "goal completion",
       transitionGoalEffect(pi, runtime, "complete", "complete", evidence, {
         resetBlockedAudit: true,
-        decision,
+        decision: { kind: "complete", turn, evidence, verification },
       }),
     );
     if (state.status === "blocked")
       runtime.blockedCompletion = { kind: "accepted", generation };
-    const text = `${
-      state.verification
-        ? `Goal verified complete at ${safeTerminalText(state.verification.path)}: ${evidence}`
-        : `Goal marked complete (model-reported): ${evidence}`
-    }\n${COMPLETE_NEXT_STEP}`;
-    return {
-      content: [{ type: "text", text }],
-      details: { status: "complete", evidence, verification },
-    };
+    const outcome = state.verification
+      ? `Goal verified complete at ${safeTerminalText(state.verification.path)}`
+      : "Goal marked complete (model-reported)";
+    return goalUpdateResult(`${outcome}: ${evidence}\n${COMPLETE_NEXT_STEP}`, {
+      status: "complete",
+      evidence,
+      verification,
+    });
   }
 
   if (state.status !== "active")
-    return yield* new GoalUpdateError({
-      message: "A blocked goal accepts only complete",
-    });
+    return yield* updateError("A blocked goal accepts only complete");
   if (params.status === "continue") {
     if (!Predicate.isString(params.nextAction))
-      return yield* new GoalUpdateError({
-        message: "A continue decision requires a nextAction",
-      });
-    const rawNextAction = params.nextAction;
-    const nextAction = yield* Effect.try({
-      try: () =>
-        normalizeGoalText(
-          rawNextAction,
-          GOAL_EVIDENCE_LIMIT,
-          "Goal nextAction",
-        ),
-      catch: updateErrorFromCause,
-    });
+      return yield* updateError("A continue decision requires a nextAction");
+    const nextAction = yield* normalizeUpdateText(
+      params.nextAction,
+      "Goal nextAction",
+    );
     const previous = state.lastContinueReport;
     if (
-      previous?.turn === state.turns - 1 &&
+      previous?.turn === turn - 1 &&
       previous.evidence === evidence &&
       previous.nextAction === nextAction
     ) {
       yield* pauseFailedGoalEffect(pi, runtime, "repeated continue report");
       ctx.ui.notify(
-        `Goal paused: repeated continue report on turns ${previous.turn} and ${state.turns}\nRun /goal resume only after choosing a different next action.`,
+        `Goal paused: repeated continue report on turns ${previous.turn} and ${turn}\nRun /goal resume only after choosing a different next action.`,
         "error",
       );
-      return yield* new GoalUpdateError({
-        message: "repeated continue report",
-      });
+      return yield* updateError("repeated continue report");
     }
-    const decision = {
-      kind: "continue" as const,
-      turn: state.turns,
-      evidence,
-      nextAction,
-    };
     yield* saveDecisionEffect(
       pi,
       runtime,
       ctx,
       "goal decision",
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const recorded = yield* Effect.try({
-          try: () => recordGoalDecision(state, decision, now),
-          catch: updateErrorFromCause,
-        });
-        yield* recordGoalProgressEffect(pi, runtime, "continue", recorded);
+      recordPendingDecisionEffect(pi, runtime, state, {
+        kind: "continue",
+        turn,
+        evidence,
+        nextAction,
       }),
     );
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Model-reported progress recorded; the goal remains active: ${evidence}\n${CONTINUE_NEXT_STEP}`,
-        },
-      ],
-      details: { status: "continue", evidence, nextAction },
-    };
+    return goalUpdateResult(
+      `Model-reported progress recorded; the goal remains active: ${evidence}\n${CONTINUE_NEXT_STEP}`,
+      { status: "continue", evidence, nextAction },
+    );
   }
 
   const blockerKey = params.blockerKey;
-  if (!blockerKey || !GOAL_BLOCKER_KEY_PATTERN.test(blockerKey)) {
-    return yield* new GoalUpdateError({
-      message: "A blocked goal update requires a stable lowercase blockerKey",
-    });
-  }
+  if (!blockerKey || !GOAL_BLOCKER_KEY_PATTERN.test(blockerKey))
+    return yield* updateError(
+      "A blocked goal update requires a stable lowercase blockerKey",
+    );
   const previous = state.blockerAudit;
-  if (previous?.lastTurn === state.turns) {
-    return yield* new GoalUpdateError({
-      message: "Only one goal decision may be accepted per logical goal turn",
-    });
-  }
-  const consecutive =
-    previous?.key === blockerKey && previous.lastTurn === state.turns - 1;
-  const streak = consecutive ? previous.streak + 1 : 1;
-  const blockerAudit = {
-    key: blockerKey,
-    streak,
-    lastTurn: state.turns,
-    evidence,
-  };
+  if (previous?.lastTurn === turn)
+    return yield* updateError(
+      "Only one goal decision may be accepted per logical goal turn",
+    );
+  const streak =
+    previous?.key === blockerKey && previous.lastTurn === turn - 1
+      ? previous.streak + 1
+      : 1;
+  const blockerAudit = { key: blockerKey, streak, lastTurn: turn, evidence };
   if (streak < 3) {
-    const decision = {
-      kind: "blocker-audit" as const,
-      turn: state.turns,
-      blockerKey,
-      streak,
-      evidence,
-    };
     yield* saveDecisionEffect(
       pi,
       runtime,
       ctx,
       "blocker decision",
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const recorded = yield* Effect.try({
-          try: () => recordGoalDecision(state, decision, now),
-          catch: updateErrorFromCause,
-        });
-        yield* recordGoalProgressEffect(pi, runtime, "blocker-audit", {
-          ...recorded,
-          blockerAudit,
-        });
-      }),
+      recordPendingDecisionEffect(
+        pi,
+        runtime,
+        state,
+        { kind: "blocker-audit", turn, blockerKey, streak, evidence },
+        blockerAudit,
+      ),
     );
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Blocker audit ${streak}/3 recorded; the goal remains active: ${evidence}\n${CONTINUE_NEXT_STEP}`,
-        },
-      ],
-      details: { status: "blocker-audit", evidence, blockerKey, streak },
-    };
+    return goalUpdateResult(
+      `Blocker audit ${streak}/3 recorded; the goal remains active: ${evidence}\n${CONTINUE_NEXT_STEP}`,
+      { status: "blocker-audit", evidence, blockerKey, streak },
+    );
   }
-  const decision = {
-    kind: "blocked" as const,
-    turn: state.turns,
-    blockerKey,
-    streak: 3 as const,
-    evidence,
-  };
   yield* saveDecisionEffect(
     pi,
     runtime,
@@ -396,19 +360,43 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
     "blocked decision",
     transitionGoalEffect(pi, runtime, "blocked", "blocked", evidence, {
       blockerAudit,
-      decision,
+      decision: { kind: "blocked", turn, blockerKey, streak: 3, evidence },
     }),
   );
-  return {
-    content: [
-      {
-        type: "text",
-        text: `Goal marked blocked: ${evidence}\n${BLOCKED_NEXT_STEP}`,
-      },
-    ],
-    details: { status: "blocked", evidence, blockerKey, streak },
-  };
+  return goalUpdateResult(
+    `Goal marked blocked: ${evidence}\n${BLOCKED_NEXT_STEP}`,
+    { status: "blocked", evidence, blockerKey, streak },
+  );
 });
+
+interface GoalDisplay {
+  label: string;
+  color: ThemeColor;
+}
+
+const GOAL_ENTRY_DISPLAYS: ReadonlyMap<GoalEntryData["event"], GoalDisplay> =
+  new Map([
+    ["set", { label: "Goal started", color: "customMessageLabel" }],
+    ["replace", { label: "Goal replaced", color: "customMessageLabel" }],
+    ["edit", { label: "Goal objective edited", color: "customMessageLabel" }],
+    ["resume", { label: "Goal resumed", color: "customMessageLabel" }],
+    ["pause", { label: "Goal paused", color: "warning" }],
+    ["limit", { label: "Goal paused", color: "warning" }],
+    ["error", { label: "Goal paused", color: "error" }],
+  ]);
+
+function goalUpdateDisplay(details: GoalUpdateDetails): GoalDisplay {
+  switch (details.status) {
+    case "complete":
+      return { label: "Goal completed", color: "success" };
+    case "blocked":
+      return { label: "Goal blocked", color: "error" };
+    case "continue":
+      return { label: "Progress recorded", color: "customMessageLabel" };
+    case "blocker-audit":
+      return { label: `Blocker audit ${details.streak}/3`, color: "warning" };
+  }
+}
 
 export function registerGoalInterface(
   pi: ExtensionAPI,
@@ -421,63 +409,20 @@ export function registerGoalInterface(
       if (!data || data.version !== GOAL_VERSION) return undefined;
       if (data.event === "clear" || data.state === null)
         return new Text(theme.fg("dim", "Goal cleared"), 0, 0);
-      const event = data.event;
-      if (
-        event !== "set" &&
-        event !== "replace" &&
-        event !== "edit" &&
-        event !== "pause" &&
-        event !== "resume" &&
-        event !== "limit" &&
-        event !== "error"
-      )
-        return undefined;
+      const display = GOAL_ENTRY_DISPLAYS.get(data.event);
+      if (!display) return undefined;
       const state = parseGoalState(data.state);
       if (!state) return undefined;
       const reason = state.stopReason ?? state.result;
       const objective = safeTerminalText(state.objective);
-      let label: string;
-      let detail: string;
-      let color: ThemeColor;
-      switch (event) {
-        case "set":
-          label = "Goal started";
-          detail = objective;
-          color = "customMessageLabel";
-          break;
-        case "replace":
-          label = "Goal replaced";
-          detail = objective;
-          color = "customMessageLabel";
-          break;
-        case "edit":
-          label = "Goal objective edited";
-          detail = objective;
-          color = "customMessageLabel";
-          break;
-        case "resume":
-          label = "Goal resumed";
-          detail = objective;
-          color = "customMessageLabel";
-          break;
-        case "pause":
-          label = "Goal paused";
-          detail = reason ?? objective;
-          color = "warning";
-          break;
-        case "limit":
-          label = "Goal paused";
-          detail = reason ?? "";
-          color = "warning";
-          break;
-        case "error":
-          label = "Goal paused";
-          detail = reason ?? "";
-          color = "error";
-          break;
-      }
+      const detail =
+        data.event === "pause"
+          ? (reason ?? objective)
+          : data.event === "limit" || data.event === "error"
+            ? (reason ?? "")
+            : objective;
       const safeDetail = safeTerminalText(detail);
-      const status = theme.fg(color, label);
+      const status = theme.fg(display.color, display.label);
       if (!options.expanded) {
         return new BoundedText(
           safeDetail
@@ -514,41 +459,23 @@ export function registerGoalInterface(
       );
     },
     renderResult(result, options, theme, context) {
+      const maxLines = options.expanded ? undefined : 1;
       if (context?.isError) {
         const first = result.content[0];
         const message =
           first?.type === "text"
             ? safeTerminalText(first.text)
             : "Goal update failed";
-        return new BoundedText(
-          theme.fg("error", message),
-          options.expanded ? undefined : 1,
-        );
+        return new BoundedText(theme.fg("error", message), maxLines);
       }
       const details = result.details;
       if (!details || !Predicate.isString(details.evidence))
-        return new BoundedText(
-          theme.fg("dim", "Goal updated"),
-          options.expanded ? undefined : 1,
-        );
-      const label =
-        details.status === "complete"
-          ? "Goal completed"
-          : details.status === "blocked"
-            ? "Goal blocked"
-            : details.status === "continue"
-              ? "Progress recorded"
-              : `Blocker audit ${details.streak}/3`;
-      const color: ThemeColor =
-        details.status === "complete"
-          ? "success"
-          : details.status === "blocked"
-            ? "error"
-            : details.status === "continue"
-              ? "customMessageLabel"
-              : "warning";
-      const text = `${theme.fg(color, label)}${theme.fg("dim", " · ")}${safeTerminalText(details.evidence)}`;
-      return new BoundedText(text, options.expanded ? undefined : 1);
+        return new BoundedText(theme.fg("dim", "Goal updated"), maxLines);
+      const { label, color } = goalUpdateDisplay(details);
+      return new BoundedText(
+        `${theme.fg(color, label)}${theme.fg("dim", " · ")}${safeTerminalText(details.evidence)}`,
+        maxLines,
+      );
     },
   });
   syncGoalUpdateTool(pi, runtime);
