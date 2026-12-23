@@ -43,7 +43,8 @@ const deferUntilCompactionEndsEffect = (
       runtime.state !== state
     )
       return;
-    if (ctx.isIdle()) work();
+    const editWaits = runtime.continuationHeld !== undefined;
+    if (ctx.signal !== undefined || (ctx.isIdle() && !editWaits)) work();
     else setTimeout(attempt, IDLE_RETRY_MILLISECONDS);
   };
   return deferGoalTurnWorkEffect(attempt);
@@ -88,7 +89,8 @@ const recoverGoalAfterManualCompactionEffect = Effect.fnUntraced(function* (
   )
     return false;
   const state = runtime.state;
-  const resumeUndecidedTurn = state.turnDecision === undefined;
+  const resumeUndecidedTurn =
+    state.turnDecision === undefined && state.turnPhase !== "ready";
   const turn = runtime.goalTurn?.turn ?? state.turns;
   const transitionExit = yield* Effect.exit(
     Effect.try({

@@ -1167,6 +1167,7 @@ export function editGoalState(
   objective: string,
   verification: GoalFileVerification | undefined,
   now: number,
+  keepManualRecovery = false,
 ): GoalState {
   if (current.status !== "active" && current.status !== "paused") {
     throw new Error("Only an active or paused goal can be edited");
@@ -1196,6 +1197,9 @@ export function editGoalState(
         ...common,
         status: "paused",
         ...(current.result === undefined ? {} : { result: current.result }),
+        ...(keepManualRecovery && current.resumeAfterManualCompaction === true
+          ? { resumeAfterManualCompaction: true }
+          : {}),
       };
 }
 

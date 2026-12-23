@@ -494,6 +494,7 @@ const editGoalEffect = Effect.fnUntraced(function* (
   objective: string,
 ): Effect.fn.Return<void, GoalCommandFailure> {
   const { pi, runtime, ctx, generation } = scope;
+  const submittedWhileActive = runtime.state?.status === "active";
   const hold = Symbol();
   runtime.continuationHeld = hold;
   const ownsEdit = (): boolean =>
@@ -523,7 +524,14 @@ const editGoalEffect = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const next = yield* Effect.try({
-        try: () => editGoalState(state, objective, verification, now),
+        try: () =>
+          editGoalState(
+            state,
+            objective,
+            verification,
+            now,
+            submittedWhileActive,
+          ),
         catch: editStateError,
       });
       yield* persistGoalStateEffect(pi, runtime, "edit", next);
@@ -532,7 +540,9 @@ const editGoalEffect = Effect.fnUntraced(function* (
       if (next.status === "paused") {
         if (ctx.mode !== "tui")
           ctx.ui.notify(
-            "Goal objective updated. The goal is paused; run /goal resume to continue.",
+            next.resumeAfterManualCompaction === true
+              ? "Goal objective updated. The goal is paused. If /compact is running, KillerOS will continue the goal after Pi saves the summary. Otherwise, run /goal resume to continue."
+              : "Goal objective updated. The goal is paused; run /goal resume to continue.",
             "info",
           );
       } else {
