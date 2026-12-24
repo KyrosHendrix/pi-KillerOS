@@ -24,7 +24,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - `/goal resume` during a compaction now starts the goal's next turn when the compaction ends, even if the compaction fails or is cancelled.
 - A message you send while a goal is compacting automatically no longer pauses the goal. Pi answers your message and the goal continues.
 - A goal you stop no longer starts again when you run `/compact` later. It stays paused until you run `/goal resume`. Running `/compact` while a goal works still continues the goal afterwards.
-- `/goal` now accepts a pasted objective that contains tabs or Windows line endings. In T3 Code and other apps that send text as is, it was refused as "unsupported content".
+- `/goal` now accepts a pasted objective that contains tabs or Windows line endings. Before, an app that sends such text to Pi unchanged got "unsupported content".
 - A goal no longer stays paused after `/compact` when another extension sent a message between goal turns. The interrupted goal turn now resumes, as the notice says.
 - `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you run `/compact` while an edit waits, the goal continues with the new objective after the compaction. If you send two edits, the newest one applies. If a second edit arrives right as `/compact` pauses the goal, the goal still continues after compaction. A waiting edit also blocks a queued request from continuing the old objective first. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
 - A goal no longer stays active with nothing running when a message is still waiting in Pi's queue, for example after a compaction or after you stop a request. The next goal turn starts and Pi delivers the message in it.
@@ -39,7 +39,6 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Security: `/handoff` now also stops when the summary sets a password or key with PowerShell, `set` or `setx`, or contains a connection URL with a password but no username.
 - Security: `/handoff` and imported personal instructions now also recognize the new GitHub app tokens, sign-in tokens sent as `Bearer`, npm registry logins, database and Azure connection strings, and keys from Google, Hugging Face, PyPI, SendGrid, DigitalOcean, Slack apps and Stripe. Keys longer than 255 characters no longer slip through.
 - `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.
-- x
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
 - KillerOS now warns you when `AGENTS.local.md` is saved as UTF-16, which `>` does in Windows PowerShell 5.1, and leaves it out. Before, it sent unreadable text to the model. Save the file as UTF-8.
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.
