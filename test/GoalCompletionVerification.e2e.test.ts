@@ -45,6 +45,14 @@ const attempt = Effect.fnUntraced(function* (
   return pi.toolResults().at(-1);
 });
 
+const writeBeforeGoal = Effect.fnUntraced(function* (
+  file: string,
+  content: string,
+) {
+  writeFileSync(file, content);
+  yield* Effect.sleep(100);
+});
+
 const holding = Effect.fnUntraced(function* (
   pi: ScenarioPi,
   file: string,
@@ -184,7 +192,7 @@ for (const status of ["active", "blocked"] as const)
     yield* run(t, { settings }, function* (pi) {
       const target = path.join(pi.project, "required.md");
       const sibling = path.join(pi.project, "sibling.md");
-      writeFileSync(sibling, "wrong destination");
+      yield* writeBeforeGoal(sibling, "wrong destination");
       const objective = "Write the release notes";
       if (status === "blocked") yield* pi.block(objective);
       const turns = status === "blocked" ? 3 : 1;
@@ -272,7 +280,7 @@ test("one unproven file rejects the update, and leaving it out completes the goa
 test("a file dated outside the goal gives no file proof but never traps the goal", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const target = path.join(pi.project, "dated.md");
-    writeFileSync(target, "already correct");
+    yield* writeBeforeGoal(target, "already correct");
     const future = new Date(Date.now() + 86_400_000);
     utimesSync(target, future, future);
     yield* attempt(
@@ -283,6 +291,25 @@ test("a file dated outside the goal gives no file proof but never traps the goal
     );
     has(pi.toolResults()[0], { isError: true });
     has(record(pi.goal().lastDecision), { verification: "model-reported" });
+  });
+}, 120_000);
+
+test("file proof allows for a small difference between the file clock and the system clock", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const target = path.join(pi.project, "clock.md");
+    yield* writeBeforeGoal(target, "before the goal");
+    yield* attempt(
+      pi,
+      "/goal Update `clock.md`",
+      after(completeWith("clock.md"), () => {
+        const ahead = new Date(Date.now() + 900);
+        utimesSync(target, ahead, ahead);
+      }),
+    );
+    has(record(pi.goal().lastDecision), {
+      verification: "file",
+      files: [target],
+    });
   });
 }, 120_000);
 

@@ -19,6 +19,7 @@ export const GOAL_MAX_TURNS = 10_000;
 export const GOAL_VERSION = 1;
 export const GOAL_BLOCKER_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]{0,119}$/u;
 export const GOAL_FILE_LIMIT = 10;
+const FILE_CLOCK_TOLERANCE_MILLISECONDS = 1_000;
 const graphemeSegmenter = new Intl.Segmenter(undefined, {
   granularity: "grapheme",
 });
@@ -291,7 +292,9 @@ const inspectGoalFileEffect = Effect.fnUntraced(function* (
   const now = yield* Clock.currentTimeMillis;
   if (
     ![mtimeMs, birthtimeMs].some(
-      (time) => time >= state.createdAt && Math.floor(time) <= now,
+      (time) =>
+        time >= state.createdAt &&
+        time <= now + FILE_CLOCK_TOLERANCE_MILLISECONDS,
     )
   )
     return yield* new GoalFileError({
