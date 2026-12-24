@@ -1,5 +1,7 @@
 - Windows only. Node.js/pnpm development, npm publication. Strict TypeScript and Effect v4 for touched code/tests. Lint bans native async and `try` in `src/`.
-- Read affected code/tests. Fix shared owners in `src/`. `src/index.ts`: wiring only. Register goal settlement before request activity and completion sounds.
+- Read affected code/tests. Fix shared owners in `src/`. `src/index.ts`: wiring only. `start.ts`: load `dist/killeros.cjs` or `src/index.ts`, nothing else. Never leave `dist/` in a checkout: it overrides `src/`. `scripts/prepare.ts` builds it only where dev dependencies are missing (GitHub installs) and must never fail an install.
+- In `src/`, import Effect only as `import { … } from "./effect.ts"` and add no dynamic imports. Direct Effect imports slow source loading; dynamic imports slow the bundle.
+- Register goal settlement before request activity and completion sounds.
 - Apply and maintain `GLOSSARY.md` everywhere.
 
 ## Pi

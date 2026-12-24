@@ -32,7 +32,7 @@ Use `/login` if Pi asks for a provider.
 
 - Check your versions with `node --version` and `pi --version`. For a managed Pi installation, run `pi update` to update Pi.
 - Install for just this project: `pi install -l npm:killeros`.
-- Install from GitHub: `pi install git:github.com/KyrosHendrix/pi-KillerOS`.
+- Install from GitHub: `pi install git:github.com/KyrosHendrix/pi-KillerOS`. Installing and updating take longer than from npm because npm builds KillerOS on your machine. If the build fails, or Pi's `npmCommand` uses pnpm, KillerOS still works but starts slower.
 - Pin a release: use `npm:killeros@4.3.1` or `git:github.com/KyrosHendrix/pi-KillerOS@v4.3.1` after `pi install`.
 
 </details>
@@ -238,7 +238,7 @@ Treat `statusKey: "killeros-task-list"` the same way, as a separate label beside
 
 ## Build from source
 
-Pi loads TypeScript directly. There's no build step. Use [Node.js](https://nodejs.org/) 26.13.0 and [pnpm](https://pnpm.io/) 12.26.0. Disable any installed copy of KillerOS, then run these commands from the checkout:
+Pi loads a checkout's TypeScript directly, so there's no build step. Use [Node.js](https://nodejs.org/) 26.13.0 and [pnpm](https://pnpm.io/) 12.26.0. Disable any installed copy of KillerOS, then run these commands from the checkout:
 
 ```powershell
 pnpm install --frozen-lockfile --ignore-scripts
@@ -258,18 +258,21 @@ node --test --test-force-exit --experimental-strip-types test/RepositoryContract
 
 `pnpm test` runs the full suite through `scripts/test-suite.ts`. Application tests drive the real Pi CLI through `test/support/`.
 
-| Path                     | What you'll find                                             |
-| ------------------------ | ------------------------------------------------------------ |
-| `src/index.ts`           | Feature registration order.                                  |
-| `src/goal-*.ts`          | Goal commands, state, turns, and settlement.                 |
-| `src/auto-compaction.ts` | Automatic compaction and `/auto-compact`.                    |
-| `src/handoff.ts`         | Handoff, with credential checks in `src/secret-detector.ts`. |
-| `src/worked-for.ts`      | Receipts, with check recognition in `src/checks.ts`.         |
-| `src/footer.ts`          | Session and goal status.                                     |
-| `src/shell-ui*.ts`       | Header, editor, theme, and working indicator.                |
-| `src/task-list.ts`       | Task list tool, widget, and RPC status and notice.           |
-| `src/settings.ts`        | Locked updates to `killeros.json`.                           |
-| `themes/killeros.json`   | Terminal colors.                                             |
+| Path                     | What you'll find                                                |
+| ------------------------ | --------------------------------------------------------------- |
+| `start.ts`               | Entry point. Loads `dist/killeros.cjs` if present, else `src/`. |
+| `scripts/build.ts`       | Bundles `src/` and Effect while npm packs a release.            |
+| `scripts/prepare.ts`     | Runs that build when Pi installs KillerOS from GitHub.          |
+| `src/index.ts`           | Feature registration order.                                     |
+| `src/goal-*.ts`          | Goal commands, state, turns, and settlement.                    |
+| `src/auto-compaction.ts` | Automatic compaction and `/auto-compact`.                       |
+| `src/handoff.ts`         | Handoff, with credential checks in `src/secret-detector.ts`.    |
+| `src/worked-for.ts`      | Receipts, with check recognition in `src/checks.ts`.            |
+| `src/footer.ts`          | Session and goal status.                                        |
+| `src/shell-ui*.ts`       | Header, editor, theme, and working indicator.                   |
+| `src/task-list.ts`       | Task list tool, widget, and RPC status and notice.              |
+| `src/settings.ts`        | Locked updates to `killeros.json`.                              |
+| `themes/killeros.json`   | Terminal colors.                                                |
 
 CI uses recorded test times to split Windows tests across a fixed set of jobs. Each job works out its own share. Only pushes to `main` wait for the planning job before starting the locked tests. PRs run tests covering the diff. Shared test inputs, scheduled runs, and manual runs trigger the full suite. CI also tests the latest compatible Pi packages when they differ from the lockfile.
 

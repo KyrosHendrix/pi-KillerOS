@@ -887,3 +887,39 @@ test("agent_settled handlers run receipt, goal settlement, activity, then sound"
     ),
   );
 });
+
+test("a git install that cannot build falls back to source and removes an old bundle", function* (t) {
+  const fixture = mkdtempSync(path.join(tmpdir(), "killeros-prepare-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  mkdirSync(path.join(fixture, "scripts"));
+  mkdirSync(path.join(fixture, "dist"));
+  writeFileSync(path.join(fixture, "dist/killeros.cjs"), "old bundle");
+  for (const file of ["package.json", "scripts/prepare.ts"])
+    copyFileSync(path.join(repositoryRoot, file), path.join(fixture, file));
+  const prepare = () => {
+    const result = spawnSync(
+      process.execPath,
+      [path.join(fixture, "scripts/prepare.ts")],
+      {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: {
+          ...process.env,
+          npm_config_offline: "true",
+          npm_config_cache: path.join(fixture, "empty-cache"),
+        },
+      },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stderr;
+  };
+  assert.match(prepare(), /KillerOS will load from source/u);
+  assert.equal(existsSync(path.join(fixture, "dist")), false);
+  assert.equal(existsSync(path.join(fixture, "scripts/node_modules")), false);
+  mkdirSync(path.join(fixture, "node_modules/esbuild"), { recursive: true });
+  mkdirSync(path.join(fixture, "dist"));
+  writeFileSync(path.join(fixture, "dist/killeros.cjs"), "packed bundle");
+  assert.equal(prepare(), "");
+  assert.equal(existsSync(path.join(fixture, "dist/killeros.cjs")), true);
+});

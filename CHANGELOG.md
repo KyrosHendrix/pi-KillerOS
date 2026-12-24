@@ -6,7 +6,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ### Changed
 
-- The file that starts KillerOS is now `src/index.ts` instead of `Killeros.ts`. If you turned KillerOS on or off with `pi config`, check it again after you update: KillerOS can turn back on if you disabled it, or stop loading if you enabled it only for one project. If your own code names `Killeros.ts`, use the new path.
+- KillerOS now starts much faster: it adds about a tenth or less of the time it used to add to Pi's startup. GitHub installs take longer to install or update, because KillerOS downloads a build tool and prepares the faster version then. If that step fails, or if Pi is set to install packages with pnpm, GitHub installs still work but start as before.
+- The file that starts KillerOS is now `start.ts` instead of `Killeros.ts`. If you turned KillerOS on or off with `pi config`, check it again after you update: KillerOS can turn back on if you disabled it, or stop loading if you enabled it only for one project. If your own code names `Killeros.ts`, use the new path.
 - Goals no longer guess a file from the words in your objective. Before, a wrong guess could keep a finished goal from completing, or let one complete without its file. Now the agent names the files it wrote when it completes the goal, and KillerOS checks that each one exists and was written since you set the goal. A goal paused or blocked by a wrong guess can complete after you update.
 - A completed goal now shows `Goal completed (file proof)` or `Goal completed (model-reported)`, and `/goal` lists the checked files. If you asked for a file and see `model-reported`, KillerOS did not check any file, so open it yourself.
 - KillerOS no longer keeps a goal from completing when a file named in your objective is missing or unchanged, unless the agent lists that file as finished.

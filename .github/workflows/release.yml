@@ -139,6 +139,12 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Install locked build dependencies
+        if: steps.metadata.outputs.publish_npm == 'true'
+        uses: ./.github/actions/setup-runtime
+        with:
+          install: 'true'
+
       - name: Ensure npm trusted publishing support
         if: steps.metadata.outputs.publish_npm == 'true'
         run: |
