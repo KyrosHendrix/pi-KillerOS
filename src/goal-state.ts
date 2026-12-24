@@ -465,10 +465,16 @@ const GOAL_DIRECT_PATTERN =
   /\b(?:create\s*,?\s*(?:or|and|\/)\s*)?(?:create|update|edit|fix|refactor|migrate)\s+(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/giu;
 
 const GOAL_NEW_FILE_PATTERN =
-  /(?:^|[\\/])(?:[^\\/]*\.[A-Za-z0-9]{1,12}|\.[^\\/]+|Makefile|Dockerfile|LICENSE|NOTICE|README|CHANGELOG|CODEOWNERS|(?:pre|post|commit|prepare-commit)-[a-z-]+)$/iu;
+  /(?:^|[\\/])(?:[^\\/]*\.(?=[^\\/.]*[a-z])[a-z0-9]{1,12}|\.[^\\/]+|bin[\\/][^\\/]+)$/iu;
+const GOAL_NAMED_FILE_PATTERN =
+  /(?:^|[\\/])(?:Makefile|Dockerfile|LICENSE|NOTICE|README|CHANGELOG|CODEOWNERS|(?:pre|post|commit|prepare-commit)-(?:commit|push|merge|checkout|rebase|rewrite|receive|msg))$/iu;
+const GOAL_CODE_SYMBOL_PATTERN = /^[\w$]+(?:\.[\w$]+)+(?:\(\))?$/u;
+const GOAL_FILE_EXTENSION_PATTERN =
+  /\.(?:[cm]?[jt]sx?|json[5cl]?|md|mdx|txt|rst|adoc|log|csv|tsv|ya?ml|toml|ini|cfg|conf|config|env|properties|lock|xml|xsl|xsd|html?|css|s[ac]ss|less|vue|svelte|astro|py|pyi|ipynb|rb|php|go|rs|java|kts?|swift|dart|lua|pl|r|jl|scala|clj|exs?|erl|hs|zig|cs|fs|vb|csproj|sln|c|h|cc|cpp|cxx|hpp|m|mm|asm|wasm|sh|bash|zsh|fish|ps[dm]?1|bat|cmd|reg|exe|dll|sql|db|sqlite|prisma|graphql|gql|proto|tf|tfvars|hcl|nix|svg|png|jpe?g|gif|webp|avif|ico|bmp|tiff?|psd|mp[34]|wav|ogg|webm|mov|woff2?|ttf|otf|pdf|docx?|xlsx?|pptx?|odt|rtf|epub|tex|bib|zip|tar|t?gz|7z|patch|diff|snap|pem|crt|tmpl|tpl|hbs|ejs|bak|tmp)$/iu;
 const GOAL_CREATE_IF_MISSING_PATTERN =
   /(?:^|[.,;(]\s*|\bor\s+)creat(?:e|ing)\s+(?:it|(?:the|this|that)\s+file|if|when)\b/iu;
 const GOAL_GIT_REF_PATTERN = /^\s+(?:branch|tag)\b/iu;
+const GOAL_FILE_NOUN_PATTERN = /^\s+(?:file|script|executable|binary)\b/iu;
 
 function quotedText(match: RegExpExecArray): string | undefined {
   return match[1] ?? match[2] ?? match[3];
@@ -483,12 +489,29 @@ function isQuotedGoalFileMention(raw: string): boolean {
   );
 }
 
+function isGoalCodeSymbol(value: string): boolean {
+  return (
+    GOAL_CODE_SYMBOL_PATTERN.test(value) &&
+    !GOAL_FILE_EXTENSION_PATTERN.test(value)
+  );
+}
+
+function isNewGoalFile(value: string, following: string): boolean {
+  if (GOAL_FILE_NOUN_PATTERN.test(following)) return true;
+  if (GOAL_GIT_REF_PATTERN.test(following)) return false;
+  return (
+    GOAL_NAMED_FILE_PATTERN.test(value) ||
+    (GOAL_NEW_FILE_PATTERN.test(value) && !isGoalCodeSymbol(value))
+  );
+}
+
 function isPathShapedGoalCandidate(value: string): boolean {
   if (TRAILING_SEPARATOR_PATTERN.test(value)) return false;
   return (
     /[\\/]/u.test(value) ||
     (value.startsWith(".") && value !== "." && value !== "..") ||
-    /\.[A-Za-z0-9]{1,12}$/u.test(value)
+    /\.[A-Za-z0-9]{1,12}$/u.test(value) ||
+    GOAL_NAMED_FILE_PATTERN.test(value)
   );
 }
 
@@ -536,6 +559,7 @@ function countGoalTargetFiles(
   cwd: string,
   target: string,
   targetQuoted: boolean,
+  otherText: ReadonlySet<string>,
 ): number {
   const source = objective.replace(GOAL_URL_PATTERN, " ");
   const prose = source
@@ -545,9 +569,15 @@ function countGoalTargetFiles(
   const mentions = new Set<string>();
   const add = (raw: string, quoted = false): void => {
     const normalized = normalizeGoalFileMention(raw, cwd, quoted);
-    if (normalized) mentions.add(normalized);
+    if (
+      normalized &&
+      !otherText.has(normalized) &&
+      !isGoalCodeSymbol(raw.trim())
+    )
+      mentions.add(normalized);
   };
   add(target, targetQuoted);
+  mentions.add(goalPathIdentity(target));
   for (const match of source.matchAll(GOAL_QUOTED_PATTERN)) {
     const quoted = quotedText(match);
     if (quoted !== undefined && isQuotedGoalFileMention(quoted))
@@ -602,8 +632,8 @@ export const inferGoalVerificationEffect = Effect.fn(
         quoted: true,
         destination: false,
         mayBeMissing:
-          GOAL_NEW_FILE_PATTERN.test(quoted.trim()) &&
-          !GOAL_GIT_REF_PATTERN.test(
+          isNewGoalFile(
+            quoted.trim(),
             objective.slice(match.index + match[0].length),
           ) &&
           (/^create/iu.test(match[0]) ||
@@ -611,6 +641,7 @@ export const inferGoalVerificationEffect = Effect.fn(
       });
   }
   const operands = new Set<string>();
+  const otherText = new Set<string>();
   const resolved = new Map<
     string,
     {
@@ -630,6 +661,20 @@ export const inferGoalVerificationEffect = Effect.fn(
       continue;
     const absolute = absoluteGoalFilePath(value, cwd);
     const identity = goalPathIdentity(absolute);
+    if (
+      candidates.length > 1 &&
+      !candidate.destination &&
+      !candidate.mayBeMissing
+    ) {
+      const isFile = yield* inspectGoalFileEffect(absolute).pipe(
+        Effect.map((inspected) => inspected?.isFile() === true),
+        Effect.catchTag("GoalFileError", () => Effect.succeed(true)),
+      );
+      if (!isFile) {
+        otherText.add(identity);
+        continue;
+      }
+    }
     operands.add(identity);
     if (!isPathShapedGoalCandidate(value) || !isAbsoluteFilePath(absolute))
       continue;
@@ -645,7 +690,13 @@ export const inferGoalVerificationEffect = Effect.fn(
   const [target] = resolved.values();
   if (
     target === undefined ||
-    countGoalTargetFiles(objective, cwd, target.filePath, target.quoted) > 1
+    countGoalTargetFiles(
+      objective,
+      cwd,
+      target.filePath,
+      target.quoted,
+      otherText,
+    ) > 1
   )
     return undefined;
   const { filePath } = target;
@@ -903,6 +954,12 @@ export function editGoalState(
   if (current.status !== "active" && current.status !== "paused") {
     throw new Error("Only an active or paused goal can be edited");
   }
+  const previous = current.verification;
+  const keepsBaseline =
+    previous !== undefined &&
+    verification !== undefined &&
+    goalPathIdentity(previous.path) === goalPathIdentity(verification.path) &&
+    !(previous.baseline.exists && previous.baseline.contentHash === null);
   const common = {
     version: current.version,
     revision: nextRevision(current),
@@ -915,7 +972,7 @@ export function editGoalState(
     baselineTokens: current.baselineTokens,
     turnPhase: "ready" as const,
     maxTurns: current.maxTurns,
-    verification,
+    verification: keepsBaseline ? previous : verification,
     result: current.result,
   };
   return current.status === "active"

@@ -151,6 +151,8 @@ test("quoted text that is not an existing file does not become a deliverable", f
       "Create `feature/login` branch",
       "Create `release/1.0` branch",
       "Create `v1.2.3` tag",
+      "Create `auth.login`",
+      "Create `User.validate()` helper",
     ]) {
       yield* attempt(pi, `/goal ${objective}`, complete);
       const goal = pi.goal();
@@ -363,6 +365,11 @@ test("a goal that may create its file cannot complete without it", function* (t)
       ["CHANGES.md", "Create it if missing, then update `CHANGES.md`"],
       ["LICENSE", "Create `./LICENSE`"],
       [".husky/pre-commit", "Create `.husky/pre-commit`"],
+      ["LICENSE", "Create `LICENSE`"],
+      ["bin/tool", "Create `bin/tool`"],
+      ["tools/build", "Create `tools/build` script"],
+      ["report.md", "Fix `auth.login` and create `report.md`"],
+      ["report.md", "Create `report.md` about `auth.login`"],
     ] as const) {
       const target = path.join(pi.project, file);
       const rejected = yield* attempt(pi, `/goal ${objective}`, complete);
@@ -370,6 +377,23 @@ test("a goal that may create its file cannot complete without it", function* (t)
       assert.equal(pi.goal().status, "paused");
       yield* pi.prompt("/goal clear");
     }
+  });
+}, 120_000);
+
+test("editing a goal keeps the first baseline of the same file", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const target = path.join(pi.project, "notes.md");
+    writeFileSync(target, "before the goal");
+    const baseline = fileBaseline(target);
+    yield* attempt(pi, "/goal Update `notes.md`");
+    writeFileSync(target, "changed by the goal");
+    yield* pi.prompt("/goal edit Update `./notes.md` and keep it short");
+    has(pi.goal(), {
+      objective: "Update `./notes.md` and keep it short",
+      verification: { kind: "file", path: target, baseline },
+    });
+    yield* attempt(pi, "/goal resume", complete);
+    assert.equal(pi.goal().status, "complete");
   });
 }, 120_000);
 

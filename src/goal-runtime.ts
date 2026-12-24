@@ -180,6 +180,7 @@ interface GoalTokenCount {
   readonly goalTokens: number;
   readonly saved: GoalState | undefined;
   readonly goalOwned: boolean;
+  readonly responseEnded: boolean;
 }
 
 const tokenCounts = new WeakMap<SessionEntry, GoalTokenCount>();
@@ -214,14 +215,20 @@ function countEntryTokens(
     ? saved !== undefined && isGoalTurnOpen(saved)
     : count.goalOwned;
   const tokens = entryUsage(entry)?.totalTokens ?? 0;
+  const responseEnded =
+    entry.type === "message"
+      ? entry.message.role === "assistant" &&
+        entry.message.stopReason !== "toolUse"
+      : count.responseEnded && !startsRequest;
   const betweenTurns =
     entry.type === "compaction" ||
-    (entry.type === "usage" && entry.kind === "cache_warm");
+    (entry.type === "usage" && (entry.kind === "cache_warm" || responseEnded));
   const interruptsGoalTurn =
     saved?.turnPhase === "in-flight" || saved?.turnPhase === "authorized";
   return {
     ...count,
     goalOwned,
+    responseEnded,
     branchTokens: branchTokens + branchEntryTokens(entry),
     goalTokens:
       goalOwned && (!betweenTurns || interruptsGoalTurn)
@@ -243,6 +250,7 @@ function countGoalTokens(
     goalTokens: 0,
     saved: undefined,
     goalOwned: false,
+    responseEnded: false,
   };
   let entry: SessionEntry | undefined = leaf;
   while (entry !== undefined) {
