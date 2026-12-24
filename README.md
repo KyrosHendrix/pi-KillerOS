@@ -256,6 +256,15 @@ pnpm run test:changed  # Tests covering changes since origin/main
 node --test --test-force-exit --experimental-strip-types test/RepositoryContracts.test.ts
 ```
 
+GitHub installs use npm, so the repository has two lockfiles. `package-lock.json` saves npm from looking up developer tools it won't install. After changing dependencies or overrides, update both:
+
+```powershell
+pnpm install --ignore-scripts
+npm install --package-lock-only --legacy-peer-deps --ignore-scripts
+```
+
+Keep `overrides` the same in `package.json` for npm and `pnpm-workspace.yaml` for pnpm.
+
 `pnpm test` runs the full suite through `scripts/test-suite.ts`. Application tests drive the real Pi CLI through `test/support/`.
 
 | Path                     | What you'll find                                                |
