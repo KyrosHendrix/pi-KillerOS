@@ -1,4 +1,5 @@
 import { isRecord as isUnknownRecord } from "./support/JsonRecord.ts";
+import { resolveNpmCli } from "./support/PackedPackage.ts";
 import { test } from "./support/EffectTest.ts";
 
 import assert from "node:assert/strict";
@@ -922,4 +923,35 @@ test("a git install that cannot build falls back to source and removes an old bu
   writeFileSync(path.join(fixture, "dist/killeros.cjs"), "packed bundle");
   assert.equal(prepare(), "");
   assert.equal(existsSync(path.join(fixture, "dist/killeros.cjs")), true);
+});
+
+test("package-lock.json spares a git install every package lookup", function* (t) {
+  const fixture = mkdtempSync(path.join(tmpdir(), "killeros-lock-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  for (const file of ["package.json", "package-lock.json"])
+    copyFileSync(path.join(repositoryRoot, file), path.join(fixture, file));
+  const result = spawnSync(
+    process.execPath,
+    [
+      resolveNpmCli(),
+      "install",
+      "--dry-run",
+      "--offline",
+      "--ignore-scripts",
+      "--omit=dev",
+      "--legacy-peer-deps",
+      "--no-audit",
+      "--no-fund",
+      "--force",
+      "--cache",
+      path.join(fixture, "empty-cache"),
+    ],
+    { cwd: fixture, encoding: "utf8", timeout: 60_000 },
+  );
+  assert.ifError(result.error);
+  assert.equal(
+    result.status,
+    0,
+    `Refresh package-lock.json with the command in README.md\n${result.stderr}`,
+  );
 });
