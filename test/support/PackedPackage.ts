@@ -70,7 +70,8 @@ function computeCacheKey(npmCli: string): string | undefined {
       hash.update(readFileSync(file));
       hash.update(separator);
     };
-    add("package.json", path.join(repositoryRoot, "package.json"));
+    for (const file of ["package.json", "start.ts", "scripts/build.ts"])
+      add(file, path.join(repositoryRoot, file));
     for (const relative of collectKillerosFiles(
       path.join(repositoryRoot, "src"),
     ).sort()) {
@@ -158,6 +159,8 @@ function templateFromDirectory(directory: string) {
     assert.deepEqual(manifest.os, rootManifest.os);
     assert.deepEqual(manifest.os, ["win32"]);
     for (const file of [
+      "start.ts",
+      "dist/killeros.cjs",
       "src/index.ts",
       "README.md",
       "CHANGELOG.md",
@@ -218,10 +221,28 @@ function buildTempTemplate() {
 }
 
 function buildTemplate(directory: string) {
+  const source = path.join(directory, "source");
   const pack = path.join(directory, "pack");
   const consumer = path.join(directory, "consumer");
   const userConfig = path.join(directory, "user.npmrc");
   const globalConfig = path.join(directory, "global.npmrc");
+  for (const file of [
+    "package.json",
+    "start.ts",
+    "src",
+    "themes",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+  ])
+    cpSync(path.join(repositoryRoot, file), path.join(source, file), {
+      recursive: true,
+    });
+  execFileSync(
+    nodeExecutable(),
+    [path.join(repositoryRoot, "scripts/build.ts"), source],
+    { timeout: 60_000 },
+  );
   mkdirSync(pack);
   mkdirSync(consumer);
   writeFileSync(userConfig, "");
@@ -258,7 +279,7 @@ function buildTemplate(directory: string) {
     );
 
   const packed: unknown = JSON.parse(
-    npm(["pack", "--json", "--pack-destination", pack], repositoryRoot),
+    npm(["pack", "--json", "--pack-destination", pack], source),
   );
   let entry: unknown;
   if (Array.isArray(packed)) {
@@ -353,6 +374,8 @@ function buildTemplate(directory: string) {
   );
   assert.deepEqual(manifest.os, ["win32"]);
   for (const file of [
+    "start.ts",
+    "dist/killeros.cjs",
     "src/index.ts",
     "README.md",
     "CHANGELOG.md",

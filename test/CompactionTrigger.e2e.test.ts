@@ -475,7 +475,8 @@ test("a goal set while a full request finishes still starts", function* (t) {
         { status: "blocked", blockerKey: "fixture", evidence: "Stop here" },
         10_000,
       ),
-      say("The goal turn ran.", 10_000),
+      nextGoalTurn,
+      say("The goal stops without a decision.", 10_000),
     );
     yield* pi.prompt("Answer this.");
     yield* pi.request(1);
@@ -489,6 +490,8 @@ test("a goal set while a full request finishes still starts", function* (t) {
       /# Active KillerOS goal/u,
     );
     assert.equal(yield* wait(starting), undefined);
+    yield* pi.request(4);
+    yield* pi.idle();
   });
 }, 120_000);
 

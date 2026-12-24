@@ -26,6 +26,8 @@
     "url": "git+https://github.com/KyrosHendrix/pi-KillerOS.git"
   },
   "files": [
+    "start.ts",
+    "dist/killeros.cjs",
     "src/*.ts",
     "themes/killeros.json",
     "README.md",
@@ -43,6 +45,9 @@
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "lint": "oxlint --type-aware --max-warnings=0 . && node scripts/check-disable-directives.ts",
+    "postpack": "node scripts/build.ts --clean",
+    "prepack": "node scripts/build.ts",
+    "prepare": "node scripts/prepare.ts",
     "prepublishOnly": "node --experimental-strip-types scripts/verify-release.ts",
     "test": "node scripts/test-suite.ts",
     "test:changed": "node scripts/test-changed.ts",
@@ -50,7 +55,7 @@
   },
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./start.ts"
     ],
     "themes": [
       "./themes/killeros.json"
@@ -68,6 +73,7 @@
     "@earendil-works/pi-tui": "1.11.0",
     "@types/node": "24.12.4",
     "@xterm/headless": "6.0.0",
+    "esbuild": "0.28.2",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",

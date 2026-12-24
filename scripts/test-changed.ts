@@ -106,6 +106,7 @@ const owners: Readonly<Partial<Record<string, readonly string[]>>> =
   moduleTests;
 
 export const hostFiles = [
+  "start.ts",
   entryFile,
   "package.json",
   "pnpm-lock.yaml",
@@ -119,6 +120,8 @@ export const hostFiles = [
 export const fullSuiteFiles = new Set([
   ...hostFiles,
   "src/effect.ts",
+  "scripts/build.ts",
+  "scripts/prepare.ts",
   ".github/workflows/ci.yml",
   ".github/workflows/release.yml",
   "scripts/test-suite.ts",

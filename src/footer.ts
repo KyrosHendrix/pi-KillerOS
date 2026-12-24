@@ -219,11 +219,31 @@ export function registerFooter(
   let cachedSessionCost = 0;
   let sessionCostDirty = true;
   let unsubscribeCodexFast: (() => void) | undefined;
+  let cachedUsage:
+    | {
+        readonly leaf: ReturnType<
+          ExtensionContext["sessionManager"]["getLeafEntry"]
+        >;
+        readonly model: ExtensionContext["model"];
+        readonly usage: ReturnType<typeof readContextUsage>;
+      }
+    | undefined;
+  const getContextUsage = (
+    ctx: ExtensionContext,
+  ): ReturnType<typeof readContextUsage> => {
+    const leaf = ctx.sessionManager.getLeafEntry();
+    const { model } = ctx;
+    if (cachedUsage?.leaf !== leaf || cachedUsage?.model !== model)
+      cachedUsage = { leaf, model, usage: readContextUsage(ctx) };
+    return cachedUsage?.usage;
+  };
   const resetSessionCost = (): void => {
+    cachedUsage = undefined;
     cachedSessionCost = 0;
     sessionCostDirty = true;
   };
   const invalidateSessionCost = (): void => {
+    cachedUsage = undefined;
     sessionCostDirty = true;
     activeTui?.requestRender();
   };
@@ -260,7 +280,7 @@ export function registerFooter(
             model?.reasoning === false
               ? theme.fg("thinkingOff", "no reasoning")
               : theme.fg(LEVEL_COLORS[thinkingLevel], thinkingLevel);
-          const usage = readContextUsage(ctx);
+          const usage = getContextUsage(ctx);
           const contextWindow = validCapacity(usage?.contextWindow)
             ? usage.contextWindow
             : validCapacity(model?.contextWindow)
