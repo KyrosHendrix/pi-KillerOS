@@ -416,6 +416,8 @@ const agentSettledEffect = Effect.fnUntraced(function* (
   runtime.blockedCompletion = undefined;
   syncGoalUpdateTool(pi, runtime);
   const request = takeSettledRequest(runtime);
+  const stoppedByCommand = runtime.stoppingRun;
+  runtime.stoppingRun = false;
   const recovery = runtime.automaticCompaction;
   if (recovery) {
     yield* settleDuringAutomaticCompactionEffect(
@@ -431,7 +433,7 @@ const agentSettledEffect = Effect.fnUntraced(function* (
   if (
     wasAborted(event) &&
     request.stopReason !== "aborted" &&
-    !runtime.stoppingRun
+    !stoppedByCommand
   ) {
     pauseGoalAfterFailure(pi, runtime, ctx, "the agent request was cancelled");
     return;
@@ -477,11 +479,17 @@ export function registerGoalSettlement(
     Effect.runSync(agentSettledEffect(pi, runtime, event, ctx));
   });
 
+  pi.on("session_before_compact", () => {
+    runtime.compacting = true;
+  });
+
   pi.on("session_compact", (event, ctx) => {
+    runtime.compacting = false;
     Effect.runSync(sessionCompactEffect(pi, runtime, event, ctx));
   });
 
   pi.on("session_compact_failed", (_event, ctx) => {
+    runtime.compacting = false;
     Effect.runSync(continueActiveGoalAfterCompactionEffect(pi, runtime, ctx));
   });
 

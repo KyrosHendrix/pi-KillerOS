@@ -581,6 +581,66 @@ for (const automatic of [false, true])
     });
   }, 120_000);
 
+for (const held of [[], [1]])
+  test(`a goal turn overtaken by another extension's message survives ${held.length > 0 ? "slow" : "fast"} automatic compaction`, function* (t) {
+    const options = {
+      actions: ["custom"],
+      held,
+      probeFirst: true,
+      settledPrompt: "Another extension asks",
+    } as const;
+    yield* run(t, options, function* (pi) {
+      pi.provider.enqueue(
+        decide(continueReading, 10_000),
+        nextGoalTurn,
+        decide(
+          { ...continueReading, evidence: "Read the second file" },
+          90_000,
+        ),
+        nextGoalTurn,
+        decide({ status: "complete", evidence: "Read both" }, 10_000),
+        nextGoalTurn,
+        nextGoalTurn,
+      );
+      yield* pi.prompt("/goal Read both files");
+      if (held.length > 0) {
+        yield* pi.event("held", { token: "summary-1" });
+        yield* Effect.sleep(500);
+        pi.release(1);
+      }
+      yield* pi.compacted(1);
+      for (
+        let attempt = 0;
+        attempt < 200 && pi.goal().status !== "complete";
+        attempt += 1
+      )
+        yield* Effect.sleep(50);
+      has(pi.goal(), { status: "complete", turns: 3 });
+    });
+  }, 120_000);
+
+test("an overtaken goal turn does not cancel compaction after the goal completes", function* (t) {
+  yield* run(
+    t,
+    { probeFirst: true, settledPrompt: "Another extension asks" },
+    function* (pi) {
+      pi.provider.enqueue(
+        decide(continueReading, 10_000),
+        nextGoalTurn,
+        decide({ status: "complete", evidence: "Read both" }, 90_000),
+      );
+      const summary = pi.provider.hold(say("The summary.", 10_000));
+      pi.provider.enqueue(nextGoalTurn, nextGoalTurn, nextGoalTurn);
+      yield* pi.prompt("/goal Read both files");
+      yield* pi.request(4);
+      yield* Effect.sleep(1_000);
+      summary.release();
+      yield* pi.compacted(1);
+      has(pi.goal(), { status: "complete", turns: 2 });
+    },
+  );
+}, 120_000);
+
 test("a goal resumed during another request survives that request's automatic compaction", function* (t) {
   yield* run(t, { actions: ["custom"] }, function* (pi) {
     yield* ask(pi, "/goal Read both files", say("No decision.", 10_000));

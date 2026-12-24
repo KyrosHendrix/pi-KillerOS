@@ -138,6 +138,7 @@ export interface GoalRuntime {
   goalTurnInFlight: boolean;
   agentEndObserved: boolean;
   stoppingRun: boolean;
+  compacting: boolean;
   goalTurn?: GoalTurnExecution;
   blockedCompletion?: BlockedGoalCompletion;
   automaticCompaction?: AutomaticGoalCompaction;
@@ -156,6 +157,7 @@ export function createGoalRuntime(): GoalRuntime {
     goalTurnInFlight: false,
     agentEndObserved: false,
     stoppingRun: false,
+    compacting: false,
     goalTurn: undefined,
     automaticCompaction: undefined,
     persistenceRetryNeeded: false,

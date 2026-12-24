@@ -894,11 +894,9 @@ function isStaleContinuation(
   return (
     event.messageType === "custom" &&
     event.message.customType === GOAL_CONTINUATION_TYPE &&
-    !(
-      runtime.goalTurnInFlight &&
-      runtime.state?.status === "active" &&
-      isCurrentGoalTurn(event.message, runtime.state)
-    )
+    runtime.state?.status !== "active" &&
+    runtime.automaticCompaction === undefined &&
+    !runtime.compacting
   );
 }
 
@@ -1052,6 +1050,7 @@ function resetGoalRuntime(
   syncGoalUpdateTool(pi, runtime);
   clearGoalExecutionFlags(runtime);
   runtime.continuationHeld = undefined;
+  runtime.compacting = false;
   runtime.persistenceRetryNeeded = false;
 }
 
