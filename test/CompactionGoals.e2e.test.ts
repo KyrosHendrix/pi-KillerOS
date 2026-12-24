@@ -257,7 +257,6 @@ for (const [status, mode, turns] of [
         has(pi.goal(), {
           status: "complete",
           turns,
-          verification: terminal.verification,
           activeMilliseconds: terminal.activeMilliseconds,
         });
         pi.counts({

@@ -8,6 +8,7 @@ import { has, record, records, type Json } from "./support/JsonRecord.ts";
 import {
   decide,
   say,
+  streamFailure,
   type ProviderReply,
   type ProviderRequest,
 } from "./support/LocalProvider.ts";
@@ -373,10 +374,12 @@ test("/goal counts new, resumed, and navigated requests after an earlier count",
   });
 });
 
-test("/goal counts recorded usage but not idle cache refreshes or usage before the goal", function* (t) {
-  const extension = `export default (pi) => pi.registerCommand("record-usage", {
-  handler: async (kind) => pi.appendUsage({ kind, provider: "fixture", model: "local", usage: { input: 200_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 200_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }),
-});`;
+test("/goal counts usage recorded during its turns only", function* (t) {
+  const extension = `export default (pi) => {
+  const recordUsage = (kind) => pi.appendUsage({ kind, provider: "fixture", model: "local", usage: { input: 200_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 200_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  pi.registerCommand("record-usage", { handler: async (kind) => recordUsage(kind) });
+  pi.on("before_provider_request", () => recordUsage("subagent"));
+};`;
   yield* run(t, { settings, extension }, function* (pi) {
     const assertTokens = Effect.fnUntraced(function* (tokens: string) {
       yield* pi.notices();
@@ -388,13 +391,60 @@ test("/goal counts recorded usage but not idle cache refreshes or usage before t
     });
     yield* pi.prompt("/record-usage subagent");
     yield* ask(pi, "/goal Count the usage", say("Used tokens.", 30_120));
-    yield* assertTokens("30.1k");
-    yield* pi.prompt("/record-usage cache_warm");
-    yield* assertTokens("30.1k");
-    yield* pi.prompt("/record-usage subagent");
     yield* assertTokens("230k");
+    for (const kind of ["cache_warm", "subagent"]) {
+      yield* pi.prompt(`/record-usage ${kind}`);
+      yield* assertTokens("230k");
+    }
   });
 });
+
+const endsRequest: ProviderReply = {
+  kind: "calls",
+  calls: [{ name: "fixture_tool", arguments: {} }],
+};
+for (const [ending, last] of [
+  ["a shell command", done],
+  ["a tool that ends the request", endsRequest],
+] as const)
+  test(`/goal counts retried work and nothing recorded after it finishes with ${ending}`, function* (t) {
+    const extension = `export default (pi) => {
+  const recordUsage = () => pi.appendUsage({ kind: "subagent", provider: "fixture", model: "local", usage: { input: 200_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 200_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  let requests = 0;
+  pi.registerCommand("record-usage", { handler: async () => recordUsage() });
+  pi.on("before_provider_request", () => { requests += 1; if (requests === 2) recordUsage(); });
+};`;
+    yield* run(
+      t,
+      {
+        settings: {
+          ...settings,
+          retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+          shellPath: process.execPath,
+        },
+        extension,
+        tools: `${goalTool},fixture_tool`,
+      },
+      function* (pi) {
+        yield* ask(
+          pi,
+          "/goal Count the retried work",
+          streamFailure("overloaded_error"),
+          decide({ status: "complete", evidence: "Counted" }, 60_000),
+          last,
+        );
+        yield* pi.command("bash", { command: "echo finished" });
+        yield* pi.prompt("/record-usage");
+        yield* pi.notices();
+        yield* pi.prompt("/goal");
+        assert.match(
+          String((yield* pi.notices())[0]?.message.split("\n")[0]),
+          /^Goal complete · .* · 260k tokens$/u,
+        );
+        pi.counts({ requests: 3 });
+      },
+    );
+  });
 
 test("a goal saved by an earlier version excludes usage recorded before it", function* (t) {
   yield* run(t, { settings }, function* (pi) {
@@ -667,11 +717,14 @@ test("the goal tool rejects malformed decisions before execution", function* (t)
 test("goal decisions run one at a time and accept only the first", function* (t) {
   yield* run(t, { settings, probeFirst: true }, function* (pi) {
     const target = path.join(pi.project, "deliverable.md");
-    writeFileSync(target, "Original");
     pi.provider.enqueue(
       {
         ...calls(
-          { status: "complete", evidence: "First decision" },
+          {
+            status: "complete",
+            evidence: "First decision",
+            files: ["deliverable.md"],
+          },
           {
             status: "continue",
             evidence: "Second decision",
@@ -682,7 +735,7 @@ test("goal decisions run one at a time and accept only the first", function* (t)
       },
       done,
     );
-    pi.plan({ heldFiles: [{ path: target, call: 2 }] });
+    pi.plan({ heldFiles: [{ path: target, call: 1 }] });
     const before = yield* pi.prompt(`/goal Create the file at \`${target}\``);
     yield* pi.event("held", { token: "file-0" });
     yield* Effect.sleep(200);
@@ -936,6 +989,73 @@ test("continuation dispatch respects idle, pending, and cancellation gates", fun
   });
 }, 120_000);
 
+test("a message left in Pi's queue is delivered in the next goal turn", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    pi.provider.hold();
+    yield* pi.prompt("/goal Keep going");
+    yield* pi.request(1);
+    yield* pi.command("follow_up", { message: "Read the queued note" });
+    yield* pi.command("abort");
+    pi.provider.enqueue(done, complete("Read the note"), done);
+    yield* pi.settled(yield* pi.prompt("/goal resume"));
+    assert.match(text(yield* pi.request(3)), /Read the queued note/u);
+    has(pi.goal(), { status: "complete", turns: 2 });
+
+    yield* pi.newSession();
+    pi.provider.hold();
+    yield* pi.prompt("Unrelated work");
+    yield* pi.request(5);
+    yield* pi.command("follow_up", { message: "Read the second note" });
+    yield* pi.command("abort");
+    pi.provider.enqueue(done, complete("Read the second note"), done);
+    yield* pi.settled(yield* pi.prompt("/goal Start with a waiting message"));
+    has(pi.goal(), { status: "complete", turns: 1 });
+    pi.counts({ requests: 8 });
+  });
+});
+
+test("resuming while a paused turn is still ending keeps the goal active", function* (t) {
+  yield* run(t, { settings, holdAtAgentEnd: true }, function* (pi) {
+    pi.provider.enqueue(advance("Did the first step", "Do the second"), done);
+    const before = yield* pi.prompt("/goal Change my mind");
+    yield* pi.event("held", { token: "agent-end" });
+    const pausing = pi.background("prompt", { message: "/goal pause" });
+    yield* pi.command("get_state");
+    pi.provider.enqueue(complete("Finished after the resume"), done);
+    yield* pi.prompt("/goal resume");
+    pi.release("agent-end");
+    assert.equal(yield* wait(pausing), undefined);
+    yield* pi.settled(before, 2);
+    assert.deepEqual(pi.goalEvents().slice(2), [
+      "continue",
+      "pause",
+      "resume",
+      "turn",
+      "complete",
+    ]);
+    has(pi.goal(), { status: "complete", turns: 2 });
+  });
+});
+
+test("a goal turn overtaken by another extension's message is not run again", function* (t) {
+  yield* run(
+    t,
+    { settings, probeFirst: true, settledPrompt: "Another extension asks" },
+    function* (pi) {
+      pi.provider.enqueue(
+        advance("Did the first step", "Do the second"),
+        done,
+        complete("Finished in the overtaking request"),
+        done,
+      );
+      yield* pi.settled(yield* pi.prompt("/goal Finish once"), 3);
+      yield* Effect.sleep(300);
+      has(pi.goal(), { status: "complete", turns: 2 });
+      pi.counts({ requests: 4 });
+    },
+  );
+});
+
 test("a repeated continue report pauses the goal", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     pi.provider.enqueue(
@@ -1033,74 +1153,6 @@ test("a stale confirmation cannot overwrite a newer goal, a cleared goal, or idl
     pi.counts({ requests: 4 });
   });
 }, 120_000);
-
-test("pending goal file inference respects newer commands and committed navigation", function* (t) {
-  yield* run(t, { settings, probeFirst: true }, function* (pi) {
-    const targets = Array.from({ length: 6 }, (_, index) =>
-      path.join(pi.project, `held-${index}.txt`),
-    );
-    for (const target of targets)
-      writeFileSync(target, "Original file baseline\n");
-    pi.plan({
-      heldFiles: targets.map((target) => ({ path: target, call: 1 })),
-    });
-    for (const [index, command] of (
-      ["start", "clear", "replace", "edit", "navigate", "cancelled"] as const
-    ).entries()) {
-      yield* pi.newSession();
-      const objective = `${command === "edit" ? "edit " : ""}Fix \`${targets[index]}\``;
-      const replaces = command === "replace" || command === "edit";
-      if (replaces) yield* ask(pi, "/goal Original objective", done);
-      if (index >= 4) yield* ask(pi, "Create navigation history", done);
-      if (index >= 4) yield* ask(pi, "Advance beyond the first answer", done);
-      const change = Effect.gen(function* () {
-        yield* pi.event("held", { token: `file-${index}` });
-        if (index < 4) {
-          pi.provider.enqueue(done);
-          const before = pi.cursor();
-          yield* replaces
-            ? pi.confirm("/goal Newer objective")
-            : pi.prompt("/goal Newer objective");
-          yield* pi.settled(before);
-          if (command === "clear") yield* pi.prompt("/goal clear");
-        } else {
-          if (command === "cancelled") yield* pi.prompt("/probe-cancel tree");
-          const answer = savedEntries(pi.sessionFile).find(
-            (entry) => record(entry.message ?? {}).role === "assistant",
-          );
-          yield* pi.prompt(`/probe-navigate ${String(answer?.id)}`);
-          yield* pi.event("navigation_result", {
-            cancelled: command === "cancelled",
-          });
-        }
-        const goals = pi.goals();
-        if (command === "cancelled") pi.provider.enqueue(done);
-        pi.release(`file-${index}`);
-        return goals;
-      });
-      const before = pi.cursor();
-      let goals = pi.goals();
-      const remember = Effect.map(change, (saved) => {
-        goals = saved;
-      });
-      if (command === "replace")
-        yield* pi.confirm(`/goal ${objective}`, remember);
-      else {
-        const pending = pi.background("prompt", {
-          message: `/goal ${objective}`,
-        });
-        yield* remember;
-        assert.equal(yield* wait(pending), undefined);
-      }
-      if (command === "cancelled") {
-        yield* pi.settled(before);
-        assert.deepEqual(pi.goalEvents(), ["set", "turn", "error"]);
-      } else assert.deepEqual(pi.goals(), goals, command);
-      yield* pi.idle();
-    }
-    pi.counts({ requests: 11 });
-  });
-}, 240_000);
 
 test("provider abort reasons are sanitized before manual recovery is marked", function* (t) {
   const reason = "\x1b]2;owned\x07\x1b[31mcompaction\x1b[0m\0 started";

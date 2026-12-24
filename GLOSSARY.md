@@ -67,11 +67,11 @@ The short name the agent gives one external impasse so that repeated reports of 
 A recorded report of a **Blocker key**. The first and second reports of the same key are audits. The third marks the **Goal** blocked.
 
 **File proof**:
-Evidence that a **Goal**'s single named deliverable file now exists, or has changed since the **Goal** was set. It proves the deliverable, not every requirement of the **Objective**.
+Evidence that every file the agent named when it completed a **Goal** exists and was written since the **Goal** was set. KillerOS checks the files on disk and never guesses them from the **Objective**. It proves those files were written, not that their content is right or that the **Objective** is met.
 _Avoid_: file verification, single-file proof
 
 **Model-reported completion**:
-Completion of a **Goal** without **File proof**, accepted on the agent's own evidence.
+Completion of a **Goal** without **File proof**, accepted on the agent's own evidence because the agent named no files.
 
 **Blocked-goal completion**:
 The one case in which an ordinary **Request** may mark the same blocked **Saved goal** complete. It grants no **Goal turns**.

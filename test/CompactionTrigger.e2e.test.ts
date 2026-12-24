@@ -551,6 +551,114 @@ test("/compact after an accepted turn decision starts the next goal turn", funct
   });
 }, 120_000);
 
+for (const automatic of [false, true])
+  test(`a message queued before ${automatic ? "automatic" : "manual"} compaction does not strand a decided goal`, function* (t) {
+    yield* run(t, { actions: ["custom"] }, function* (pi) {
+      yield* ask(pi, "Hello.", say("Hello.", 10_000));
+      if (!automatic) pi.provider.enqueue(decide(continueReading, 10_000));
+      const turn = pi.provider.hold(
+        automatic ? decide(continueReading, 90_000) : undefined,
+      );
+      yield* pi.prompt("/goal Read both files");
+      yield* pi.request(automatic ? 2 : 3);
+      yield* pi.command("follow_up", { message: "Read the queued note" });
+      pi.provider.enqueue(
+        nextGoalTurn,
+        decide({ status: "complete", evidence: "Read the note" }, 10_000),
+        nextGoalTurn,
+      );
+      const before = pi.cursor();
+      if (!automatic) yield* pi.command("compact");
+      turn.release();
+      const interrupted = yield* pi.event(
+        "agent_settled",
+        { pending: true },
+        before,
+      );
+      yield* pi.settled(interrupted.sequence);
+      has(pi.goal(), { status: "complete", turns: 2 });
+      has(yield* pi.idle(), { pendingMessageCount: 0 });
+    });
+  }, 120_000);
+
+for (const held of [[], [1]])
+  test(`a goal turn overtaken by another extension's message survives ${held.length > 0 ? "slow" : "fast"} automatic compaction`, function* (t) {
+    const options = {
+      actions: ["custom"],
+      held,
+      probeFirst: true,
+      settledPrompt: "Another extension asks",
+    } as const;
+    yield* run(t, options, function* (pi) {
+      pi.provider.enqueue(
+        decide(continueReading, 10_000),
+        nextGoalTurn,
+        decide(
+          { ...continueReading, evidence: "Read the second file" },
+          90_000,
+        ),
+        nextGoalTurn,
+        decide({ status: "complete", evidence: "Read both" }, 10_000),
+        nextGoalTurn,
+        nextGoalTurn,
+      );
+      yield* pi.prompt("/goal Read both files");
+      if (held.length > 0) {
+        yield* pi.event("held", { token: "summary-1" });
+        yield* Effect.sleep(500);
+        pi.release(1);
+      }
+      yield* pi.compacted(1);
+      for (
+        let attempt = 0;
+        attempt < 200 && pi.goal().status !== "complete";
+        attempt += 1
+      )
+        yield* Effect.sleep(50);
+      has(pi.goal(), { status: "complete", turns: 3 });
+    });
+  }, 120_000);
+
+test("an overtaken goal turn does not cancel compaction after the goal completes", function* (t) {
+  yield* run(
+    t,
+    { probeFirst: true, settledPrompt: "Another extension asks" },
+    function* (pi) {
+      pi.provider.enqueue(
+        decide(continueReading, 10_000),
+        nextGoalTurn,
+        decide({ status: "complete", evidence: "Read both" }, 90_000),
+      );
+      const summary = pi.provider.hold(say("The summary.", 10_000));
+      pi.provider.enqueue(nextGoalTurn, nextGoalTurn, nextGoalTurn);
+      yield* pi.prompt("/goal Read both files");
+      yield* pi.request(4);
+      yield* Effect.sleep(1_000);
+      summary.release();
+      yield* pi.compacted(1);
+      has(pi.goal(), { status: "complete", turns: 2 });
+    },
+  );
+}, 120_000);
+
+test("a goal resumed during another request survives that request's automatic compaction", function* (t) {
+  yield* run(t, { actions: ["custom"] }, function* (pi) {
+    yield* ask(pi, "/goal Read both files", say("No decision.", 10_000));
+    const reading = pi.provider.hold(fillsContext);
+    const before = yield* pi.prompt("Answer my own question.");
+    yield* pi.request(2);
+    yield* pi.prompt("/goal resume");
+    pi.provider.enqueue(
+      decide({ status: "complete", evidence: "Read them" }, 10_000),
+      nextGoalTurn,
+    );
+    reading.release();
+    yield* pi.settled(before, 2);
+    has(pi.goal(), { status: "complete", turns: 2 });
+    pi.counts({ requests: 4, compactions: 1, ordinaryMessages: 1 });
+  });
+}, 120_000);
+
 for (const [compaction, action] of [
   ["manual compaction", "custom"],
   ["manual compaction that is cancelled", "cancel"],
@@ -633,7 +741,7 @@ test("a goal edit waiting through automatic compaction applies and the goal cont
   });
 }, 120_000);
 
-for (const { turn: stopped, decided, action, pause, slow } of [
+for (const { turn: stopped, decided, action, pause } of [
   { turn: "an undecided turn", decided: false, action: "custom" },
   { turn: "a decided turn", decided: true, action: "custom" },
   {
@@ -647,48 +755,31 @@ for (const { turn: stopped, decided, action, pause, slow } of [
     action: "custom",
     pause: true,
   },
-  {
-    turn: "a turn before the edit's file check ends",
-    decided: false,
-    action: "custom",
-    slow: true,
-  },
 ] as const satisfies readonly {
   turn: string;
   decided: boolean;
   action: "custom" | "cancel";
   pause?: boolean;
-  slow?: boolean;
 }[])
   test(`a goal edit waiting when /compact stops ${stopped} saves the objective and continues only when allowed`, function* (t) {
     yield* run(t, { actions: [action], held: [1] }, function* (pi) {
-      const objective = slow
-        ? "Revised objective: update `large.bin`"
-        : "Revised objective";
       const edited = { status: "paused", objective: "Revised objective" };
-      if (slow)
-        writeFileSync(
-          path.join(pi.project, "large.bin"),
-          Buffer.alloc(60_000_000),
-        );
       const turn = yield* heldGoalTurn(pi, decided);
       pi.provider.enqueue(nextGoalTurn);
       const editing = pi.background("prompt", {
-        message: `/goal edit ${objective}`,
+        message: "/goal edit Revised objective",
       });
       yield* Effect.sleep(500);
       void pi.background("compact");
       yield* pi.event("held", { token: "summary-1" });
       turn.release();
-      if (!slow) {
-        assert.equal(yield* wait(editing), undefined);
-        assert.ok(
-          (yield* pi.notices()).some(({ message }) =>
-            message.startsWith("Goal objective updated."),
-          ),
-        );
-        has(pi.goal(), edited);
-      }
+      assert.equal(yield* wait(editing), undefined);
+      assert.ok(
+        (yield* pi.notices()).some(({ message }) =>
+          message.startsWith("Goal objective updated."),
+        ),
+      );
+      has(pi.goal(), edited);
       if (pause) yield* pi.prompt("/goal pause");
       const before = pi.cursor();
       pi.release(1);
@@ -826,7 +917,7 @@ export default (pi) => pi.on("agent_settled", async (event, ctx) => {
   });
 }, 120_000);
 
-test("a request queued during /compact does not continue the old objective while a goal edit waits", function* (t) {
+test("a request queued during /compact does not continue the old objective after a waiting goal edit", function* (t) {
   const options = {
     mode: "tui",
     actions: ["custom"],
@@ -834,9 +925,6 @@ test("a request queued during /compact does not continue the old objective while
     compactionEndDelay: 300,
   } as const;
   yield* run(t, options, function* (pi) {
-    const target = path.join(pi.project, "target.md");
-    writeFileSync(target, "Baseline");
-    pi.plan({ ...options, heldFiles: [{ path: target, call: 1 }] });
     pi.provider.enqueue(say("Hello.", 10_000));
     yield* pi.settled(yield* pi.prompt("Hello."));
     const turn = pi.provider.hold(say("The goal turn ends.", 10_000));
@@ -851,25 +939,23 @@ test("a request queued during /compact does not continue the old objective while
     yield* pi.prompt("/probe-cancel none");
     yield* pi.event("cancel_armed");
     pi.release(1);
-    yield* pi.event("held", { token: "file-0" });
-    yield* pi.request(3);
+    const next = yield* pi.request(3);
     yield* Effect.sleep(200);
     answer.release();
     yield* pi.event("agent_settled", {}, held.sequence);
-    pi.release("file-0");
     yield* pi.screen("Goal objective edited");
     yield* Effect.sleep(500);
-    assert.equal(pi.messages(goalContinuation, held.sequence), 0);
+    const sent = JSON.stringify(next.body.messages);
+    assert.ok(sent.includes("What is two plus two?"));
+    assert.ok(sent.includes("Update `target.md`"));
+    assert.ok(!sent.includes("Original objective"));
     has(pi.goal(), { objective: "Update `target.md`" });
     pi.counts({ requests: 3 });
   });
 }, 120_000);
 
-test("a goal edit waiting when the goal completes warns without reading its deliverable", function* (t) {
+test("a goal edit waiting when the goal completes warns that it was not made", function* (t) {
   yield* run(t, {}, function* (pi) {
-    const target = path.join(pi.project, "target.md");
-    writeFileSync(target, "Baseline");
-    pi.plan({ heldFiles: [{ path: target, call: 1 }] });
     const turn = yield* heldGoalTurn(
       pi,
       false,
@@ -882,7 +968,6 @@ test("a goal edit waiting when the goal completes warns without reading its deli
     yield* Effect.sleep(500);
     turn.release();
     assert.equal(yield* wait(editing), undefined);
-    assert.equal(pi.events("held", { token: "file-0" }).length, 0);
     assert.ok(
       (yield* pi.notices()).some(
         ({ message, type }) =>

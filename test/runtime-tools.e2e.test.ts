@@ -282,7 +282,6 @@ for (const [mode, codemode] of [
           [
             "objective",
             "createdAt",
-            "verification",
             "baselineTokens",
             "turns",
             "maxTurns",

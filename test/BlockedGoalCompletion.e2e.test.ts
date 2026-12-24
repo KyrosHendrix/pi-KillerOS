@@ -3,11 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import * as Effect from "effect/Effect";
 import { test, wait } from "./support/EffectTest.ts";
-import {
-  fileBaseline,
-  goalState,
-  providerBodyIncludes,
-} from "./support/GoalFixtures.ts";
+import { goalState, providerBodyIncludes } from "./support/GoalFixtures.ts";
 import { has, numberField, record, type Json } from "./support/JsonRecord.ts";
 import {
   decide,
@@ -32,8 +28,8 @@ const calls = (...decisions: Json[]): ProviderReply => ({
   kind: "calls",
   calls: decisions.map((decision) => ({ name: goalTool, arguments: decision })),
 });
-const completing = (evidence: unknown): ProviderReply =>
-  decide({ status: "complete", evidence });
+const completing = (evidence: unknown, ...files: string[]): ProviderReply =>
+  decide({ status: "complete", evidence, ...(files.length > 0 && { files }) });
 
 const ask = Effect.fnUntraced(function* (
   pi: ScenarioPi,
@@ -49,7 +45,6 @@ function assertCompleted(pi: ScenarioPi, blocked: Json, decision: Json): void {
     objective,
     createdAt,
     baselineTokens,
-    verification,
     turns,
     maxTurns,
     activeMilliseconds,
@@ -64,7 +59,6 @@ function assertCompleted(pi: ScenarioPi, blocked: Json, decision: Json): void {
       objective,
       createdAt,
       baselineTokens,
-      verification,
       turns,
       maxTurns,
       activeMilliseconds,
@@ -100,17 +94,13 @@ test("a later ordinary TUI request completes the same blocked goal once", functi
       /later ordinary request/iu,
     );
     const blocked = pi.goal();
-    has(record(blocked.verification), {
-      path: target,
-      baseline: fileBaseline(target),
-    });
 
     writeFileSync(target, "Changed original deliverable\n");
     yield* ask(
       pi,
       verify,
       calls(
-        { status: "complete", evidence },
+        { status: "complete", evidence, files: ["target.md"] },
         { status: "complete", evidence: "Duplicate" },
       ),
       done,
@@ -121,7 +111,8 @@ test("a later ordinary TUI request completes the same blocked goal once", functi
       assert.ok(providerBodyIncludes(request.body, text));
     yield* pi.screenUntil(
       (screen) =>
-        screen.includes("Goal completed") && !screen.includes("/goal blocked"),
+        screen.includes("Goal completed (file proof)") &&
+        !screen.includes("/goal blocked"),
     );
     assert.deepEqual(pi.goalEvents(), [
       "set",
@@ -133,7 +124,11 @@ test("a later ordinary TUI request completes the same blocked goal once", functi
       "blocked",
       "complete",
     ]);
-    assertCompleted(pi, blocked, { verification: "file", evidence });
+    assertCompleted(pi, blocked, {
+      verification: "file",
+      files: [target],
+      evidence,
+    });
     assert.match(String(pi.toolResults().at(-1)?.text), /no active/iu);
     has(pi.events("agent_settled").at(-1) ?? {}, { goalTool: false });
     pi.counts({ requests: 8, goalMessages: 3 });
@@ -228,21 +223,14 @@ test("ordinary requests complete a blocked goal only with a valid complete decis
 
 const parkVerification = Effect.fnUntraced(function* (pi: ScenarioPi) {
   const target = path.join(pi.project, "target.md");
-  writeFileSync(target, "Original baseline\n");
-  const verification = {
-    kind: "file",
-    path: target,
-    baseline: fileBaseline(target),
-  };
   const blocked: Json = {
     ...goalState("blocked", 3),
     activeMilliseconds: 1_234,
-    verification,
   };
   yield* pi.switchTo(pi.seedGoal(blocked, "blocked"));
   writeFileSync(target, "Changed original deliverable\n");
   pi.plan({ heldFiles: [{ path: target, call: 1 }] });
-  pi.provider.enqueue(completing("Old snapshot"));
+  pi.provider.enqueue(completing("Old snapshot", target));
   const before = yield* pi.prompt(verify);
   yield* pi.event("held", { token: "file-0" });
   return { blocked, before };
@@ -255,7 +243,7 @@ function assertRejected(pi: ScenarioPi, pattern: RegExp): void {
   );
 }
 
-const changedGoal = /Goal changed while completion was being verified/u;
+const changedGoal = /Goal changed while completion was being checked/u;
 
 test("a blocked goal without a counted turn cannot be completed", function* (t) {
   yield* run(t, { settings }, function* (pi) {
@@ -371,7 +359,7 @@ test("a blocked completion that cannot be saved is retried in the same process",
     const history = pi.goals();
     writeFileSync(target, "Changed original deliverable\n");
     pi.failGoalWrites("deny-next");
-    yield* ask(pi, verify, completing("Not saved"), done);
+    yield* ask(pi, verify, completing("Not saved", target), done);
     yield* pi.event("append_fault");
     assertRejected(pi, /Session storage unavailable/iu);
     assert.deepEqual(pi.goals(), history);
@@ -381,10 +369,14 @@ test("a blocked completion that cannot be saved is retried in the same process",
     yield* ask(
       pi,
       "Storage recovered. Recheck the same blocked objective.",
-      completing(evidence),
+      completing(evidence, target),
       done,
     );
-    assertCompleted(pi, blocked, { verification: "file", evidence });
+    assertCompleted(pi, blocked, {
+      verification: "file",
+      files: [target],
+      evidence,
+    });
     assert.deepEqual(
       pi
         .toolResults()

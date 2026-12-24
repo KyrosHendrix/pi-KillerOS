@@ -26,6 +26,7 @@ import {
   boundGoalText,
   checkpointActiveGoalState,
   checkpointWithoutManualRecovery,
+  goalElapsedMilliseconds,
   GOAL_VERSION,
   parseGoalState,
   pauseGoalState,
@@ -160,7 +161,16 @@ function restoreGoalState(ctx: ExtensionContext): GoalState | undefined {
     const restored = parseGoalEntry(entry.data);
     if (!restored) return undefined;
     if (restored.status === "active") {
-      return { ...restored, activeStartedAt: currentTimeMillis() };
+      return {
+        ...restored,
+        activeMilliseconds: Effect.runSync(
+          attemptEffect(
+            () => goalElapsedMilliseconds(restored, restored.updatedAt),
+            restored.activeMilliseconds,
+          ),
+        ),
+        activeStartedAt: currentTimeMillis(),
+      };
     }
     if (restored.status === "paused") {
       const { resumeAfterManualCompaction: _resume, ...stateWithoutResume } =
@@ -186,6 +196,19 @@ const tokenCounts = new WeakMap<SessionEntry, GoalTokenCount>();
 
 function branchEntryTokens(entry: SessionEntry): number {
   return entry.type === "usage" ? 0 : (entryUsage(entry)?.totalTokens ?? 0);
+}
+
+function isGoalUsage(
+  entry: SessionEntry,
+  saved: GoalState | undefined,
+): boolean {
+  if (entry.type === "usage")
+    return saved !== undefined && isGoalTurnOpen(saved);
+  if (entry.type === "compaction")
+    return (
+      saved?.turnPhase === "in-flight" || saved?.turnPhase === "authorized"
+    );
+  return entry.type !== "branch_summary";
 }
 
 function countEntryTokens(
@@ -214,19 +237,12 @@ function countEntryTokens(
     ? saved !== undefined && isGoalTurnOpen(saved)
     : count.goalOwned;
   const tokens = entryUsage(entry)?.totalTokens ?? 0;
-  const betweenTurns =
-    entry.type === "compaction" ||
-    (entry.type === "usage" && entry.kind === "cache_warm");
-  const interruptsGoalTurn =
-    saved?.turnPhase === "in-flight" || saved?.turnPhase === "authorized";
   return {
     ...count,
     goalOwned,
     branchTokens: branchTokens + branchEntryTokens(entry),
     goalTokens:
-      goalOwned && (!betweenTurns || interruptsGoalTurn)
-        ? goalTokens + tokens
-        : goalTokens,
+      goalOwned && isGoalUsage(entry, saved) ? goalTokens + tokens : goalTokens,
   };
 }
 
@@ -543,6 +559,7 @@ export const stopGoalRunEffect = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, GoalStopError> {
   if (!shouldStop) return;
   const { lifecycleGeneration, commandEpoch, state } = runtime;
+  runtime.stoppingRun = true;
   yield* Effect.gen(function* () {
     yield* Effect.try({ try: () => ctx.abort(), catch: stopError });
     yield* Effect.tryPromise({
@@ -552,6 +569,7 @@ export const stopGoalRunEffect = Effect.fnUntraced(function* (
   }).pipe(
     Effect.ensuring(
       Effect.sync(() => {
+        runtime.stoppingRun = false;
         if (
           runtime.lifecycleGeneration === lifecycleGeneration &&
           runtime.commandEpoch === commandEpoch &&
@@ -763,8 +781,7 @@ export const scheduleGoalContinuationEffect = Effect.fnUntraced(function* (
     runtime.continuationScheduled ||
     runtime.continuationHeld ||
     runtime.goalTurnInFlight ||
-    !ctx.isIdle() ||
-    ctx.hasPendingMessages()
+    !ctx.isIdle()
   )
     return false;
 
@@ -812,7 +829,7 @@ function goalInstructions(state: GoalState): string {
     "If the current context contains a compaction summary, take its first concrete next step after checking the current repository state.",
     "Otherwise continue making concrete progress toward this objective. Re-check repository state and prior results instead of repeating work.",
     "Before ending this turn, choose exactly one accepted goal decision unless the user asked you to stop or wait, or a killeros_goal_update result in this request already accepted one. After an accepted decision, never call killeros_goal_update again in this request; follow the next step its result gives, even though this prompt still describes the turn as active.",
-    "After auditing and verifying the whole objective, call killeros_goal_update with status complete and concise evidence.",
+    "After auditing and verifying the whole objective, call killeros_goal_update with status complete and concise evidence. If the objective asked for files, list the main ones this goal created or changed in files; KillerOS checks that each exists and was written since the goal was set. Leave out a file that needed no change; never rewrite one only to pass this check.",
     "If useful work remains, call killeros_goal_update with status continue, concrete evidence from this turn, and one concrete nextAction toward the unchanged objective.",
     "If one external impasse persists, call killeros_goal_update with status blocked, the same lowercase blockerKey, and current evidence that names the impasse and what the user must provide or do to remove it; attempts one and two record audits and attempt three marks the goal blocked.",
     "A normal response without one accepted decision pauses the goal. Do not restate a previous result as progress.",
@@ -868,6 +885,19 @@ function goalTurnMessage(state: GoalState) {
     display: false,
     details,
   };
+}
+
+function isStaleContinuation(
+  event: BeforeAgentStartEvent,
+  runtime: GoalRuntime,
+): boolean {
+  return (
+    event.messageType === "custom" &&
+    event.message.customType === GOAL_CONTINUATION_TYPE &&
+    runtime.state?.status !== "active" &&
+    runtime.automaticCompaction === undefined &&
+    !runtime.compacting
+  );
 }
 
 function isCurrentGoalTurn(
@@ -934,7 +964,7 @@ function blockedGoalSystemPrompt(
     "",
     "Treat the exact saved objective above as authoritative. Automatic goal continuation remains stopped; this ordinary request grants no goal turns.",
     "If killeros_goal_update is available, you may call it only with status complete and current evidence after auditing and verifying the whole unchanged objective.",
-    "File proof checks only the persisted deliverable against its original baseline, not every acceptance criterion. General-objective completion is model-reported.",
+    "If the objective asked for files, list the main ones this goal created or changed in files. File proof checks only that each listed file exists and was written since the goal was set, not every acceptance criterion. Completion without files is model-reported.",
     "The disappearance of a blocker alone does not prove completion. If useful work remains or this request is unrelated, finish normally without a goal update. No decision is mandatory.",
     "Never use the goal tool to continue, audit a blocker, pause, resume, edit, replace, or clear this goal. User controls remain unchanged.",
   ].join("\n");
@@ -965,6 +995,10 @@ const beforeAgentStartEffect = Effect.fnUntraced(function* (
 ) {
   runtime.continuationScheduled = false;
   const current = runtime.state;
+  if (isStaleContinuation(event, runtime)) {
+    yield* attemptEffect(() => ctx.abort(), undefined);
+    return;
+  }
   if (!current || !isAutomationMode(ctx) || !isSavedSession(ctx)) return;
   if (current.status === "paused") {
     if (current.resumeAfterManualCompaction !== true) return;
@@ -1016,6 +1050,7 @@ function resetGoalRuntime(
   syncGoalUpdateTool(pi, runtime);
   clearGoalExecutionFlags(runtime);
   runtime.continuationHeld = undefined;
+  runtime.compacting = false;
   runtime.persistenceRetryNeeded = false;
 }
 

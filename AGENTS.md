@@ -8,6 +8,7 @@
 - Keep `killeros_goal_update` sequential and `model-only`. Retest changed labels/notices in T3 Code desktop. Preserve Task list `notify` and U+3000 padding, never `pi.sendMessage`.
 - Finalize receipts and completion sounds at `agent_settled`. Preserve goal ownership through settlement.
 - Invalidate pending work and contexts on committed navigation, never cancelled navigation. Recheck goal commands after each await for session, branch or goal changes.
+- Never infer a goal's files from its objective. File proof covers only files the agent names in `killeros_goal_update`.
 - Active goals require `killeros_goal_update`; continuation requires accepted turn decisions. Compaction and retries neither grant turns nor restart blocked or completed goals.
 - Blocked-goal completion: eligible later ordinary TUI/RPC request only, unchanged saved goal snapshot, no turns.
 - In `src/settings.ts`, reread under lock, preserve unrelated fields and reject malformed settings.

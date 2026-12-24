@@ -8,10 +8,7 @@ import {
 } from "node:fs";
 import { Effect, Schema } from "./effect.ts";
 
-export function sameFileIdentity(
-  left: BigIntStats,
-  right: BigIntStats,
-): boolean {
+function sameFileIdentity(left: BigIntStats, right: BigIntStats): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 

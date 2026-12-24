@@ -16,7 +16,6 @@ import {
 import { SessionManager } from "./support/PiModules.ts";
 import {
   declares,
-  goalContinuation,
   goalTool,
   scenarioRunner,
   type ScenarioPi,
@@ -177,6 +176,12 @@ test("the saved goal parser rejects every malformed vector and accepts every leg
   const active = { ...common, status: "active", activeStartedAt: now };
   const finished = { ...common, status: "complete", result: "done" };
   const file = "C:\\out.md";
+  const proven = {
+    kind: "complete",
+    turn: 1,
+    evidence: "done",
+    verification: "file",
+  };
   for (const vector of [
     { ...active, activeStartedAt: -1 },
     { ...active, stopReason: "stale pause" },
@@ -189,17 +194,17 @@ test("the saved goal parser rejects every malformed vector and accepts every leg
     { ...active, turns: Number.MAX_SAFE_INTEGER },
     { ...active, activeMilliseconds: Number.MAX_VALUE },
     {
-      ...active,
-      verification: {
-        kind: "file",
-        path: "relative.md",
-        baseline: { exists: false },
-      },
+      ...finished,
+      lastDecision: { ...proven, files: [] },
     },
-    { ...active, verification: { kind: "file", path: file } },
+    { ...finished, lastDecision: proven },
     {
-      ...active,
-      verification: { kind: "url", path: file, baseline: { exists: false } },
+      ...finished,
+      lastDecision: {
+        ...proven,
+        verification: "model-reported",
+        files: [file],
+      },
     },
     { ...active, maxTurns: 0 },
     { ...active, maxTurns: 10_001 },
@@ -231,7 +236,7 @@ test("the saved goal parser rejects every malformed vector and accepts every leg
       { ...parseGoalState(vector) },
       {
         objective: vector.objective,
-        verification: expected.verification,
+        verification: undefined,
         maxTurns: expected.maxTurns,
       },
     );
@@ -599,6 +604,25 @@ test("a goal that cannot be saved reports the failure and keeps the old goal", f
   });
 });
 
+test("a goal whose session closed without a checkpoint keeps its active time", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const now = Date.now();
+    yield* pi.switchTo(
+      pi.seedGoal(
+        {
+          ...goalState("active", 1),
+          activeMilliseconds: 60_000,
+          activeStartedAt: now - 3_600_000,
+          updatedAt: now - 600_000,
+          turnPhase: "in-flight",
+        },
+        "turn",
+      ),
+    );
+    assert.match(yield* status(pi), /^Goal paused · 1\/20 turns · 51m 00s · /u);
+  });
+});
+
 test("an active checkpoint from an older version restores as a paused goal", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const checkpoint = {
@@ -736,67 +760,42 @@ test("an edit without a goal starts one and a bare edit asks for an objective", 
   });
 });
 
-test("an edit replaces the file proof with the proof for the new objective", function* (t) {
+test("an edit during a turn completes the new objective with the file it names", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const original = path.join(pi.project, "A.md");
     const target = path.join(pi.project, "Y.md");
-    for (const file of [original, target])
-      writeFileSync(file, "Original content");
-    const editDuringTurn = Effect.fnUntraced(function* (
-      objective: string,
-      request: number,
-      ...replies: ProviderReply[]
-    ) {
-      pi.provider.enqueue(advance("Started the original file"), done);
-      const turn = pi.provider.hold(
-        advance("Changed the original file", "Finish the goal"),
-      );
-      pi.provider.enqueue(done, ...replies, done);
-      const before = yield* pi.prompt(
-        `/goal Write the Markdown file to \`${original}\``,
-      );
-      yield* pi.request(request);
-      has(record(pi.goal().verification), { kind: "file", path: original });
-      const editing = pi.background("prompt", {
-        message: `/goal edit ${objective}`,
-      });
-      has(yield* pi.command("get_state"), { isStreaming: true });
-      turn.release();
-      assert.equal(yield* wait(editing), undefined);
-      yield* pi.settled(before, 3);
-      has(pi.goal(), { status: "complete", objective });
+    const objective = "Update `Y.md`";
+    pi.provider.enqueue(advance("Started the original file"), done);
+    const turn = pi.provider.hold(
+      advance("Changed the original file", "Finish the goal"),
+    );
+    pi.provider.enqueue(
+      done,
+      {
+        ...decide({
+          status: "complete",
+          evidence: "The new file is written",
+          files: ["Y.md"],
+        }),
+        beforeResponse: () => writeFileSync(target, "Changed content"),
+      },
+      done,
+    );
+    const before = yield* pi.prompt(`/goal Update \`${original}\``);
+    yield* pi.request(3);
+    const editing = pi.background("prompt", {
+      message: `/goal edit ${objective}`,
     });
-    const changesTarget = {
-      ...complete("The new file is verified"),
-      beforeResponse: () => writeFileSync(target, "Changed content"),
-    };
-    yield* editDuringTurn(
-      `Update \`${target}\``,
-      3,
-      complete("Nothing changed yet"),
-      changesTarget,
-    );
-    const [failed, accepted] = pi.toolResults().slice(2);
-    assert.ok(
-      failed.isError &&
-        failed.text.includes("has not changed since the goal started"),
-    );
-    assert.ok(failed.text.includes(target) && !failed.text.includes(original));
-    const instructions = goalInstructions(yield* pi.request(6));
+    has(yield* pi.command("get_state"), { isStreaming: true });
+    turn.release();
+    assert.equal(yield* wait(editing), undefined);
+    yield* pi.settled(before, 3);
+    const instructions = goalInstructions(yield* pi.request(5));
     assert.ok(instructions.includes("Y.md") && !instructions.includes("A.md"));
-    has(accepted.details, { status: "complete", verification: "file" });
-    has(record(pi.goal().verification), { kind: "file", path: target });
-
-    yield* editDuringTurn(
-      "Improve the error messages",
-      10,
-      complete("The prose objective is verified"),
-    );
-    has(record(pi.toolResults().at(-1)?.details), {
-      status: "complete",
-      verification: "model-reported",
+    has(pi.goal(), { status: "complete", objective });
+    has(record(pi.goal().lastDecision), {
+      verification: "file",
+      files: [target],
     });
-    has(pi.goal(), { verification: undefined });
-    assert.equal(pi.messages(goalContinuation), 6);
   });
 }, 120_000);

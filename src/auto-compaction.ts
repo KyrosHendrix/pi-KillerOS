@@ -45,6 +45,7 @@ interface AutoCompactionPreference {
 
 export interface AutoCompactionGoalHandlers {
   isActive(ctx: ExtensionContext): boolean;
+  ownsRequest(): boolean;
   isStarting(): boolean;
   hasAcceptedTerminalDecision(): boolean;
   onRequested(): void;
@@ -508,8 +509,8 @@ export function registerAutoCompaction(
     }
   });
 
-  pi.on("agent_start", (_event, ctx) => {
-    goalRequestOwned = goalHandlers.isActive(ctx);
+  pi.on("agent_start", () => {
+    goalRequestOwned = goalHandlers.ownsRequest();
     requestSettled = false;
     checkAfterSettlement = undefined;
   });
@@ -552,19 +553,18 @@ export function registerAutoCompaction(
     preserveTerminalGoalRequestOwnership();
     if (request?.phase !== "compacting" || request.token !== token) return;
     rearmOnNextLogicalRequest = percentRemaining === 100;
-    if (goal || request.goal) {
-      request = undefined;
-      if (activeGoal) {
-        const callbackExit = yield* Effect.exit(
-          Effect.sync(() => goalHandlers.onCompleted(ctx)),
-        );
-        if (Exit.isFailure(callbackExit)) {
-          notifyFailure(ctx, Cause.squash(callbackExit.cause));
-        }
+    const ordinaryRequest = goal || request.goal ? undefined : request;
+    request = ordinaryRequest;
+    if (activeGoal) {
+      const callbackExit = yield* Effect.exit(
+        Effect.sync(() => goalHandlers.onCompleted(ctx)),
+      );
+      if (Exit.isFailure(callbackExit)) {
+        notifyFailure(ctx, Cause.squash(callbackExit.cause));
       }
-      return;
     }
-    request.compactionCompleted = true;
+    if (ordinaryRequest === undefined) return;
+    ordinaryRequest.compactionCompleted = true;
     yield* finalizeOrdinaryContinuationEffect(ctx, token);
   });
 
@@ -632,7 +632,7 @@ export function registerAutoCompaction(
     guard = { threshold, tokensBefore: tokens };
     const token = Symbol();
     const activeGoal = goalHandlers.isActive(ctx);
-    const goal = goalRequestOwned || activeGoal;
+    const goal = goalRequestOwned || goalHandlers.ownsRequest();
     request = {
       phase: "compacting",
       goal,
