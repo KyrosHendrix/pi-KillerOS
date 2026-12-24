@@ -110,21 +110,11 @@
     "installed Pi terminal updates context capacity and the settings-driven compact hint": 2.6
   },
   "test/GoalCompletionVerification.e2e.test.ts": {
-    "a blocked goal cancelled during file verification stays blocked and completes on retry": 1.5,
-    "a file too large to hash completes only after its metadata changes": 3.6,
-    "a goal cancelled during file verification pauses and completes after resume": 1.4,
-    "a missing deliverable pauses the goal until the file exists": 0.9,
-    "a restored goal compares file content with its first baseline": 0.8,
-    "a saved baseline without content cannot prove completion": 2.1,
-    "baseline capture rejects a file swapped between inspection and open": 2.5,
     "file completion of a blocked goal rejects everything but a changed regular file": 1,
-    "file completion of an active goal rejects everything but a changed regular file": 1,
-    "tree navigation waits for file verification and then restores the goal of the other branch": 1.4
+    "file completion of an active goal rejects everything but a changed regular file": 1
   },
   "test/GoalHandoff.e2e.test.ts": {
     "blocker audits tell the model when to stop and what the user must do": 0.7,
-    "editing a paused goal applies the shared Create inference without resetting counters": 0.8,
-    "quoted Create rejects a missing file, then accepts file proof on resume": 5.6,
     "saved turn-17 work stops at 20 and explicit resume finishes at 22": 0.8
   },
   "test/GoalLifecycle.e2e.test.ts": {
@@ -139,7 +129,6 @@
     "a restored blocker audit continues its streak and keeps Unicode evidence": 1.2,
     "an active goal resumes once from its selected branch": 2.7,
     "an edit during a goal turn keeps the goal and drops its old decisions": 0.7,
-    "an edit replaces the file proof with the proof for the new objective": 0.8,
     "an edit without a goal starts one and a bare edit asks for an objective": 0.7,
     "blocker audits require three consecutive matching turns": 1.8,
     "clearing an inactive goal keeps unrelated work running": 0.8,
@@ -167,7 +156,6 @@
     "goal rules reach the model when another extension replaces the system prompt": 1,
     "goal turns extend the previous request instead of changing it": 3.4,
     "only an accepted goal decision advances or finishes a turn": 1.2,
-    "pending goal file inference respects newer commands and committed navigation": 1.2,
     "Pi RPC hosts recover the selected goal after navigation, reload, and reconnect": 4,
     "provider abort reasons are sanitized before manual recovery is marked": 0.7,
     "the goal tool declares its schema and accepts every valid decision": 0.9,
