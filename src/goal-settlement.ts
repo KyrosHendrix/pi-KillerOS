@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit } from "./effect.ts";
+import { Cause, Clock, Effect, Exit } from "./effect.ts";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -7,6 +7,7 @@ import type { AutoCompactionGoalHandlers } from "./auto-compaction.ts";
 import { errorMessage, reportError } from "./errors.ts";
 import { isAutomationMode, wasAborted } from "./pi-context.ts";
 import {
+  dropManualRecoveryEffect,
   isSavedSession,
   notifyGoalWithoutDecision,
   pauseGoal,
@@ -26,6 +27,7 @@ import type { ContinuationHold, GoalRuntime, GoalState } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 const IDLE_RETRY_MILLISECONDS = 10;
+const COMPACT_AFTER_ABORT_MILLISECONDS = 2_000;
 
 const deferGoalTurnWorkEffect = (work: () => void): Effect.Effect<void> =>
   Effect.sync(() => {
@@ -111,6 +113,18 @@ const resumePausedGoalEffect = Effect.fnUntraced(function* (
     runtime.agentEndObserved = false;
   }
   return resumed.value;
+});
+
+const keepStoppedGoalPausedEffect = Effect.fnUntraced(function* (
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+): Effect.fn.Return<void> {
+  const state = runtime.state;
+  if (state?.status !== "paused" || state.resumeAfterManualCompaction !== true)
+    return;
+  const now = yield* Clock.currentTimeMillis;
+  if (now - state.updatedAt > COMPACT_AFTER_ABORT_MILLISECONDS)
+    yield* dropManualRecoveryEffect(pi, runtime, state);
 });
 
 const recoverGoalAfterManualCompactionEffect = Effect.fnUntraced(function* (
@@ -478,6 +492,7 @@ export function registerGoalSettlement(
 
   pi.on("session_before_compact", () => {
     runtime.compacting = true;
+    Effect.runSync(keepStoppedGoalPausedEffect(pi, runtime));
   });
 
   pi.on("session_compact", (event, ctx) => {
