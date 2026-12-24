@@ -184,12 +184,9 @@ const finalizeAutomaticCompactionEffect = Effect.fnUntraced(function* (
   );
   if (state === undefined) return;
   if (recovery.resumeUndecidedTurn) {
-    runtime.goalTurnInFlight = false;
+    runtime.goalTurnInFlight = true;
     yield* deferUntilCompactionEndsEffect(runtime, ctx, () => {
-      if (runtime.goalTurn?.turn !== recovery.turn) return;
-      runtime.goalTurnInFlight = true;
-      if (!resumeInterruptedGoalTurn(pi, runtime, ctx))
-        runtime.goalTurnInFlight = false;
+      resumeInterruptedGoalTurn(pi, runtime, ctx);
     });
     return;
   }

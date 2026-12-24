@@ -875,6 +875,27 @@ test("a message queued during /compact carries the interrupted goal turn and its
   });
 }, 120_000);
 
+test("a message sent during automatic compaction does not pause the interrupted goal turn", function* (t) {
+  const options = { mode: "tui", actions: ["custom"], held: [1] } as const;
+  yield* run(t, options, function* (pi) {
+    pi.provider.enqueue(
+      fillsContext,
+      say("Four.", 10_000),
+      decide({ status: "complete", evidence: "Read both" }, 10_000),
+      nextGoalTurn,
+    );
+    yield* pi.prompt("/goal Read both files");
+    yield* pi.event("held", { token: "summary-1" });
+    const interrupted = yield* pi.event("agent_settled");
+    yield* pi.prompt("What is two plus two?");
+    yield* pi.prompt("/probe-cancel none");
+    yield* pi.event("cancel_armed");
+    pi.release(1);
+    yield* pi.settled(interrupted.sequence);
+    has(pi.goal(), { status: "complete", turns: 1 });
+  });
+}, 120_000);
+
 for (const [reason, tokens, action] of [
   ["threshold", 95_000, "custom"],
   ["threshold", 95_000, "cancel"],
