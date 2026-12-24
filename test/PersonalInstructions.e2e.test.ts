@@ -101,6 +101,26 @@ test("Personal instruction imports remain inside Pi's agent directory and reject
   });
 }, 120_000);
 
+test("Personal instruction imports reject credential files and credential text", function* (t) {
+  yield* run(t, options, function* (pi) {
+    const { local, personal } = filesOf(pi);
+    const shared = yield* promptFor(pi);
+    const settings = path.join(pi.agent, "import-fixture.json");
+    writeFileSync(settings, `{"note":"${personalMarker}"}\n`);
+    writeFileSync(local, `@${settings}\n`);
+    assert.equal(yield* promptFor(pi), shared);
+
+    writeFileSync(local, `@${personal}\n`);
+    writeFileSync(personal, `${personalMarker}\npassword: ${"hunter2"}\n`);
+    assert.equal(yield* promptFor(pi), shared);
+    writeFileSync(personal, `${personalMarker}\n`);
+    assert.equal(
+      yield* promptFor(pi),
+      withInstructions(shared, `${personalMarker}\n`),
+    );
+  });
+});
+
 test("Personal instruction truncation preserves valid UTF-8", function* (t) {
   yield* run(t, options, function* (pi) {
     const shared = yield* promptFor(pi);

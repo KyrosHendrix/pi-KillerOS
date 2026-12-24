@@ -11,6 +11,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you run `/compact` while an edit waits, the goal continues with the new objective after the compaction. If you send two edits, the newest one applies. If a second edit arrives right as `/compact` pauses the goal, the goal still continues after compaction. A waiting edit also blocks a queued request from continuing the old objective first, and stops reading the deliverable file if the goal has already finished or become blocked. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
 - When compaction ends or fails while a goal is already active, the non-TUI notice now says "Compaction ended. Goal continues." instead of "Goal resumed".
 - Automatic compaction no longer stops working when the conversation is still above your threshold after a compaction. It compacts again once context grows by 10% of the context window.
+- Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS ignores the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
+- Security: `/handoff` now also stops when the summary sets a password or key with PowerShell `$env:NAME = "..."`, `set` or `setx`, or contains a connection URL with a password but no username.
 
 ## [4.3.1] - 2026-12-23
 

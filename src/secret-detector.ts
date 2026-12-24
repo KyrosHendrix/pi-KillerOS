@@ -9,7 +9,7 @@ const TOKEN_PATTERNS = [
   /\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{20,255}\b/u,
   /\bsk_live_[A-Za-z0-9]{16,255}\b/u,
   /\bxox[baprs]-[A-Za-z0-9-]{10,255}\b/u,
-  /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/iu,
+  /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:[^/\s@]+@/iu,
 ] as const;
 
 const LINE_ASSIGNMENT_PATTERN =
@@ -17,9 +17,21 @@ const LINE_ASSIGNMENT_PATTERN =
 const SHELL_EXPORT_PATTERN = /\bexport[\t ]+(?<key>\w+)=/gu;
 const JSON_FIELD_PATTERN =
   /"(?<key>[\w.-]+)\\*"\s*:\s*(?:(?<escape>\\*)"(?!\k<escape>")(?<double>[^"\r\n]+)|(?<bare>-?\d[\w.+-]*))/gu;
+// PowerShell strings need quotes, so an unquoted value is a command or reference.
+const POWERSHELL_ASSIGNMENT_PATTERN =
+  /\$\{?(?:\w+:)?(?<key>\w+)\}?[\t ]*=[\t ]*(?:(?<escape>\\*)"(?!\k<escape>"|\$[\w:{}]+\\*")(?<double>[^"\r\n]+)|'(?<single>(?:''|[^'\r\n])+)'|(?<bare>\d[\w.+-]*))/gu;
+// Prose also says "set", so cmd assignments count only where a command can start.
+// The lookbehind follows the name so that long whitespace is not rescanned.
+const CMD_SET_PATTERN =
+  /\bset(?<=(?:^|[`"'&|(;>]|\/[ck][\t ])[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?set)[\t ]+\\*"?(?<key>\w+)=\\*"?(?!%\w+%)(?<bare>[^\s"`&|]+)/gimu;
+const CMD_SETX_PATTERN =
+  /\bsetx(?<=(?:^|[`"'&|(;>]|\/[ck][\t ])[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?setx)[\t ]+(?:\/m[\t ]+)?\\*"?(?<key>\w+)\\*"?[\t ]+\\*"?(?!%\w+%)(?<bare>[^\s"`&|]+)/gimu;
 const ASSIGNMENT_PATTERNS = [
   LINE_ASSIGNMENT_PATTERN,
   JSON_FIELD_PATTERN,
+  POWERSHELL_ASSIGNMENT_PATTERN,
+  CMD_SET_PATTERN,
+  CMD_SETX_PATTERN,
 ] as const;
 
 const CREDENTIAL_NAME_PATTERN =

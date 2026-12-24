@@ -90,6 +90,7 @@ export const moduleTests = {
   "safe-terminal-text.ts": [],
   "secret-detector.ts": [
     "test/Handoff.e2e.test.ts",
+    "test/PersonalInstructions.e2e.test.ts",
     "test/SecretDetector.test.ts",
   ],
   "settings.ts": ["test/Settings.e2e.test.ts"],

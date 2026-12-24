@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Effect } from "./effect.ts";
 import { fileStamp, readUnlinkedFileEffect } from "./file-identity.ts";
+import { containsLikelySecret } from "./secret-detector.ts";
 
 const PERSONAL_INSTRUCTIONS_FILE = "AGENTS.local.md";
 const PERSONAL_INSTRUCTIONS_LIMIT = 32 * 1024;
@@ -76,6 +77,8 @@ const readImportedTextEffect = Effect.fnUntraced(
     const allowedPath = path.resolve(getAgentDir());
     const requestedPath = path.resolve(filePath);
     if (!pathInside(allowedPath, requestedPath)) return undefined;
+    // Pi keeps credential files such as auth.json in this directory.
+    if (path.extname(requestedPath).toLowerCase() !== ".md") return undefined;
 
     const allowedRealPath = yield* Effect.try({
       try: () => realpathSync(allowedPath),
@@ -100,7 +103,9 @@ const readImportedTextEffect = Effect.fnUntraced(
     }
 
     const { text, truncated } = yield* readContentEffect(cache, requestedPath);
-    return !truncated && text.trim() ? text : undefined;
+    return !truncated && text.trim() && !containsLikelySecret(text)
+      ? text
+      : undefined;
   },
   Effect.catchCause(() => Effect.succeed(undefined)),
 );

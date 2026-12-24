@@ -109,6 +109,50 @@ test("shell exports and inline JSON fields are credentials anywhere in a line", 
     assert.equal(containsLikelySecret(text), true, text);
 });
 
+test("PowerShell and cmd assignments are credentials", () => {
+  for (const text of [
+    '$env:DB_PASSWORD = "hunter2"',
+    "$env:DB_PASSWORD='hunter2'",
+    '${env:DB_PASSWORD} = "hunter2"',
+    '[string]$password = "hunter2"',
+    "$env:DB_PASSWORD = 123456",
+    'The run used `$env:API_KEY = "abc"; pnpm test` before stopping.',
+    JSON.stringify({ command: '$env:API_KEY = "abc"' }),
+    "set DB_PASSWORD=hunter2",
+    'set "DB_PASSWORD=hunter2"',
+    "- `SET DB_PASSWORD=hunter2`",
+    "1. set DB_PASSWORD=hunter2",
+    "C:\\work> set DB_PASSWORD=hunter2",
+    "cd app && set DB_PASSWORD=hunter2&& pnpm test",
+    "cmd /c set DB_PASSWORD=hunter2",
+    JSON.stringify({ command: 'set "API_KEY=abc"' }),
+    "setx DB_PASSWORD hunter2",
+    'setx /M DB_PASSWORD "hunter2"',
+  ])
+    assert.equal(containsLikelySecret(text), true, text);
+
+  for (const text of [
+    '$env:DB_PASSWORD = "[REDACTED]"',
+    "$env:DB_PASSWORD = '***'",
+    '$env:DB_PASSWORD = ""',
+    JSON.stringify({ command: '$env:API_KEY = "***"' }),
+    JSON.stringify({ command: '$env:API_KEY = ""' }),
+    "$token = Get-Token",
+    "$token = $env:GITHUB_TOKEN",
+    '$token = "$env:GITHUB_TOKEN"',
+    '$env:MAX_TOKENS = "8192"',
+    "set DB_PASSWORD=***",
+    'set "DB_PASSWORD=[REDACTED]"',
+    "set DB_PASSWORD=",
+    "set DB_PASSWORD=%SAVED_PASSWORD%",
+    "set MAX_TOKENS=8192",
+    "Set password rules in the settings file.",
+    "setx DB_PASSWORD ***",
+    "Use `setx DB_PASSWORD` to save it.",
+  ])
+    assert.equal(containsLikelySecret(text), false, text);
+});
+
 test("a credential after a redaction marker and an escaped quote is still a credential", () => {
   for (const marker of ["***", "redacted", "[REDACTED]"]) {
     const fields = { password: `${marker}"abc` };
@@ -238,6 +282,7 @@ test("URL credentials are recognized only after a valid scheme", () => {
     "postgres://deploy:hunter2@db.example.test/app",
     "git+ssh://deploy:hunter2@example.test/repo.git",
     "HTTPS://deploy:hunter2@example.test",
+    "redis://:hunter2@cache.example.test:6379",
     "1.https://deploy:hunter2@example.test",
     "see(https://deploy:hunter2@example.test)",
   ])
@@ -257,6 +302,9 @@ for (const { unit, suffix = "" } of [
   { unit: "a://" },
   { unit: 'export API_KEY=***\\" ' },
   { unit: 'export API_KEY="***" ' },
+  { unit: "$env:" },
+  { unit: "set " },
+  { unit: " ", suffix: "set x" },
   { unit: "max_", suffix: "password=***" },
   { unit: "max_", suffix: "session_tokens=abc" },
 ])
