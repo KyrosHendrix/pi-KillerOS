@@ -275,8 +275,8 @@ const onRequestedEffect = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, GoalTransitionError | GoalPersistenceError> {
   if (runtime.state?.status !== "active") return;
   const current = runtime.state;
-  const resumeUndecidedTurn =
-    runtime.goalTurnInFlight && current.turnDecision === undefined;
+  const ownsRequest = runtime.goalTurnInFlight;
+  const resumeUndecidedTurn = ownsRequest && current.turnDecision === undefined;
   const transitionExit = yield* Effect.exit(
     transitionGoalEffect(pi, runtime, "pause", "paused", undefined, {
       hold: "automatic-compaction",
@@ -298,6 +298,7 @@ const onRequestedEffect = Effect.fnUntraced(function* (
     turnSettled: false,
     turn: current.turns,
     resumeUndecidedTurn,
+    ownsRequest,
   };
 });
 
@@ -338,6 +339,11 @@ const settleDuringAutomaticCompactionEffect = Effect.fnUntraced(function* (
   const alreadySettled =
     recovery.turnSettled && (turn === undefined || turn === recovery.turn);
   if (alreadySettled) return;
+  if (!recovery.ownsRequest) {
+    recovery.turnSettled = true;
+    yield* finalizeAutomaticCompactionEffect(pi, runtime, ctx);
+    return;
+  }
   const stop = (reason?: string): void =>
     stopAutomaticCompactionRecovery(pi, runtime, ctx, reason);
   if (!request.wasGoalTurn || !request.agentEndObserved)
@@ -422,7 +428,11 @@ const agentSettledEffect = Effect.fnUntraced(function* (
     return;
   }
   if (runtime.state?.status !== "active") return;
-  if (wasAborted(event) && request.stopReason !== "aborted") {
+  if (
+    wasAborted(event) &&
+    request.stopReason !== "aborted" &&
+    !runtime.stoppingRun
+  ) {
     pauseGoalAfterFailure(pi, runtime, ctx, "the agent request was cancelled");
     return;
   }
@@ -483,6 +493,8 @@ export function registerGoalSettlement(
       isAutomationMode(ctx) &&
       isSavedSession(ctx) &&
       runtime.state?.status === "active",
+    ownsRequest: (): boolean =>
+      runtime.state?.status === "active" && runtime.goalTurnInFlight,
     isStarting: (): boolean => runtime.continuationHeld !== undefined,
     onRequested: (): void => {
       Effect.runSync(onRequestedEffect(pi, runtime));

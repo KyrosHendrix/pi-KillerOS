@@ -8,6 +8,7 @@ import { has, record, records, type Json } from "./support/JsonRecord.ts";
 import {
   decide,
   say,
+  streamFailure,
   type ProviderReply,
   type ProviderRequest,
 } from "./support/LocalProvider.ts";
@@ -397,6 +398,52 @@ test("/goal counts usage recorded during its turns only", function* (t) {
     }
   });
 });
+
+const endsRequest: ProviderReply = {
+  kind: "calls",
+  calls: [{ name: "fixture_tool", arguments: {} }],
+};
+for (const [ending, last] of [
+  ["a shell command", done],
+  ["a tool that ends the request", endsRequest],
+] as const)
+  test(`/goal counts retried work and nothing recorded after it finishes with ${ending}`, function* (t) {
+    const extension = `export default (pi) => {
+  const recordUsage = () => pi.appendUsage({ kind: "subagent", provider: "fixture", model: "local", usage: { input: 200_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 200_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  let requests = 0;
+  pi.registerCommand("record-usage", { handler: async () => recordUsage() });
+  pi.on("before_provider_request", () => { requests += 1; if (requests === 2) recordUsage(); });
+};`;
+    yield* run(
+      t,
+      {
+        settings: {
+          ...settings,
+          retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+        },
+        extension,
+        tools: `${goalTool},fixture_tool`,
+      },
+      function* (pi) {
+        yield* ask(
+          pi,
+          "/goal Count the retried work",
+          streamFailure("overloaded_error"),
+          decide({ status: "complete", evidence: "Counted" }, 60_000),
+          last,
+        );
+        yield* pi.command("bash", { command: "echo finished" });
+        yield* pi.prompt("/record-usage");
+        yield* pi.notices();
+        yield* pi.prompt("/goal");
+        assert.match(
+          String((yield* pi.notices())[0]?.message.split("\n")[0]),
+          /^Goal complete · .* · 260k tokens$/u,
+        );
+        pi.counts({ requests: 3 });
+      },
+    );
+  });
 
 test("a goal saved by an earlier version excludes usage recorded before it", function* (t) {
   yield* run(t, { settings }, function* (pi) {
@@ -940,6 +987,73 @@ test("continuation dispatch respects idle, pending, and cancellation gates", fun
     pi.counts({ requests: 8, goalMessages: 4 });
   });
 }, 120_000);
+
+test("a message left in Pi's queue is delivered in the next goal turn", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    pi.provider.hold();
+    yield* pi.prompt("/goal Keep going");
+    yield* pi.request(1);
+    yield* pi.command("follow_up", { message: "Read the queued note" });
+    yield* pi.command("abort");
+    pi.provider.enqueue(done, complete("Read the note"), done);
+    yield* pi.settled(yield* pi.prompt("/goal resume"));
+    assert.match(text(yield* pi.request(3)), /Read the queued note/u);
+    has(pi.goal(), { status: "complete", turns: 2 });
+
+    yield* pi.newSession();
+    pi.provider.hold();
+    yield* pi.prompt("Unrelated work");
+    yield* pi.request(5);
+    yield* pi.command("follow_up", { message: "Read the second note" });
+    yield* pi.command("abort");
+    pi.provider.enqueue(done, complete("Read the second note"), done);
+    yield* pi.settled(yield* pi.prompt("/goal Start with a waiting message"));
+    has(pi.goal(), { status: "complete", turns: 1 });
+    pi.counts({ requests: 8 });
+  });
+});
+
+test("resuming while a paused turn is still ending keeps the goal active", function* (t) {
+  yield* run(t, { settings, holdAtAgentEnd: true }, function* (pi) {
+    pi.provider.enqueue(advance("Did the first step", "Do the second"), done);
+    const before = yield* pi.prompt("/goal Change my mind");
+    yield* pi.event("held", { token: "agent-end" });
+    const pausing = pi.background("prompt", { message: "/goal pause" });
+    yield* pi.command("get_state");
+    pi.provider.enqueue(complete("Finished after the resume"), done);
+    yield* pi.prompt("/goal resume");
+    pi.release("agent-end");
+    assert.equal(yield* wait(pausing), undefined);
+    yield* pi.settled(before, 2);
+    assert.deepEqual(pi.goalEvents().slice(2), [
+      "continue",
+      "pause",
+      "resume",
+      "turn",
+      "complete",
+    ]);
+    has(pi.goal(), { status: "complete", turns: 2 });
+  });
+});
+
+test("a goal turn overtaken by another extension's message is not run again", function* (t) {
+  yield* run(
+    t,
+    { settings, probeFirst: true, settledPrompt: "Another extension asks" },
+    function* (pi) {
+      pi.provider.enqueue(
+        advance("Did the first step", "Do the second"),
+        done,
+        complete("Finished in the overtaking request"),
+        done,
+      );
+      yield* pi.settled(yield* pi.prompt("/goal Finish once"), 3);
+      yield* Effect.sleep(300);
+      has(pi.goal(), { status: "complete", turns: 2 });
+      pi.counts({ requests: 4 });
+    },
+  );
+});
 
 test("a repeated continue report pauses the goal", function* (t) {
   yield* run(t, { settings }, function* (pi) {

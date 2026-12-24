@@ -26,6 +26,7 @@ import {
   boundGoalText,
   checkpointActiveGoalState,
   checkpointWithoutManualRecovery,
+  goalElapsedMilliseconds,
   GOAL_VERSION,
   parseGoalState,
   pauseGoalState,
@@ -160,7 +161,16 @@ function restoreGoalState(ctx: ExtensionContext): GoalState | undefined {
     const restored = parseGoalEntry(entry.data);
     if (!restored) return undefined;
     if (restored.status === "active") {
-      return { ...restored, activeStartedAt: currentTimeMillis() };
+      return {
+        ...restored,
+        activeMilliseconds: Effect.runSync(
+          attemptEffect(
+            () => goalElapsedMilliseconds(restored, restored.updatedAt),
+            restored.activeMilliseconds,
+          ),
+        ),
+        activeStartedAt: currentTimeMillis(),
+      };
     }
     if (restored.status === "paused") {
       const { resumeAfterManualCompaction: _resume, ...stateWithoutResume } =
@@ -180,13 +190,25 @@ interface GoalTokenCount {
   readonly goalTokens: number;
   readonly saved: GoalState | undefined;
   readonly goalOwned: boolean;
-  readonly responseEnded: boolean;
 }
 
 const tokenCounts = new WeakMap<SessionEntry, GoalTokenCount>();
 
 function branchEntryTokens(entry: SessionEntry): number {
   return entry.type === "usage" ? 0 : (entryUsage(entry)?.totalTokens ?? 0);
+}
+
+function isGoalUsage(
+  entry: SessionEntry,
+  saved: GoalState | undefined,
+): boolean {
+  if (entry.type === "usage")
+    return saved !== undefined && isGoalTurnOpen(saved);
+  if (entry.type === "compaction")
+    return (
+      saved?.turnPhase === "in-flight" || saved?.turnPhase === "authorized"
+    );
+  return entry.type !== "branch_summary";
 }
 
 function countEntryTokens(
@@ -215,25 +237,12 @@ function countEntryTokens(
     ? saved !== undefined && isGoalTurnOpen(saved)
     : count.goalOwned;
   const tokens = entryUsage(entry)?.totalTokens ?? 0;
-  const responseEnded =
-    entry.type === "message"
-      ? entry.message.role === "assistant" &&
-        entry.message.stopReason !== "toolUse"
-      : count.responseEnded && !startsRequest;
-  const betweenTurns =
-    entry.type === "compaction" ||
-    (entry.type === "usage" && (entry.kind === "cache_warm" || responseEnded));
-  const interruptsGoalTurn =
-    saved?.turnPhase === "in-flight" || saved?.turnPhase === "authorized";
   return {
     ...count,
     goalOwned,
-    responseEnded,
     branchTokens: branchTokens + branchEntryTokens(entry),
     goalTokens:
-      goalOwned && (!betweenTurns || interruptsGoalTurn)
-        ? goalTokens + tokens
-        : goalTokens,
+      goalOwned && isGoalUsage(entry, saved) ? goalTokens + tokens : goalTokens,
   };
 }
 
@@ -250,7 +259,6 @@ function countGoalTokens(
     goalTokens: 0,
     saved: undefined,
     goalOwned: false,
-    responseEnded: false,
   };
   let entry: SessionEntry | undefined = leaf;
   while (entry !== undefined) {
@@ -551,6 +559,7 @@ export const stopGoalRunEffect = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, GoalStopError> {
   if (!shouldStop) return;
   const { lifecycleGeneration, commandEpoch, state } = runtime;
+  runtime.stoppingRun = true;
   yield* Effect.gen(function* () {
     yield* Effect.try({ try: () => ctx.abort(), catch: stopError });
     yield* Effect.tryPromise({
@@ -560,6 +569,7 @@ export const stopGoalRunEffect = Effect.fnUntraced(function* (
   }).pipe(
     Effect.ensuring(
       Effect.sync(() => {
+        runtime.stoppingRun = false;
         if (
           runtime.lifecycleGeneration === lifecycleGeneration &&
           runtime.commandEpoch === commandEpoch &&
@@ -771,8 +781,7 @@ export const scheduleGoalContinuationEffect = Effect.fnUntraced(function* (
     runtime.continuationScheduled ||
     runtime.continuationHeld ||
     runtime.goalTurnInFlight ||
-    !ctx.isIdle() ||
-    ctx.hasPendingMessages()
+    !ctx.isIdle()
   )
     return false;
 
@@ -878,6 +887,21 @@ function goalTurnMessage(state: GoalState) {
   };
 }
 
+function isStaleContinuation(
+  event: BeforeAgentStartEvent,
+  runtime: GoalRuntime,
+): boolean {
+  return (
+    event.messageType === "custom" &&
+    event.message.customType === GOAL_CONTINUATION_TYPE &&
+    !(
+      runtime.goalTurnInFlight &&
+      runtime.state?.status === "active" &&
+      isCurrentGoalTurn(event.message, runtime.state)
+    )
+  );
+}
+
 function isCurrentGoalTurn(
   message: ContextEvent["messages"][number],
   state: GoalState,
@@ -973,6 +997,10 @@ const beforeAgentStartEffect = Effect.fnUntraced(function* (
 ) {
   runtime.continuationScheduled = false;
   const current = runtime.state;
+  if (isStaleContinuation(event, runtime)) {
+    yield* attemptEffect(() => ctx.abort(), undefined);
+    return;
+  }
   if (!current || !isAutomationMode(ctx) || !isSavedSession(ctx)) return;
   if (current.status === "paused") {
     if (current.resumeAfterManualCompaction !== true) return;

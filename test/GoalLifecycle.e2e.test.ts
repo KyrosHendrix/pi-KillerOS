@@ -604,6 +604,25 @@ test("a goal that cannot be saved reports the failure and keeps the old goal", f
   });
 });
 
+test("a goal whose session closed without a checkpoint keeps its active time", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const now = Date.now();
+    yield* pi.switchTo(
+      pi.seedGoal(
+        {
+          ...goalState("active", 1),
+          activeMilliseconds: 60_000,
+          activeStartedAt: now - 3_600_000,
+          updatedAt: now - 600_000,
+          turnPhase: "in-flight",
+        },
+        "turn",
+      ),
+    );
+    assert.match(yield* status(pi), /^Goal paused · 1\/20 turns · 51m 00s · /u);
+  });
+});
+
 test("an active checkpoint from an older version restores as a paused goal", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const checkpoint = {

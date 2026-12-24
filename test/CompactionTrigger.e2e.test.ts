@@ -551,6 +551,54 @@ test("/compact after an accepted turn decision starts the next goal turn", funct
   });
 }, 120_000);
 
+for (const automatic of [false, true])
+  test(`a message queued before ${automatic ? "automatic" : "manual"} compaction does not strand a decided goal`, function* (t) {
+    yield* run(t, { actions: ["custom"] }, function* (pi) {
+      yield* ask(pi, "Hello.", say("Hello.", 10_000));
+      if (!automatic) pi.provider.enqueue(decide(continueReading, 10_000));
+      const turn = pi.provider.hold(
+        automatic ? decide(continueReading, 90_000) : undefined,
+      );
+      yield* pi.prompt("/goal Read both files");
+      yield* pi.request(automatic ? 2 : 3);
+      yield* pi.command("follow_up", { message: "Read the queued note" });
+      pi.provider.enqueue(
+        nextGoalTurn,
+        decide({ status: "complete", evidence: "Read the note" }, 10_000),
+        nextGoalTurn,
+      );
+      const before = pi.cursor();
+      if (!automatic) yield* pi.command("compact");
+      turn.release();
+      const interrupted = yield* pi.event(
+        "agent_settled",
+        { pending: true },
+        before,
+      );
+      yield* pi.settled(interrupted.sequence);
+      has(pi.goal(), { status: "complete", turns: 2 });
+      has(yield* pi.idle(), { pendingMessageCount: 0 });
+    });
+  }, 120_000);
+
+test("a goal resumed during another request survives that request's automatic compaction", function* (t) {
+  yield* run(t, { actions: ["custom"] }, function* (pi) {
+    yield* ask(pi, "/goal Read both files", say("No decision.", 10_000));
+    const reading = pi.provider.hold(fillsContext);
+    const before = yield* pi.prompt("Answer my own question.");
+    yield* pi.request(2);
+    yield* pi.prompt("/goal resume");
+    pi.provider.enqueue(
+      decide({ status: "complete", evidence: "Read them" }, 10_000),
+      nextGoalTurn,
+    );
+    reading.release();
+    yield* pi.settled(before, 2);
+    has(pi.goal(), { status: "complete", turns: 2 });
+    pi.counts({ requests: 4, compactions: 1, ordinaryMessages: 1 });
+  });
+}, 120_000);
+
 for (const [compaction, action] of [
   ["manual compaction", "custom"],
   ["manual compaction that is cancelled", "cancel"],

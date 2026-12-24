@@ -16,6 +16,11 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - `/compact` no longer leaves a goal showing as active with nothing running when the agent has already recorded that turn's progress. The next goal turn now starts.
 - `/goal resume` during a compaction now starts the goal's next turn when the compaction ends, even if the compaction fails or is cancelled.
 - `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you run `/compact` while an edit waits, the goal continues with the new objective after the compaction. If you send two edits, the newest one applies. If a second edit arrives right as `/compact` pauses the goal, the goal still continues after compaction. A waiting edit also blocks a queued request from continuing the old objective first. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
+- A goal no longer stays active with nothing running when a message is still waiting in Pi's queue, for example after a compaction or after you stop a request. The next goal turn starts and Pi delivers the message in it.
+- `/goal resume` during another request no longer ends with the goal paused if KillerOS compacts the conversation before that request finishes. Your request and the goal both continue.
+- `/goal resume` right after `/goal pause` no longer pauses the goal again while the stopped turn is still ending.
+- A finished or paused goal no longer runs one more turn after another extension sends a message between goal turns.
+- `/goal` no longer loses active time when Pi closes unexpectedly or you return to the goal through the session tree.
 - When compaction ends or fails while a goal is already active, the non-TUI notice now says "Compaction ended. Goal continues." instead of "Goal resumed".
 - Automatic compaction no longer stops working when the conversation is still above your threshold after a compaction. It compacts again once context grows by 10% of the context window.
 - Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS shows a warning and skips the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
@@ -24,7 +29,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.
 - Alt+Enter now follows your keybinding, such as queueing a follow-up message, instead of always adding a line break.
-- Token totals in receipts and goals now include usage that other extensions record, such as subagent runs. A goal does not count usage recorded after its work ends.
+- Token totals in receipts and goals now include usage that other extensions record, such as subagent runs. A goal counts this usage only while it is working: usage that another extension records after the goal completes, pauses or becomes blocked is left out.
 
 ## [4.3.1] - 2026-12-23
 

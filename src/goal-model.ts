@@ -111,6 +111,7 @@ interface AutomaticGoalCompaction {
   turnSettled: boolean;
   turn: number;
   resumeUndecidedTurn: boolean;
+  ownsRequest: boolean;
 }
 
 interface GoalTurnExecution {
@@ -136,6 +137,7 @@ export interface GoalRuntime {
   continuationHeld?: ContinuationHold;
   goalTurnInFlight: boolean;
   agentEndObserved: boolean;
+  stoppingRun: boolean;
   goalTurn?: GoalTurnExecution;
   blockedCompletion?: BlockedGoalCompletion;
   automaticCompaction?: AutomaticGoalCompaction;
@@ -153,6 +155,7 @@ export function createGoalRuntime(): GoalRuntime {
     continuationHeld: undefined,
     goalTurnInFlight: false,
     agentEndObserved: false,
+    stoppingRun: false,
     goalTurn: undefined,
     automaticCompaction: undefined,
     persistenceRetryNeeded: false,

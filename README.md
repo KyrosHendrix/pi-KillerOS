@@ -113,8 +113,6 @@ When the agent completes a goal, it can name up to 10 files it wrote. KillerOS c
 
 Use `/goal resume` to continue. If you've used your allowance, resuming grants another 20 turns, up to 10,000 over the goal's lifetime.
 
-For a single named file like `tour.md`, KillerOS checks that Pi created it or changed it if it already existed. For several target files, KillerOS relies on the agent's report. Either way, review the result. A file check can't tell you whether the tour is any good.
-
 </details>
 
 <details>
