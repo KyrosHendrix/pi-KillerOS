@@ -103,7 +103,7 @@ function parseGoalObjectiveText(
 }
 
 function parseGoalCommand(args: string): GoalCommand {
-  const input = args.trim();
+  const input = args.replace(/\r\n?/gu, "\n").replaceAll("\t", " ").trim();
   if (!input) return { kind: "status" };
   const lowered = input.toLowerCase();
   if (lowered === "pause" || lowered === "resume" || lowered === "clear")
