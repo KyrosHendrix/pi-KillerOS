@@ -112,7 +112,7 @@ function sessionName(
   const cleanSourceName = safeTerminalText(sourceName ?? "").trim();
   if (cleanSourceName) return `${cleanSourceName} · handoff`;
   const objective =
-    /^## Objective\s*\n(?:[\t ]*(?:`{3,}|~{3,})[^\n]*\n\s*)?([^\n]+)/mu
+    /^## Objective\s*\n(?:[\t ]*(?:`{3,}[^\n`]*|~{3,}[^\n]*)\n\s*)?([^\n]+)/mu
       .exec(document)?.[1]
       ?.trim();
   const base = safeTerminalText(focus || objective || "Handoff");

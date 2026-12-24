@@ -302,6 +302,15 @@ test("handoff derives short safe names and strips terminal controls", function* 
   });
 });
 
+test("handoff names the session after an objective that starts with inline code", function* (t) {
+  yield* run(t, {}, function* (pi) {
+    yield* pi.switchTo(pi.addSession("naming").file);
+    const Objective = "```npm test``` must pass";
+    const child = yield* accepted(pi, summary({ Objective }));
+    assert.equal(child.getSessionName(), `${Objective} · handoff`);
+  });
+});
+
 test("handoff accepts a fenced saved objective and names the session after its text", function* (t) {
   yield* run(t, {}, function* (pi) {
     for (const [open, close] of [
