@@ -4,10 +4,6 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
-### Added
-
-- Receipts now recognize more checks: shorter pnpm and yarn commands such as `pnpm lint`, `tsc --noEmit`, `go test ./...`, `cargo build`, `dotnet build`, `gradlew build`, `uv run pytest` and `ruff check`.
-
 ### Changed
 
 - KillerOS now starts much faster: it adds about a tenth or less of the time it used to add to Pi's startup. When you install or update from GitHub, KillerOS downloads a build tool and prepares the faster version. If that step fails, or if Pi is set to install packages with pnpm, GitHub installs still work but start as before.
@@ -16,6 +12,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Goals no longer guess a file from the words in your objective. Before, a wrong guess could keep a finished goal from completing, or let one complete without its file. Now the agent names the files it wrote when it completes the goal, and KillerOS checks that each one exists and was written since you set the goal. A goal paused or blocked by a wrong guess can complete after you update.
 - A completed goal now shows `Goal completed (file proof)` or `Goal completed (model-reported)`, and `/goal` lists the checked files. If you asked for a file and see `model-reported`, KillerOS did not check any file, so open it yourself.
 - KillerOS no longer keeps a goal from completing when a file named in your objective is missing or unchanged, unless the agent lists that file as finished.
+- Receipts now recognize more checks: shorter pnpm and yarn commands such as `pnpm lint`, `tsc --noEmit`, `go test ./...`, `cargo build`, `dotnet build`, `gradlew build`, `uv run pytest` and `ruff check`.
 
 ### Fixed
 
