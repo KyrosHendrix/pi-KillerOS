@@ -641,6 +641,36 @@ test("an overtaken goal turn does not cancel compaction after the goal completes
   );
 }, 120_000);
 
+test("/compact resumes a goal turn that overtook an earlier continuation", function* (t) {
+  yield* run(
+    t,
+    { probeFirst: true, settledPrompt: "Another extension asks" },
+    function* (pi) {
+      pi.provider.enqueue(decide(continueReading, 10_000), nextGoalTurn);
+      pi.provider.hold(nextGoalTurn);
+      const summary = pi.provider.hold(say("The summary.", 10_000));
+      pi.provider.enqueue(
+        nextGoalTurn,
+        decide({ status: "complete", evidence: "Read both" }, 10_000),
+        nextGoalTurn,
+      );
+      yield* pi.prompt("/goal Read both files");
+      yield* pi.request(3);
+      const compacting = pi.background("compact");
+      yield* pi.request(5);
+      summary.release();
+      yield* wait(compacting);
+      for (
+        let attempt = 0;
+        attempt < 200 && pi.goal().status !== "complete";
+        attempt += 1
+      )
+        yield* Effect.sleep(50);
+      has(pi.goal(), { status: "complete", turns: 2 });
+    },
+  );
+}, 120_000);
+
 test("a goal resumed during another request survives that request's automatic compaction", function* (t) {
   yield* run(t, { actions: ["custom"] }, function* (pi) {
     yield* ask(pi, "/goal Read both files", say("No decision.", 10_000));

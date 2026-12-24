@@ -887,13 +887,19 @@ function goalTurnMessage(state: GoalState) {
   };
 }
 
+function startsFromContinuation(event: BeforeAgentStartEvent): boolean {
+  return (
+    event.messageType === "custom" &&
+    event.message.customType === GOAL_CONTINUATION_TYPE
+  );
+}
+
 function isStaleContinuation(
   event: BeforeAgentStartEvent,
   runtime: GoalRuntime,
 ): boolean {
   return (
-    event.messageType === "custom" &&
-    event.message.customType === GOAL_CONTINUATION_TYPE &&
+    startsFromContinuation(event) &&
     runtime.state?.status !== "active" &&
     runtime.automaticCompaction === undefined &&
     !runtime.compacting
@@ -972,8 +978,7 @@ function blockedGoalSystemPrompt(
 
 function goalTurnStart(event: BeforeAgentStartEvent, state: GoalState) {
   const systemPrompt = `${event.systemPrompt}\n\n${goalInstructions(state)}`;
-  return event.messageType === "custom" &&
-    event.message.customType === GOAL_CONTINUATION_TYPE
+  return startsFromContinuation(event)
     ? { systemPrompt }
     : {
         systemPrompt,
@@ -1001,7 +1006,11 @@ const beforeAgentStartEffect = Effect.fnUntraced(function* (
   }
   if (!current || !isAutomationMode(ctx) || !isSavedSession(ctx)) return;
   if (current.status === "paused") {
-    if (current.resumeAfterManualCompaction !== true) return;
+    if (
+      current.resumeAfterManualCompaction !== true ||
+      startsFromContinuation(event)
+    )
+      return;
     const now = yield* Clock.currentTimeMillis;
     const checkpoint = checkpointWithoutManualRecovery(current, now);
     yield* persistGoalStateEffect(pi, runtime, "checkpoint", checkpoint).pipe(
