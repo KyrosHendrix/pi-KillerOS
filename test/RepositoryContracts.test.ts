@@ -159,8 +159,10 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
           "  for await (const value of [promise]) void value;",
           "  void promise.then(String);",
           "}",
-          "export const Effect = { catch: () => 1 };",
-          "export const allowed = Effect.catch();",
+          'import * as Fx from "effect/Effect";',
+          "export const allowed = Fx.catch(Fx.fail(1), () => Fx.void);",
+          "export const aliased = globalThis.Promise;",
+          'export const computed = promise["then"](String);',
           "export const cast = (value: unknown) => value as string;",
           "export const nonNull = (value: string | undefined) => value!;",
           'export function closed(value: "start" | "stop") {',
@@ -271,13 +273,15 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
             .map(([, found]) => found)
             .sort(),
           [
+            "Promise",
+            "Promise",
+            "Promise",
             "Promise methods",
             "Promise methods",
             "async functions",
             "async functions",
             "await",
             "for await",
-            "new Promise",
             "try",
           ],
           batch.output,
@@ -725,12 +729,13 @@ function assertPublicationBoundary(workflow: string): void {
   assert.match(publishStep, /env:\s+KILLEROS_RELEASE: 'true'/u);
   assert.match(
     publishStep,
-    /NPM_TAG: \$\{\{ contains\(steps\.metadata\.outputs\.version, '-'\) && 'next' \|\| 'latest' \}\}/u,
+    /if \[\[ "\$VERSION" == \*-\* \]\]; then\s+ARGS\+=\(--tag next\)\s+fi/u,
   );
   assert.match(
     publishStep,
-    /run: npm publish \. --ignore-scripts=false --tag "\$NPM_TAG"\s*$/u,
+    /ARGS=\(--ignore-scripts=false\)[\s\S]+npm publish \. "\$\{ARGS\[@\]\}"\s*$/u,
   );
+  assert.doesNotMatch(publishStep, /latest/u);
   assert.doesNotMatch(publishStep, /scripts\/verify-release\.ts/u);
 }
 

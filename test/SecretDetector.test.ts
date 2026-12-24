@@ -128,6 +128,15 @@ test("PowerShell and cmd assignments are credentials", () => {
     JSON.stringify({ command: 'set "API_KEY=abc"' }),
     "setx DB_PASSWORD hunter2",
     'setx /M DB_PASSWORD "hunter2"',
+    "setx.exe DB_PASSWORD hunter2",
+    "Run `setx DB_PASSWORD hunter2` before the build.",
+    JSON.stringify({ command: 'setx DB_PASSWORD "hunter2"' }),
+    "@set DB_PASSWORD=hunter2",
+    "call set DB_PASSWORD=hunter2",
+    "set DB_PASSWORD=%PREFIX%hunter2",
+    '$cfg.password = "hunter2"',
+    '$password = ConvertTo-SecureString "hunter2" -AsPlainText -Force',
+    '[Environment]::SetEnvironmentVariable("API_KEY", "abc", "User")',
   ])
     assert.equal(containsLikelySecret(text), true, text);
 
@@ -149,6 +158,21 @@ test("PowerShell and cmd assignments are credentials", () => {
     "Set password rules in the settings file.",
     "setx DB_PASSWORD ***",
     "Use `setx DB_PASSWORD` to save it.",
+    "- setx API_KEY and restart the shell",
+    "setx token support was added",
+    "- `setx API_KEY <value>`",
+    "setx API_KEY $env:API_KEY",
+    'setx DB_PASSWORD "***"',
+    JSON.stringify({ command: 'setx DB_PASSWORD "***"' }),
+    "- set password=true in the config",
+    "set DB_PASSWORD=%~1",
+    "set DB_PASSWORD=!SAVED!",
+    "set DB_PASSWORD=<value>",
+    'Example: `$env:API_KEY = "<your key>"`',
+    '$password = "$($env:DB_PASSWORD)"',
+    '$tokenPath = "C:\\x.txt"',
+    "$tokenIndex = 0",
+    "$passwordRequired = 1",
   ])
     assert.equal(containsLikelySecret(text), false, text);
 });
@@ -291,11 +315,17 @@ test("URL credentials are recognized only after a valid scheme", () => {
     "://deploy:hunter2@example.test",
     "1://deploy:hunter2@example.test",
     "https://example.test:8080/@scope",
+    "redis://:***@cache.example.test",
+    "redis://:[REDACTED]@cache.example.test",
+    "redis://:%REDIS_PASSWORD%@cache.example.test",
+    "postgres://deploy:${DB_PASSWORD}@db.example.test",
   ])
     assert.equal(containsLikelySecret(text), false, text);
 });
 
-for (const { unit, suffix = "" } of [
+for (const { prefix = "", unit, suffix = "" } of [
+  { prefix: "| a |", unit: " " },
+  { prefix: "| a |", unit: " ", suffix: "x" },
   { unit: "\\" },
   { unit: "a." },
   { unit: "a-" },
@@ -308,9 +338,9 @@ for (const { unit, suffix = "" } of [
   { unit: "max_", suffix: "password=***" },
   { unit: "max_", suffix: "session_tokens=abc" },
 ])
-  test(`scan time grows linearly with repeated ${JSON.stringify(unit)} before ${JSON.stringify(suffix)}`, () => {
+  test(`scan time grows linearly after ${JSON.stringify(prefix)} with repeated ${JSON.stringify(unit)} before ${JSON.stringify(suffix)}`, () => {
     const fastest = (length: number): number => {
-      const text = repeat(unit, length / unit.length) + suffix;
+      const text = prefix + repeat(unit, length / unit.length) + suffix;
       return Math.min(
         ...Array.from({ length: 5 }, () => {
           const start = performance.now();

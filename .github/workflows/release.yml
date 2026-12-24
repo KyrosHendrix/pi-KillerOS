@@ -149,8 +149,15 @@ jobs:
         if: steps.metadata.outputs.publish_npm == 'true'
         env:
           KILLEROS_RELEASE: 'true'
-          NPM_TAG: ${{ contains(steps.metadata.outputs.version, '-') && 'next' || 'latest' }}
-        run: npm publish . --ignore-scripts=false --tag "$NPM_TAG"
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          ARGS=(--ignore-scripts=false)
+          if [[ "$VERSION" == *-* ]]; then
+            ARGS+=(--tag next)
+          fi
+          npm publish . "${ARGS[@]}"
 
       - name: Wait until npm serves the package
         if: steps.metadata.outputs.publish == 'true'

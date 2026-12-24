@@ -111,9 +111,22 @@ test("Personal instruction imports reject credential files and credential text",
     assert.equal(yield* promptFor(pi), shared);
 
     writeFileSync(local, `@${personal}\n`);
-    writeFileSync(personal, `${personalMarker}\npassword: ${"hunter2"}\n`);
-    assert.equal(yield* promptFor(pi), shared);
-    writeFileSync(personal, `${personalMarker}\n`);
+    yield* pi.notices();
+    for (const content of [
+      `${personalMarker}\npassword: ${"hunter2"}\n`,
+      `\uFEFFpassword: ${"hunter2"}\n`,
+      Buffer.from(`\uFEFFpassword: ${"hunter2"}\n`, "utf16le"),
+    ]) {
+      writeFileSync(personal, content);
+      assert.equal(yield* promptFor(pi), shared);
+    }
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message: `Personal instructions were not loaded from ${personal}. Import an unlinked UTF-8 .md file of up to 32 KiB inside Pi's agent directory, without text that looks like a credential.`,
+        type: "warning",
+      },
+    ]);
+    writeFileSync(personal, `\uFEFF${personalMarker}\n`);
     assert.equal(
       yield* promptFor(pi),
       withInstructions(shared, `${personalMarker}\n`),

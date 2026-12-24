@@ -170,7 +170,7 @@ Pi session files hold goal history as `killeros-goal` entries and receipts as `k
 
 Personal instructions require a trusted project. Use `/trust` to save your decision.
 
-Put up to 32 KiB of text in `AGENTS.local.md` in the project folder. KillerOS adds it to the system prompt. Keep it out of version control. To reuse another file, put a single `@path` line in `AGENTS.local.md`. The path must point to a `.md` file inside Pi's agent directory and may start with `~/`. KillerOS ignores the import if it detects a credential in that file.
+Put up to 32 KiB of text in `AGENTS.local.md` in the project folder. KillerOS adds it to the system prompt. Keep it out of version control. To reuse another file, put a single `@path` line in `AGENTS.local.md`. The path must point to a `.md` file inside Pi's agent directory and may start with `~/`. The file must use UTF-8. If KillerOS detects a credential in it or cannot use it, it shows a warning and skips the import.
 
 </details>
 

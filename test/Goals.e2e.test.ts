@@ -373,6 +373,29 @@ test("/goal counts new, resumed, and navigated requests after an earlier count",
   });
 });
 
+test("/goal counts recorded usage but not idle cache refreshes or usage before the goal", function* (t) {
+  const extension = `export default (pi) => pi.registerCommand("record-usage", {
+  handler: async (kind) => pi.appendUsage({ kind, provider: "fixture", model: "local", usage: { input: 200_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 200_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }),
+});`;
+  yield* run(t, { settings, extension }, function* (pi) {
+    const assertTokens = Effect.fnUntraced(function* (tokens: string) {
+      yield* pi.notices();
+      yield* pi.prompt("/goal");
+      assert.match(
+        String((yield* pi.notices())[0]?.message.split("\n")[0]),
+        new RegExp(` · ${tokens} tokens$`, "u"),
+      );
+    });
+    yield* pi.prompt("/record-usage subagent");
+    yield* ask(pi, "/goal Count the usage", say("Used tokens.", 30_120));
+    yield* assertTokens("30.1k");
+    yield* pi.prompt("/record-usage cache_warm");
+    yield* assertTokens("30.1k");
+    yield* pi.prompt("/record-usage subagent");
+    yield* assertTokens("230k");
+  });
+});
+
 test("goal commands separate objectives, controls, and confirmed replacements", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     for (const objective of [

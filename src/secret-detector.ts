@@ -9,7 +9,7 @@ const TOKEN_PATTERNS = [
   /\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{20,255}\b/u,
   /\bsk_live_[A-Za-z0-9]{16,255}\b/u,
   /\bxox[baprs]-[A-Za-z0-9-]{10,255}\b/u,
-  /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:[^/\s@]+@/iu,
+  /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:(?!(?:\*+|\[?redacted\]?|%\w+%|\$\{\w+\}|<[^<>\s@]+>)@)[^/\s@]+@/iu,
 ] as const;
 
 const LINE_ASSIGNMENT_PATTERN =
@@ -18,15 +18,24 @@ const SHELL_EXPORT_PATTERN = /\bexport[\t ]+(?<key>\w+)=/gu;
 const JSON_FIELD_PATTERN =
   /"(?<key>[\w.-]+)\\*"\s*:\s*(?:(?<escape>\\*)"(?!\k<escape>")(?<double>[^"\r\n]+)|(?<bare>-?\d[\w.+-]*))/gu;
 const POWERSHELL_ASSIGNMENT_PATTERN =
-  /\$\{?(?:\w+:)?(?<key>\w+)\}?[\t ]*=[\t ]*(?:(?<escape>\\*)"(?!\k<escape>"|\$[\w:{}]+\\*")(?<double>[^"\r\n]+)|'(?<single>(?:''|[^'\r\n])+)'|(?<bare>\d[\w.+-]*))/gu;
-const CMD_SET_PATTERN =
-  /\bset(?<=(?:^|[`"'&|(;>]|\/[ck][\t ])[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?set)[\t ]+\\*"?(?<key>\w+)=\\*"?(?!%\w+%)(?<bare>[^\s"`&|]+)/gimu;
-const CMD_SETX_PATTERN =
-  /\bsetx(?<=(?:^|[`"'&|(;>]|\/[ck][\t ])[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?setx)[\t ]+(?:\/m[\t ]+)?\\*"?(?<key>\w+)\\*"?[\t ]+\\*"?(?!%\w+%)(?<bare>[^\s"`&|]+)/gimu;
+  /\$\{?(?:\w+[:.])*(?<key>\w+)\}?[\t ]*=[\t ]*(?:ConvertTo-SecureString[\t ]+(?:-String[\t ]+)?)?(?:(?<escape>\\*)"(?!\k<escape>"|(?:\$[\w:{}]+|\$\([^()"\r\n]*\)|<[^<>"\r\n]+>)\\*")(?<double>[^"\r\n]+)|'(?!<[^<>'\r\n]+>')(?<single>(?:''|[^'\r\n])+)'|(?<bare>\d[\w.+-]*))/gu;
+const SET_ENVIRONMENT_PATTERN =
+  /SetEnvironmentVariable\([\t ]*\\*["'](?<key>\w+)\\*["'][\t ]*,[\t ]*(?:(?<escape>\\*)"(?!\k<escape>"|\$[\w:{}]+\\*")(?<double>[^"\r\n]+)|'(?<single>(?:''|[^'\r\n])+)')/gu;
+const COMMAND_START = String.raw`(?:^|[\x60"'&|(;>]|\/[ck][\t ])[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?\x60?(?:@|call[\t ]+)?`;
+const REFERENCE_VALUE = String.raw`(?!(?:%[^%\s]+%|%~?\w|![^!\s]+!|\$[\w:{}]+|<[^<>\r\n]+>|true|false)(?:$|[\s"'\x60&|\\]))`;
+const CMD_SET_PATTERN = new RegExp(
+  String.raw`\bset(?<=${COMMAND_START}set)[\t ]+\\*"?(?<key>\w+)=\\*"?${REFERENCE_VALUE}(?<bare>[^\s"\x60&|]+)`,
+  "gimu",
+);
+const CMD_SETX_PATTERN = new RegExp(
+  String.raw`\bsetx(?<=${COMMAND_START}setx)(?:\.exe)?[\t ]+(?:\/m[\t ]+)?\\*"?(?<key>\w+)\\*"?[\t ]+(?:(?<escape>\\*)"${REFERENCE_VALUE}(?<double>[^"\r\n]+)|${REFERENCE_VALUE}(?<bare>[^\s"\x60&|]+)(?=["\x60&|]|[\t ]*(?:$|[\r&|;]|\/m\b)))`,
+  "gimu",
+);
 const ASSIGNMENT_PATTERNS = [
   LINE_ASSIGNMENT_PATTERN,
   JSON_FIELD_PATTERN,
   POWERSHELL_ASSIGNMENT_PATTERN,
+  SET_ENVIRONMENT_PATTERN,
   CMD_SET_PATTERN,
   CMD_SETX_PATTERN,
 ] as const;
@@ -36,7 +45,7 @@ const CREDENTIAL_NAME_PATTERN =
 const PLURAL_CREDENTIAL_PATTERN =
   /(?:api_?key|password|passwd|secret|token)s(?:_|$)/u;
 const SETTING_NAME_PATTERN =
-  /(?:^|_)(?:max|min)(?:imum)?_?token$|tokens$(?<=(?:^|_)(?:max|min)(?:imum)?_?(?:[a-z]+_)*tokens)|(?:^|_)(?:input|output|total|cached?|context|reserved?|remaining|used)_?tokens$|(?:^|_)(?:length|size|limit|count|budget|ttl|timeout|expiry|expires(?:_in)?|age|(?:day|hour|minute|second)s?|interval|usage|window|threshold|retries|attempts|percent|rate|rounds|capacity|version|type)$/u;
+  /(?:^|_)(?:max|min)(?:imum)?_?token$|tokens$(?<=(?:^|_)(?:max|min)(?:imum)?_?(?:[a-z]+_)*tokens)|(?:^|_)(?:input|output|total|cached?|context|reserved?|remaining|used)_?tokens$|(?:^|_)(?:length|size|limit|count|budget|ttl|timeout|expiry|expires(?:_in)?|age|(?:day|hour|minute|second)s?|interval|usage|window|threshold|retries|attempts|percent|rate|rounds|capacity|version|type|path|index|required|enabled)$/u;
 const NUMBER_PATTERN = /^-?\d+(?:[.,_]\d+)*[`,]*$/u;
 const REDACTED_PATTERN =
   /^(?:[[<(]?redacted[\])>]?|\*+)[`,]*(?<trailing>\\*)$/iu;
@@ -200,8 +209,8 @@ export function likelySecretCategory(text: string): SecretCategory | undefined {
   const assignments = text
     .replace(/^[\t ]*(?:>[\t ]*)+/gmu, "")
     .replace(
-      /^[\t ]*\|[\t ]*([^|\r\n]+?)[\t ]*\|[\t ]*([^|\r\n]+?)[\t ]*\|/gmu,
-      "$1: $2\n",
+      /^[\t ]*\|([^|\r\n]+)\|([^|\r\n]+)\|/gmu,
+      (_row, key: string, value: string) => `${key.trim()}: ${value.trim()}\n`,
     );
   return hasCredentialAssignment(text) || hasCredentialAssignment(assignments)
     ? "a key: value line that names a password, token, secret, or API key"

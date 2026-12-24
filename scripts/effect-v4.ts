@@ -1,28 +1,26 @@
-type Node = { type: string; name?: string };
+type Node = { type: string; name?: string; value?: unknown; parent?: Node };
 type FunctionNode = Node & { async: boolean };
-type MemberNode = Node & { object: Node; property: Node };
-type CallNode = Node & { callee: Node | MemberNode };
+type CallNode = Node & {
+  callee: Node | (Node & { object: Node; property: Node });
+};
 type LoopNode = Node & { await: boolean };
+type ImportNode = Node & {
+  source: { value: string };
+  specifiers: readonly { local: { name: string } }[];
+};
 type RuleContext = {
   report(diagnostic: { node: Node; message: string }): void;
 };
 
-const promiseMethods = new Set(["then", "catch", "finally"]);
-
-function usesPromise({ callee }: CallNode): boolean {
-  if (!("object" in callee)) return false;
-  const { object, property } = callee;
-  return (
-    object.name === "Promise" ||
-    (object.name !== "Effect" && promiseMethods.has(property.name ?? ""))
-  );
-}
+const promiseMethods: readonly unknown[] = ["then", "catch", "finally"];
+const effectModule = /^effect(?:\/|$)|\/effect\.ts$/u;
 
 export default {
   meta: { name: "effect-v4" },
   rules: {
     "no-native-async": {
       create(context: RuleContext) {
+        const effectNames = new Set<string>();
         const report = (node: Node, found: string, instead: string): void =>
           context.report({
             node,
@@ -40,12 +38,21 @@ export default {
             if (node.await) report(node, "for await", "an Effect");
           },
           TryStatement: (node: Node) => report(node, "try", "Effect.try"),
-          NewExpression(node: CallNode) {
-            if (node.callee.name === "Promise")
-              report(node, "new Promise", "Effect.callback");
+          Identifier(node: Node) {
+            if (node.name === "Promise" && !node.parent?.type.startsWith("TS"))
+              report(node, "Promise", "Effect");
+          },
+          ImportDeclaration({ source, specifiers }: ImportNode) {
+            if (!effectModule.test(source.value)) return;
+            for (const { local } of specifiers) effectNames.add(local.name);
           },
           CallExpression(node: CallNode) {
-            if (usesPromise(node))
+            if (!("object" in node.callee)) return;
+            const { object, property } = node.callee;
+            if (
+              promiseMethods.includes(property.name ?? property.value) &&
+              !effectNames.has(object.name ?? "")
+            )
               report(node, "Promise methods", "Effect operators");
           },
         };

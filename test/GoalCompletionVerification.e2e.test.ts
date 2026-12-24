@@ -123,7 +123,7 @@ export default function () {}`;
     yield* pi.prompt("/goal Update `locked.md`");
     assert.deepEqual(yield* pi.notices(), [
       {
-        message: `Goal could not be started: The goal's file could not be read: ${target}. Close any program that is using it, then try again. EBUSY: resource busy or locked`,
+        message: `Goal could not be started: The goal's file could not be read: ${target}. Close any program that is using it or check its permissions, then try again. EBUSY: resource busy or locked`,
         type: "error",
       },
     ]);
@@ -147,6 +147,8 @@ test("quoted text that is not an existing file does not become a deliverable", f
       "Fix `auth.login` so sessions survive a restart",
       "Migrate `react/router` to v7",
       "Refactor `src/auth`",
+      "Create `src/auth`",
+      "Create `feature/login` branch",
     ]) {
       yield* attempt(pi, `/goal ${objective}`, complete);
       const goal = pi.goal();
@@ -346,6 +348,22 @@ test("a missing deliverable pauses the goal until the file exists", function* (t
     writeFileSync(target, "created deliverable");
     yield* attempt(pi, "/goal resume", complete);
     assert.equal(pi.goal().status, "complete");
+  });
+}, 120_000);
+
+test("a goal that may create its file cannot complete without it", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const target = path.join(pi.project, "CHANGES.md");
+    for (const objective of [
+      "Create or update `CHANGES.md`",
+      "Create/update `CHANGES.md`",
+      "Update `CHANGES.md`, creating it if it is missing",
+    ]) {
+      const rejected = yield* attempt(pi, `/goal ${objective}`, complete);
+      has(rejected ?? {}, { isError: true, text: notRegular(target) });
+      assert.equal(pi.goal().status, "paused");
+      yield* pi.prompt("/goal clear");
+    }
   });
 }, 120_000);
 

@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Effect } from "./effect.ts";
 import { fileStamp, readUnlinkedFileEffect } from "./file-identity.ts";
+import { safeTerminalText } from "./safe-terminal-text.ts";
 import { containsLikelySecret } from "./secret-detector.ts";
 
 const PERSONAL_INSTRUCTIONS_FILE = "AGENTS.local.md";
@@ -101,8 +102,12 @@ const readImportedTextEffect = Effect.fnUntraced(
       if (symbolicLink) return undefined;
     }
 
-    const { text, truncated } = yield* readContentEffect(cache, requestedPath);
-    return !truncated && text.trim() && !containsLikelySecret(text)
+    const file = yield* readContentEffect(cache, requestedPath);
+    const text = file.text.replace(/^\uFEFF/u, "");
+    return !file.truncated &&
+      text.trim() &&
+      !text.includes("\0") &&
+      !containsLikelySecret(text)
       ? text
       : undefined;
   },
@@ -112,12 +117,12 @@ const readImportedTextEffect = Effect.fnUntraced(
 const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
   cache: InstructionsCache,
   cwd: string,
-) {
+): Effect.fn.Return<{ prompt?: string; rejectedImport?: string }> {
   const local = yield* readLocalTextEffect(
     cache,
     path.join(cwd, PERSONAL_INSTRUCTIONS_FILE),
   );
-  if (!local) return undefined;
+  if (!local) return {};
 
   const importMatch = local.trim().match(/^@(.+)$/u);
   let content = local;
@@ -128,15 +133,21 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
         ? path.join(os.homedir(), requestedPath.slice(2))
         : path.resolve(cwd, requestedPath);
     const imported = yield* readImportedTextEffect(cache, importedPath);
-    if (!imported) return undefined;
+    if (!imported) return { rejectedImport: requestedPath };
     content = imported;
   }
-  return `<personal_instructions>\n${content}\n</personal_instructions>`;
+  return {
+    prompt: `<personal_instructions>\n${content}\n</personal_instructions>`,
+  };
 });
 
 export function registerPersonalInstructions(pi: ExtensionAPI): void {
   const cache: InstructionsCache = new Map();
-  const clearCache = (): void => cache.clear();
+  let reportedImport: string | undefined;
+  const clearCache = (): void => {
+    cache.clear();
+    reportedImport = undefined;
+  };
   pi.on("session_start", clearCache);
   pi.on("session_shutdown", clearCache);
   pi.on("before_agent_start", (event, ctx) => {
@@ -144,12 +155,18 @@ export function registerPersonalInstructions(pi: ExtensionAPI): void {
       clearCache();
       return;
     }
-    const personal = Effect.runSync(
+    const { prompt, rejectedImport } = Effect.runSync(
       resolvePersonalInstructionsEffect(cache, ctx.cwd),
     );
-    if (!personal) return;
+    if (rejectedImport !== undefined && rejectedImport !== reportedImport)
+      ctx.ui.notify(
+        `Personal instructions were not loaded from ${safeTerminalText(rejectedImport)}. Import an unlinked UTF-8 .md file of up to 32 KiB inside Pi's agent directory, without text that looks like a credential.`,
+        "warning",
+      );
+    reportedImport = rejectedImport;
+    if (prompt === undefined) return;
     return {
-      systemPrompt: [event.systemPrompt, "", personal].join("\n"),
+      systemPrompt: [event.systemPrompt, "", prompt].join("\n"),
     };
   });
 }
