@@ -29,7 +29,7 @@ const DEFAULT_MAX_TOKENS_USED = 400_000;
 const DEFAULT_THRESHOLD_LABEL = `${DEFAULT_PERCENT_REMAINING}% remaining or ${DEFAULT_MAX_TOKENS_USED / 1_000}K tokens used, whichever comes first`;
 const MIN_FREED_RATIO = 0.1;
 export const AUTO_COMPACT_COMMAND_SYNTAX =
-  "/auto-compact [status|on|off|<percent>]";
+  "/auto-compact [status|on|off|default|<percent>]";
 const AUTO_COMPACT_DESCRIPTION = "Inspect or change automatic compaction";
 const COMPACT_SETTLED_ARGUMENT = "settled";
 const AUTO_COMPACTION_MESSAGE_TYPE = "killeros-auto-compaction";
@@ -342,10 +342,11 @@ export function registerAutoCompaction(
     if (
       argument !== "on" &&
       argument !== "off" &&
+      argument !== "default" &&
       (percent === undefined || percent > 100)
     ) {
       ctx.ui.notify(
-        "Usage: /auto-compact [status|on|off|<percent 0-100>]",
+        "Usage: /auto-compact [status|on|off|default|<percent 0-100>]",
         "error",
       );
       return;
@@ -356,7 +357,7 @@ export function registerAutoCompaction(
       settingsStore.updateEffect((current) => {
         const preference = readAutoCompactionPreference(current);
         updated =
-          percent === undefined
+          argument === "on" || argument === "off"
             ? { ...preference, enabled: argument === "on" }
             : { ...preference, percentRemaining: percent };
         return {
@@ -388,9 +389,9 @@ export function registerAutoCompaction(
       Effect.gen(function* (): Effect.fn.Return<void> {
         onPreferenceChange(updatedPreference);
         ctx.ui.notify(
-          percent === undefined
+          argument === "on" || argument === "off"
             ? describePreference(updatedPreference)
-            : `Automatic compaction threshold: ${percent}% remaining (${updatedPreference.enabled ? "on" : "off"})`,
+            : `Automatic compaction threshold: ${percent === undefined ? DEFAULT_THRESHOLD_LABEL : `${percent}% remaining`} (${updatedPreference.enabled ? "on" : "off"})`,
           "info",
         );
       }),

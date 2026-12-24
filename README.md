@@ -92,6 +92,7 @@ Type these in Pi. Replace anything in `<angle brackets>` with your own words. Sq
 /auto-compact on           Turn automatic compaction on
 /auto-compact off          Turn it off
 /auto-compact <percent>    Set the remaining context threshold, 0 to 100
+/auto-compact default      Return to the default threshold
 
 /codex-fast                Toggle OpenAI fast mode
 /codex-fast status         Check fast mode
@@ -157,7 +158,7 @@ The defaults are:
 }
 ```
 
-`/auto-compact <percent>` saves `autoCompaction.percentRemaining`, which replaces the default threshold. Remove that field to return to the default.
+`/auto-compact <percent>` saves `autoCompaction.percentRemaining`, which replaces the default threshold. `/auto-compact default` removes it.
 
 `handoffMaxTokens` must be a positive integer. Other values fall back to 8192. KillerOS preserves unknown fields and won't overwrite a malformed settings file. It doesn't save fast mode.
 

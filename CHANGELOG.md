@@ -4,6 +4,10 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Added
+
+- `/auto-compact default` returns to the default compaction threshold. Before, you had to edit `killeros.json`.
+
 ### Changed
 
 - KillerOS now starts much faster: it adds about a tenth or less of the time it used to add to Pi's startup. When you install or update from GitHub, KillerOS downloads a build tool and prepares the faster version. If that step fails, or if Pi is set to install packages with pnpm, GitHub installs still work but start as before.
