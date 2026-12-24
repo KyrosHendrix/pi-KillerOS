@@ -20,6 +20,15 @@ const GRADLE_COMMANDS = [
   ".\\gradlew",
   ".\\gradlew.bat",
 ] as const;
+const PACKAGE_SHORTHANDS = [
+  "pnpm check",
+  "pnpm lint",
+  "pnpm typecheck",
+  "pnpm build",
+  "yarn lint",
+  "yarn typecheck",
+  "yarn build",
+] as const;
 const PACKAGE_CHECK_LABELS = PACKAGE_MANAGERS.flatMap(
   (manager) =>
     [
@@ -28,23 +37,38 @@ const PACKAGE_CHECK_LABELS = PACKAGE_MANAGERS.flatMap(
     ] as const,
 );
 const GRADLE_CHECK_LABELS = GRADLE_COMMANDS.flatMap(
-  (command) => [`${command} test`, `${command} check`] as const,
+  (command) =>
+    [`${command} test`, `${command} check`, `${command} build`] as const,
 );
 
 const CHECK_LABELS = [
   ...PACKAGE_CHECK_LABELS,
+  ...PACKAGE_SHORTHANDS,
+  "tsc --noEmit",
+  "npx tsc --noEmit",
+  "pnpm exec tsc --noEmit",
+  "pnpm tsc --noEmit",
+  "yarn tsc --noEmit",
   "python -m pytest",
   "py -m pytest",
   "node --test",
   "cargo clippy",
   "cargo check",
   "cargo test",
+  "cargo build",
   "dotnet test",
+  "dotnet build",
   "mvn verify",
   "mvn test",
   "go test",
   "go vet",
+  "go test ./...",
+  "go vet ./...",
+  "go build ./...",
   "pytest",
+  "uv run pytest",
+  "ruff check",
+  "ruff check .",
   ...GRADLE_CHECK_LABELS,
 ] as const;
 

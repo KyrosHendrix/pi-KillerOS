@@ -4,6 +4,10 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Added
+
+- Receipts now recognize more checks: shorter pnpm and yarn commands such as `pnpm lint`, `tsc --noEmit`, `go test ./...`, `cargo build`, `dotnet build`, `gradlew build`, `uv run pytest` and `ruff check`.
+
 ### Changed
 
 - KillerOS now starts much faster: it adds about a tenth or less of the time it used to add to Pi's startup. When you install or update from GitHub, KillerOS downloads a build tool and prepares the faster version. If that step fails, or if Pi is set to install packages with pnpm, GitHub installs still work but start as before.
