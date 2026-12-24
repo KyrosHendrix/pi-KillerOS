@@ -200,6 +200,8 @@ KillerOS leaves Pi's `tuiMode` and `quietStartup` preferences unchanged. Pi defa
 
 In T3 Code, enable KillerOS in the Pi provider and enter `/goal` commands in the composer of a saved session. T3 Code can show the live goal above the composer. Task list progress arrives as a separate status label, each nonempty update posts the full Task list in the chat, and agent questions arrive as chat replies.
 
+While a goal is working, T3 Code holds every `/` command in its queue, including `/goal pause` and `/goal edit`. **Send now** only moves the command to the front. To pause a working goal, press **Stop**. Change it with `/goal edit <objective>` if you want, then continue with `/goal resume`. Ordinary messages still reach the agent while it works. After a goal completes, run `/goal` to see whether its files were checked.
+
 **Send a command**
 
 1. Send `{"type":"get_commands"}`. Look in `data.commands` for `name: "goal"` and `source: "extension"`.
