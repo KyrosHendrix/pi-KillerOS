@@ -302,6 +302,24 @@ test("handoff derives short safe names and strips terminal controls", function* 
   });
 });
 
+test("handoff accepts a fenced saved objective and names the session after its text", function* (t) {
+  yield* run(t, {}, function* (pi) {
+    for (const [open, close] of [
+      ["```", "```"],
+      ["```text", "```"],
+      ["~~~~ markdown", "~~~~"],
+    ]) {
+      yield* pi.switchTo(pi.seedGoal(paused));
+      const child = yield* accepted(
+        pi,
+        pausedSummary.replace(objective, `${open}\n${objective}\n${close}`),
+      );
+      const name = [...objective].slice(0, 60).join("").trim();
+      assert.equal(child.getSessionName(), `${name} · handoff`);
+    }
+  });
+});
+
 test("handoff rejects an output reserve larger than known remaining context", function* (t) {
   yield* run(
     t,

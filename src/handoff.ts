@@ -111,7 +111,10 @@ function sessionName(
 ): string {
   const cleanSourceName = safeTerminalText(sourceName ?? "").trim();
   if (cleanSourceName) return `${cleanSourceName} · handoff`;
-  const objective = /^## Objective\s*\n+([^\n]+)/mu.exec(document)?.[1]?.trim();
+  const objective =
+    /^## Objective\s*\n(?:[\t ]*(?:`{3,}|~{3,})[^\n]*\n\s*)?([^\n]+)/mu
+      .exec(document)?.[1]
+      ?.trim();
   const base = safeTerminalText(focus || objective || "Handoff");
   const shortBase = [...base].slice(0, 60).join("").trim();
   return `${shortBase || "Handoff"} · handoff`;
@@ -355,7 +358,7 @@ function hasRequiredHandoffContent(
     )
       return false;
     if (name === "Objective") {
-      const fenced = /^(`{3,}|~{3,})\n([\s\S]*)\n\1$/u.exec(content);
+      const fenced = /^(`{3,}|~{3,})[^\n`]*\n([\s\S]*)\n\1$/u.exec(content);
       return (
         content === sourceGoal.objective || fenced?.[2] === sourceGoal.objective
       );
