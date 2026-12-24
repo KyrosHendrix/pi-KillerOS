@@ -101,7 +101,7 @@ const readStoredSettingsEffect = Effect.fnUntraced(function* (
   );
   if (text === undefined) return {};
   const parsed: unknown = yield* Effect.try({
-    try: (): unknown => JSON.parse(text),
+    try: (): unknown => JSON.parse(text.replace(/^\uFEFF/u, "")),
     catch: (cause) => settingsOperationError(settingsPath, cause),
   });
   const decoded = Schema.decodeUnknownOption(settingsRecordSchema)(parsed);
@@ -135,20 +135,27 @@ interface LockFile {
 const readLockFileEffect = Effect.fnUntraced(function* (
   lockPath: string,
 ): Effect.fn.Return<LockFile | undefined> {
-  return yield* Effect.try({
-    try: () => {
-      const handle = openSync(lockPath, "r");
-      try {
-        const { ino, mtimeNs } = fstatSync(handle, { bigint: true });
-        const content: unknown = JSON.parse(readFileSync(handle, "utf8"));
-        const { pid } = Schema.decodeUnknownSync(lockOwnerSchema)(content);
-        return { pid, identity: `${ino}-${mtimeNs}` };
-      } finally {
-        closeSync(handle);
-      }
-    },
-    catch: (cause) => cause,
-  }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+  return yield* Effect.acquireUseRelease(
+    Effect.try({
+      try: () => openSync(lockPath, "r"),
+      catch: (cause) => cause,
+    }),
+    (handle) =>
+      Effect.try({
+        try: () => {
+          const { ino, mtimeNs } = fstatSync(handle, { bigint: true });
+          const content: unknown = JSON.parse(readFileSync(handle, "utf8"));
+          const { pid } = Schema.decodeUnknownSync(lockOwnerSchema)(content);
+          return { pid, identity: `${ino}-${mtimeNs}` };
+        },
+        catch: (cause) => cause,
+      }),
+    (handle) =>
+      Effect.try({
+        try: () => closeSync(handle),
+        catch: (cause) => cause,
+      }),
+  ).pipe(Effect.catch(() => Effect.succeed(undefined)));
 });
 
 const isProcessRunningEffect = Effect.fnUntraced(function* (

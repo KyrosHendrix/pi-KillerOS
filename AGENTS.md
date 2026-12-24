@@ -1,5 +1,5 @@
-- Windows only. Node.js/pnpm development, npm publication. Strict TypeScript and Effect v4 for touched code/tests.
-- Read affected code/tests. Fix shared owners in `src/`. `Killeros.ts`: wiring only. Register goal settlement before request activity and completion sounds.
+- Windows only. Node.js/pnpm development, npm publication. Strict TypeScript and Effect v4 for touched code/tests. Lint bans native async and `try` in `src/`.
+- Read affected code/tests. Fix shared owners in `src/`. `src/index.ts`: wiring only. Register goal settlement before request activity and completion sounds.
 - Apply and maintain `GLOSSARY.md` everywhere.
 
 ## Pi

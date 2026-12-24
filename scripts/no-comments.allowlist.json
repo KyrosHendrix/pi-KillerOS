@@ -1,7 +1,4 @@
 {
-  "Killeros.ts": [
-    "/** Output-token budget for /handoff summaries; invalid values fall back to killeros.json, then the default. */"
-  ],
   "test/support/TimerResolution.ts": [
     "// Plain JavaScript spares every Pi child from loading Node's type stripper."
   ],

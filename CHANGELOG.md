@@ -4,6 +4,10 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Changed
+
+- The file that starts KillerOS is now `src/index.ts` instead of `Killeros.ts`. If you turned KillerOS on or off with `pi config`, check it again after you update: KillerOS can turn back on if you disabled it, or stop loading if you enabled it only for one project. If your own code names `Killeros.ts`, use the new path.
+
 ### Fixed
 
 - `/compact` no longer leaves a goal showing as active with nothing running when the agent has already recorded that turn's progress. The next goal turn now starts.
@@ -11,6 +15,15 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you run `/compact` while an edit waits, the goal continues with the new objective after the compaction. If you send two edits, the newest one applies. If a second edit arrives right as `/compact` pauses the goal, the goal still continues after compaction. A waiting edit also blocks a queued request from continuing the old objective first, and stops reading the deliverable file if the goal has already finished or become blocked. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
 - When compaction ends or fails while a goal is already active, the non-TUI notice now says "Compaction ended. Goal continues." instead of "Goal resumed".
 - Automatic compaction no longer stops working when the conversation is still above your threshold after a compaction. It compacts again once context grows by 10% of the context window.
+- Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS shows a warning and skips the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
+- Security: `/handoff` now also stops when the summary sets a password or key with PowerShell, `set` or `setx`, or contains a connection URL with a password but no username.
+- `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.
+- A goal such as ``/goal Fix `auth.login` `` can now complete. After "fix", "edit", "update", "refactor" or "migrate", KillerOS treats quoted text as the goal's file only when that file already exists. If the agent may create it, write "create or update". "Create" with a folder, branch or tag name can also complete.
+- `/goal` now stops with an error when another program has locked the goal's file. Before, the goal started but could never complete. Close the program, then run `/goal` again.
+- KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
+- A request that a tool ends successfully now shows a Done receipt instead of Failed.
+- Alt+Enter now follows your keybinding, such as queueing a follow-up message, instead of always adding a line break.
+- Token totals in receipts and goals now include usage that other extensions record, such as subagent runs.
 
 ## [4.3.1] - 2026-12-23
 

@@ -24,6 +24,7 @@ import {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const contracts = "test/RepositoryContracts.test.ts";
+const entryFile = "src/index.ts";
 
 export const moduleTests = {
   "activity.ts": [
@@ -84,12 +85,14 @@ export const moduleTests = {
     "test/HandoffTerminal.e2e.test.ts",
     "test/GoalHandoff.e2e.test.ts",
   ],
+  "index.ts": [],
   "notifications.ts": ["test/Notifications.e2e.test.ts"],
   "personal-instructions.ts": ["test/PersonalInstructions.e2e.test.ts"],
   "pi-context.ts": [],
   "safe-terminal-text.ts": [],
   "secret-detector.ts": [
     "test/Handoff.e2e.test.ts",
+    "test/PersonalInstructions.e2e.test.ts",
     "test/SecretDetector.test.ts",
   ],
   "settings.ts": ["test/Settings.e2e.test.ts"],
@@ -103,7 +106,7 @@ const owners: Readonly<Partial<Record<string, readonly string[]>>> =
   moduleTests;
 
 export const hostFiles = [
-  "Killeros.ts",
+  entryFile,
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
@@ -183,7 +186,7 @@ function closure(start: string, graph: Map<string, Set<string>>): Set<string> {
 }
 
 export function createTestSelector() {
-  const modules = filesIn("src");
+  const modules = filesIn("src").filter((file) => file !== entryFile);
   const testSources = filesIn("test");
   const moduleImporters = importers(modules);
   const testImporters = importers(testSources);
@@ -191,7 +194,9 @@ export function createTestSelector() {
   return (changed: readonly string[]): string[] => {
     const selected = new Set<string>([contracts]);
     for (const file of changed.map(posix)) {
-      if (file.startsWith("src/")) {
+      if (hostFiles.includes(file)) {
+        for (const test of hostTests) selected.add(test);
+      } else if (file.startsWith("src/")) {
         for (const module of closure(file, moduleImporters)) {
           for (const test of owners[path.basename(module)] ?? [])
             selected.add(test);
@@ -201,8 +206,6 @@ export function createTestSelector() {
       } else if (file.startsWith("test/")) {
         for (const dependent of closure(file, testImporters))
           if (tests.has(dependent)) selected.add(dependent);
-      } else if (hostFiles.includes(file)) {
-        for (const test of hostTests) selected.add(test);
       } else {
         for (const test of tests)
           if (read(test).includes(file)) selected.add(test);

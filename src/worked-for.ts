@@ -17,7 +17,7 @@ import { entryUsage, lastAssistantMessage, wasAborted } from "./pi-context.ts";
 import { formatTokens, modelDisplayName } from "./display.ts";
 import { errorMessage } from "./errors.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
-import { Clock, Effect, Predicate } from "./effect.ts";
+import { Clock, Effect, Option, Predicate } from "./effect.ts";
 
 const WORKED_FOR_ENTRY_TYPE = "killeros-worked-for";
 const MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -94,16 +94,23 @@ function parseModelName(value: unknown): string | undefined {
   return sanitized || undefined;
 }
 
+function attempt<A>(run: () => A): A | undefined {
+  return Option.getOrUndefined(
+    Effect.runSync(
+      Effect.option(Effect.try({ try: run, catch: (cause) => cause })),
+    ),
+  );
+}
+
 function parseV4(
   data: Record<string, unknown>,
 ): WorkedForEntryDataV4 | undefined {
-  try {
-    if (Buffer.byteLength(JSON.stringify(data), "utf8") > MAX_PAYLOAD_BYTES)
-      return undefined;
-  } catch {
-    return undefined;
-  }
+  const payloadBytes = attempt(() =>
+    Buffer.byteLength(JSON.stringify(data), "utf8"),
+  );
   if (
+    payloadBytes === undefined ||
+    payloadBytes > MAX_PAYLOAD_BYTES ||
     !integer(data.milliseconds) ||
     !integer(data.tokens) ||
     !isWorkedForOutcome(data.outcome)
@@ -166,7 +173,7 @@ function parseV4(
 }
 
 function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
-  try {
+  return attempt(() => {
     let total = 0;
     for (const entry of ctx.sessionManager.getEntries()) {
       const tokens = entryUsage(entry)?.totalTokens;
@@ -174,9 +181,7 @@ function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
         total += tokens;
     }
     return total;
-  } catch {
-    return undefined;
-  }
+  });
 }
 
 function formatWorkedForDuration(milliseconds: number): string {
@@ -301,8 +306,10 @@ class WorkedForV4Component extends WidthCachedComponent {
 
 function workedForOutcome(
   stopReason: StopReason | undefined,
+  endedByTool: boolean,
 ): WorkedForOutcome {
-  if (stopReason === "stop") return "done";
+  if (stopReason === "stop" || (stopReason === "toolUse" && endedByTool))
+    return "done";
   if (stopReason === "aborted") return "stopped";
   return "failed";
 }
@@ -312,6 +319,7 @@ type ActiveReceipt = {
   startedAt: number;
   startedTokens: number | undefined;
   stopReason: StopReason | undefined;
+  endedByTool: boolean | undefined;
   checks: CheckAttempt[];
   omittedChecks: { passed: number; failed: number };
   modelProvider: string | undefined;
@@ -404,6 +412,7 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
       startedAt: Date.now(),
       startedTokens: sessionTokenTotal(ctx),
       stopReason: undefined,
+      endedByTool: undefined,
       checks: [],
       omittedChecks: { passed: 0, failed: 0 },
       modelProvider: undefined,
@@ -426,6 +435,7 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
   pi.on("message_end", (event, ctx) => {
     if (ctx.mode !== "tui" || !active) return;
     if (event.message.role !== "assistant") return;
+    active.endedByTool = undefined;
     const provider: unknown = event.message.provider;
     const requestedModelId: unknown = event.message.model;
     const responseModelId: unknown = event.message.responseModel;
@@ -454,6 +464,17 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
       event.message.stopReason === "error" ||
         event.message.stopReason === "aborted",
     );
+  });
+
+  pi.on("tool_execution_end", (event, ctx) => {
+    if (ctx.mode !== "tui" || !active || event.parentToolCallId !== undefined)
+      return;
+    const result: unknown = event.result;
+    const terminates =
+      !event.isError &&
+      Predicate.hasProperty(result, "terminate") &&
+      result.terminate === true;
+    active.endedByTool = terminates && active.endedByTool !== false;
   });
 
   pi.on("tool_result", (event: ToolResultEvent, ctx) => {
@@ -487,7 +508,7 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
         const settledTokens = sessionTokenTotal(ctx);
         const outcome = wasAborted(event)
           ? "stopped"
-          : workedForOutcome(settled.stopReason);
+          : workedForOutcome(settled.stopReason, settled.endedByTool === true);
         const throughput =
           outcome === "done" &&
           !settled.throughputInvalid &&

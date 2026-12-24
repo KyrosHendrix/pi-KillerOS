@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
-import Killeros from "../Killeros.ts";
+import Killeros from "../src/index.ts";
 import * as Effect from "effect/Effect";
 
 const ci = readFileSync(
@@ -111,6 +111,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
       ".oxlintrc.json",
       "tsconfig.json",
       "scripts/no-comments.ts",
+      "scripts/effect-v4.ts",
     ]) {
       copyFileSync(path.join(repositoryRoot, file), path.join(fixture, file));
     }
@@ -125,7 +126,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
     writeFileSync(
       path.join(fixture, "scripts/no-comments.allowlist.json"),
       JSON.stringify({
-        "Killeros.ts": [allowed],
+        "scripts/entry.ts": [allowed],
         "src/banned.ts": [allowed],
       }),
     );
@@ -136,7 +137,6 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
     for (const file of [
       ".pi/verification/probe.ts",
       "docs/probe.ts",
-      "Killeros.ts",
       "src/probe.ts",
       "scripts/probe.ts",
       "test/probe.ts",
@@ -154,6 +154,15 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
           "export { spawnSync };",
           "Promise.resolve(1);",
           "export const promise = new Promise(async (resolve) => { resolve(1); });",
+          "export async function native() {",
+          "  try { await promise; } catch { return; }",
+          "  for await (const value of [promise]) void value;",
+          "  void promise.then(String);",
+          "}",
+          'import * as Fx from "effect/Effect";',
+          "export const allowed = Fx.catch(Fx.fail(1), () => Fx.void);",
+          "export const aliased = globalThis.Promise;",
+          'export const computed = promise["then"](String);',
           "export const cast = (value: unknown) => value as string;",
           "export const nonNull = (value: string | undefined) => value!;",
           'export function closed(value: "start" | "stop") {',
@@ -228,7 +237,6 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
       "clean.ts",
       ".pi/verification/probe.ts",
       "docs/probe.ts",
-      "Killeros.ts",
       "src/probe.ts",
       "scripts/probe.ts",
       "test/probe.ts",
@@ -243,12 +251,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
     ]) {
       assert.equal(batchByFile.get(file) ?? "", "", batch.output);
     }
-    for (const file of [
-      "Killeros.ts",
-      "src/probe.ts",
-      "scripts/probe.ts",
-      "test/probe.ts",
-    ]) {
+    for (const file of ["src/probe.ts", "scripts/probe.ts", "test/probe.ts"]) {
       const output = batchByFile.get(file) ?? "";
       assert.match(output, /no-var/u, batch.output);
       assert.match(output, /killeros\(no-comments\)/u, batch.output);
@@ -260,7 +263,29 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
         2,
         batch.output,
       );
-      if (file === "Killeros.ts" || file.startsWith("src/")) {
+      if (file.startsWith("src/")) {
+        assert.deepEqual(
+          [
+            ...output.matchAll(
+              /effect-v4\(no-native-async\): Replace (.+?) with/gu,
+            ),
+          ]
+            .map(([, found]) => found)
+            .sort(),
+          [
+            "Promise",
+            "Promise",
+            "Promise",
+            "Promise methods",
+            "Promise methods",
+            "async functions",
+            "async functions",
+            "await",
+            "for await",
+            "try",
+          ],
+          batch.output,
+        );
         assert.match(
           output,
           /no-restricted-imports[\s\S]*?spawnSync[\s\S]*?Start child processes asynchronously; a synchronous call freezes Pi's terminal\./u,
@@ -284,7 +309,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
       } else {
         assert.doesNotMatch(
           output,
-          /no-restricted-(?:imports|properties)/u,
+          /no-restricted-(?:imports|properties)|effect-v4/u,
           batch.output,
         );
       }
@@ -327,9 +352,9 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
       "export const fixtureText = `// This is fixture data.`;",
       "",
     ].join("\r\n");
-    const entryFixture = path.join(fixture, "Killeros.ts");
+    const entryFixture = path.join(fixture, "scripts/entry.ts");
     writeFileSync(entryFixture, accepted);
-    const valid = lint("Killeros.ts");
+    const valid = lint("scripts/entry.ts");
     assert.equal(valid.status, 0, valid.output);
 
     const cleanGuard = guard();
@@ -347,7 +372,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
           "",
         ].join("\n"),
     );
-    const eslintDirective = lint("Killeros.ts");
+    const eslintDirective = lint("scripts/entry.ts");
     assert.equal(eslintDirective.status, 1, eslintDirective.output);
     assert.equal(
       [...eslintDirective.output.matchAll(/killeros\(no-comments\)/gu)].length,
@@ -366,7 +391,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
           "",
         ].join("\n"),
     );
-    const oxlintDirective = lint("Killeros.ts");
+    const oxlintDirective = lint("scripts/entry.ts");
     assert.equal(oxlintDirective.status, 1, oxlintDirective.output);
     assert.equal(
       [...oxlintDirective.output.matchAll(/killeros\(no-comments\)/gu)].length,
@@ -383,7 +408,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
     const blocked = guard();
     assert.equal(blocked.status, 1, blocked.output);
     assert.match(blocked.output, /Disable directives are banned/u);
-    assert.match(blocked.output, /Killeros\.ts:/u);
+    assert.match(blocked.output, /scripts\/entry\.ts:/u);
 
     writeFileSync(
       entryFixture,
@@ -394,10 +419,10 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
     );
     const multiline = guard();
     assert.equal(multiline.status, 1, multiline.output);
-    assert.match(multiline.output, /Killeros\.ts:\d+:/u);
+    assert.match(multiline.output, /scripts\/entry\.ts:\d+:/u);
 
     writeFileSync(entryFixture, "export const cleaned = 1;\n");
-    const stale = lint("Killeros.ts");
+    const stale = lint("scripts/entry.ts");
     assert.equal(stale.status, 1, stale.output);
     assert.match(
       stale.output,
@@ -702,7 +727,15 @@ function assertPublicationBoundary(workflow: string): void {
     /if: steps\.metadata\.outputs\.publish_npm == 'true'/u,
   );
   assert.match(publishStep, /env:\s+KILLEROS_RELEASE: 'true'/u);
-  assert.match(publishStep, /run: npm publish \. --ignore-scripts=false\s*$/u);
+  assert.match(
+    publishStep,
+    /if \[\[ "\$VERSION" == \*-\* \]\]; then\s+ARGS\+=\(--tag next\)\s+fi/u,
+  );
+  assert.match(
+    publishStep,
+    /ARGS=\(--ignore-scripts=false\)[\s\S]+npm publish \. "\$\{ARGS\[@\]\}"\s*$/u,
+  );
+  assert.doesNotMatch(publishStep, /latest/u);
   assert.doesNotMatch(publishStep, /scripts\/verify-release\.ts/u);
 }
 

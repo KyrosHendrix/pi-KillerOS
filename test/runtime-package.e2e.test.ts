@@ -8,7 +8,7 @@ import {
   contextPercentRemaining,
   formatContextProgress,
   formatCost,
-} from "../Killeros.ts";
+} from "../src/index.ts";
 import { test, wait } from "./support/EffectTest.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { has, record } from "./support/JsonRecord.ts";
@@ -64,7 +64,7 @@ for (const mode of ["tui", "rpc", "print", "json"] as const)
     writeFileSync(
       probe,
       `import { appendFileSync } from "node:fs";
-import * as entry from "killeros/Killeros.ts";
+import * as entry from "killeros/src/index.ts";
 const save = (value) => appendFileSync(${JSON.stringify(history)}, JSON.stringify(value) + "\\n");
 export default function (pi) {
   pi.registerCommand("package-reload", { handler: (_args, ctx) => ctx.reload() });

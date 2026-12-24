@@ -184,6 +184,10 @@ interface GoalTokenCount {
 
 const tokenCounts = new WeakMap<SessionEntry, GoalTokenCount>();
 
+function branchEntryTokens(entry: SessionEntry): number {
+  return entry.type === "usage" ? 0 : (entryUsage(entry)?.totalTokens ?? 0);
+}
+
 function countEntryTokens(
   count: GoalTokenCount,
   entry: SessionEntry,
@@ -210,14 +214,17 @@ function countEntryTokens(
     ? saved !== undefined && isGoalTurnOpen(saved)
     : count.goalOwned;
   const tokens = entryUsage(entry)?.totalTokens ?? 0;
+  const betweenTurns =
+    entry.type === "compaction" ||
+    (entry.type === "usage" && entry.kind === "cache_warm");
   const interruptsGoalTurn =
     saved?.turnPhase === "in-flight" || saved?.turnPhase === "authorized";
   return {
     ...count,
     goalOwned,
-    branchTokens: branchTokens + tokens,
+    branchTokens: branchTokens + branchEntryTokens(entry),
     goalTokens:
-      goalOwned && (entry.type !== "compaction" || interruptsGoalTurn)
+      goalOwned && (!betweenTurns || interruptsGoalTurn)
         ? goalTokens + tokens
         : goalTokens,
   };
@@ -266,7 +273,7 @@ function isGoalTurnOpen(state: GoalState): boolean {
 export function sumBranchTokens(ctx: ExtensionContext): number {
   let total = 0;
   for (const entry of goalBranchEntries(ctx)) {
-    total += entryUsage(entry)?.totalTokens ?? 0;
+    total += branchEntryTokens(entry);
   }
   return total;
 }

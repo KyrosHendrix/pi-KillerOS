@@ -109,6 +109,79 @@ test("shell exports and inline JSON fields are credentials anywhere in a line", 
     assert.equal(containsLikelySecret(text), true, text);
 });
 
+test("PowerShell and cmd assignments are credentials", () => {
+  for (const text of [
+    '$env:DB_PASSWORD = "hunter2"',
+    "$env:DB_PASSWORD='hunter2'",
+    '${env:DB_PASSWORD} = "hunter2"',
+    '[string]$password = "hunter2"',
+    "$env:DB_PASSWORD = 123456",
+    'The run used `$env:API_KEY = "abc"; pnpm test` before stopping.',
+    JSON.stringify({ command: '$env:API_KEY = "abc"' }),
+    "set DB_PASSWORD=hunter2",
+    'set "DB_PASSWORD=hunter2"',
+    "- `SET DB_PASSWORD=hunter2`",
+    "1. set DB_PASSWORD=hunter2",
+    "C:\\work> set DB_PASSWORD=hunter2",
+    "cd app && set DB_PASSWORD=hunter2&& pnpm test",
+    "cmd /c set DB_PASSWORD=hunter2",
+    JSON.stringify({ command: 'set "API_KEY=abc"' }),
+    "setx DB_PASSWORD hunter2",
+    'setx /M DB_PASSWORD "hunter2"',
+    "setx.exe DB_PASSWORD hunter2",
+    "setx DB_PASSWORD hunter2 >nul",
+    "setx DB_PASSWORD hunter2 > nul 2>&1",
+    "setx DB_PASSWORD hunter2 2>nul",
+    "setx DB_PASSWORD hunter2 # note",
+    "setx DB_PASSWORD 'hunter two'",
+    "Run `setx DB_PASSWORD hunter2` before the build.",
+    JSON.stringify({ command: 'setx DB_PASSWORD "hunter2"' }),
+    "@set DB_PASSWORD=hunter2",
+    "call set DB_PASSWORD=hunter2",
+    "set DB_PASSWORD=%PREFIX%hunter2",
+    '$cfg.password = "hunter2"',
+    '$password = ConvertTo-SecureString "hunter2" -AsPlainText -Force',
+    '[Environment]::SetEnvironmentVariable("API_KEY", "abc", "User")',
+  ])
+    assert.equal(containsLikelySecret(text), true, text);
+
+  for (const text of [
+    '$env:DB_PASSWORD = "[REDACTED]"',
+    "$env:DB_PASSWORD = '***'",
+    '$env:DB_PASSWORD = ""',
+    JSON.stringify({ command: '$env:API_KEY = "***"' }),
+    JSON.stringify({ command: '$env:API_KEY = ""' }),
+    "$token = Get-Token",
+    "$token = $env:GITHUB_TOKEN",
+    '$token = "$env:GITHUB_TOKEN"',
+    '$env:MAX_TOKENS = "8192"',
+    "set DB_PASSWORD=***",
+    'set "DB_PASSWORD=[REDACTED]"',
+    "set DB_PASSWORD=",
+    "set DB_PASSWORD=%SAVED_PASSWORD%",
+    "set MAX_TOKENS=8192",
+    "Set password rules in the settings file.",
+    "setx DB_PASSWORD ***",
+    "Use `setx DB_PASSWORD` to save it.",
+    "- setx API_KEY and restart the shell",
+    "setx token support was added",
+    "- `setx API_KEY <value>`",
+    "setx API_KEY $env:API_KEY",
+    'setx DB_PASSWORD "***"',
+    JSON.stringify({ command: 'setx DB_PASSWORD "***"' }),
+    "- set password=true in the config",
+    "set DB_PASSWORD=%~1",
+    "set DB_PASSWORD=!SAVED!",
+    "set DB_PASSWORD=<value>",
+    'Example: `$env:API_KEY = "<your key>"`',
+    '$password = "$($env:DB_PASSWORD)"',
+    '$tokenPath = "C:\\x.txt"',
+    "$tokenIndex = 0",
+    "$passwordRequired = 1",
+  ])
+    assert.equal(containsLikelySecret(text), false, text);
+});
+
 test("a credential after a redaction marker and an escaped quote is still a credential", () => {
   for (const marker of ["***", "redacted", "[REDACTED]"]) {
     const fields = { password: `${marker}"abc` };
@@ -238,6 +311,7 @@ test("URL credentials are recognized only after a valid scheme", () => {
     "postgres://deploy:hunter2@db.example.test/app",
     "git+ssh://deploy:hunter2@example.test/repo.git",
     "HTTPS://deploy:hunter2@example.test",
+    "redis://:hunter2@cache.example.test:6379",
     "1.https://deploy:hunter2@example.test",
     "see(https://deploy:hunter2@example.test)",
   ])
@@ -246,23 +320,32 @@ test("URL credentials are recognized only after a valid scheme", () => {
     "://deploy:hunter2@example.test",
     "1://deploy:hunter2@example.test",
     "https://example.test:8080/@scope",
+    "redis://:***@cache.example.test",
+    "redis://:[REDACTED]@cache.example.test",
+    "redis://:%REDIS_PASSWORD%@cache.example.test",
+    "postgres://deploy:${DB_PASSWORD}@db.example.test",
   ])
     assert.equal(containsLikelySecret(text), false, text);
 });
 
-for (const { unit, suffix = "" } of [
+for (const { prefix = "", unit, suffix = "" } of [
+  { prefix: "| a |", unit: " " },
+  { prefix: "| a |", unit: " ", suffix: "x" },
   { unit: "\\" },
   { unit: "a." },
   { unit: "a-" },
   { unit: "a://" },
   { unit: 'export API_KEY=***\\" ' },
   { unit: 'export API_KEY="***" ' },
+  { unit: "$env:" },
+  { unit: "set " },
+  { unit: " ", suffix: "set x" },
   { unit: "max_", suffix: "password=***" },
   { unit: "max_", suffix: "session_tokens=abc" },
 ])
-  test(`scan time grows linearly with repeated ${JSON.stringify(unit)} before ${JSON.stringify(suffix)}`, () => {
+  test(`scan time grows linearly after ${JSON.stringify(prefix)} with repeated ${JSON.stringify(unit)} before ${JSON.stringify(suffix)}`, () => {
     const fastest = (length: number): number => {
-      const text = repeat(unit, length / unit.length) + suffix;
+      const text = prefix + repeat(unit, length / unit.length) + suffix;
       return Math.min(
         ...Array.from({ length: 5 }, () => {
           const start = performance.now();

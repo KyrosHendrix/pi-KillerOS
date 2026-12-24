@@ -101,6 +101,46 @@ test("Personal instruction imports remain inside Pi's agent directory and reject
   });
 }, 120_000);
 
+test("Personal instruction imports reject credential files and credential text", function* (t) {
+  yield* run(t, options, function* (pi) {
+    const { local, personal } = filesOf(pi);
+    const shared = yield* promptFor(pi);
+    const settings = path.join(pi.agent, "import-fixture.json");
+    writeFileSync(settings, `{"note":"${personalMarker}"}\n`);
+    writeFileSync(local, `@${settings}\n`);
+    assert.equal(yield* promptFor(pi), shared);
+
+    writeFileSync(local, `@${personal}\n`);
+    yield* pi.notices();
+    for (const content of [
+      `${personalMarker}\npassword: ${"hunter2"}\n`,
+      `\uFEFFpassword: ${"hunter2"}\n`,
+      Buffer.from(`\uFEFFpassword: ${"hunter2"}\n`, "utf16le"),
+    ]) {
+      writeFileSync(personal, content);
+      assert.equal(yield* promptFor(pi), shared);
+    }
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message: `Personal instructions were not loaded from ${personal}. Import an unlinked UTF-8 .md file of up to 32 KiB inside Pi's agent directory, without text that looks like a credential.`,
+        type: "warning",
+      },
+    ]);
+    writeFileSync(local, `@\u202E${"a".repeat(300)}.md\n`);
+    assert.equal(yield* promptFor(pi), shared);
+    assert.match(
+      String((yield* pi.notices())[0]?.message),
+      /^Personal instructions were not loaded from a{199}…\. /u,
+    );
+    writeFileSync(local, `@${personal}\n`);
+    writeFileSync(personal, `\uFEFF${personalMarker}\n`);
+    assert.equal(
+      yield* promptFor(pi),
+      withInstructions(shared, `${personalMarker}\n`),
+    );
+  });
+});
+
 test("Personal instruction truncation preserves valid UTF-8", function* (t) {
   yield* run(t, options, function* (pi) {
     const shared = yield* promptFor(pi);
