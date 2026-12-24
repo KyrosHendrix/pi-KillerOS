@@ -26,6 +26,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - `/goal` no longer loses active time when Pi closes unexpectedly or you return to the goal through the session tree.
 - When compaction ends or fails while a goal is already active, the non-TUI notice now says "Compaction ended. Goal continues." instead of "Goal resumed".
 - Automatic compaction no longer stops working when the conversation is still above your threshold after a compaction. It compacts again once context grows by 10% of the context window.
+- KillerOS settings no longer get stuck after a crash or power loss during a save. Before, if Windows gave the old process ID to another program or the lock file was damaged, each change waited 10 seconds and then failed. A damaged lock, or one left by an earlier version whose process ID is in use again, now clears by itself after a minute.
 - Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS shows a warning and skips the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
 - Security: `/handoff` now also stops when the summary sets a password or key with PowerShell, `set` or `setx`, or contains a connection URL with a password but no username.
 - `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.

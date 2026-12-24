@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import * as Effect from "effect/Effect";
 import { test, wait } from "./support/EffectTest.ts";
 import { has, record, type Json } from "./support/JsonRecord.ts";
-import { nodeExecutable } from "./support/NodeRuntime.ts";
 import {
   cliPath,
   isolatedArguments,
@@ -94,13 +94,10 @@ const settings = (pi: ScenarioPi) =>
   );
 const sidecars = (pi: ScenarioPi) =>
   readdirSync(pi.agent).filter((name) => /^killeros\.json./u.test(name));
+const lockSidecars = (pi: ScenarioPi) =>
+  sidecars(pi).filter((name) => !name.endsWith(".held"));
 
-const exitedPid = (): number => {
-  const child = spawnSync(nodeExecutable(), ["-e", ""], { timeout: 15_000 });
-  has(child, { status: 0, signal: null });
-  assert.throws(() => process.kill(child.pid, 0), { code: "ESRCH" });
-  return child.pid;
-};
+const neverAssignedPid = 2_147_483_647;
 
 class Writer {
   readonly rpc: PiRpcProcess;
@@ -232,7 +229,7 @@ test("An exited settings writer does not leave the settings lock stuck", functio
       const abandoned = assert.rejects(writer.save("off"));
       yield* writer.report("held");
       assert.equal(lockOwner(pi), writer.rpc.pid);
-      assert.deepEqual(sidecars(pi), ["killeros.json.lock"]);
+      assert.deepEqual(lockSidecars(pi), ["killeros.json.lock"]);
       assert.deepEqual(settings(pi), killeros);
       yield* writer.kill();
       yield* wait(abandoned);
@@ -249,9 +246,85 @@ test("An exited settings writer does not leave the settings lock stuck", functio
   });
 });
 
+test("A settings lock left by a crash does not block saving when another process gets its PID", function* (t) {
+  yield* run(t, { killeros }, function* (pi) {
+    yield* withWriters(pi, ["read", undefined], function* (writer, survivor) {
+      const abandoned = assert.rejects(writer.save("off"));
+      yield* writer.report("held");
+      yield* writer.kill();
+      yield* wait(abandoned);
+      const lock = record(JSON.parse(readFileSync(lockFile(pi), "utf8")));
+      const heldFile = `${lockFile(pi)}.${writer.rpc.pid}.${String(lock.heldId)}.held`;
+      renameSync(
+        heldFile,
+        heldFile.replace(`.${writer.rpc.pid}.`, `.${process.pid}.`),
+      );
+      writeFileSync(
+        lockFile(pi),
+        JSON.stringify({ ...lock, pid: process.pid }),
+      );
+      yield* wait(survivor.save("70"));
+      assert.deepEqual(settings(pi), {
+        ...saved,
+        autoCompaction: { enabled: true, percentRemaining: 70 },
+      });
+      assert.deepEqual(sidecars(pi), []);
+    });
+  });
+});
+
+const leftoverLocks = [
+  {
+    name: "An old settings lock from an earlier version does not block saving when another process has its PID",
+    content: JSON.stringify({ pid: process.pid }),
+    age: 3_600_000,
+  },
+  {
+    name: "A settings lock dated in the future does not block saving",
+    content: JSON.stringify({ pid: process.pid }),
+    age: -3_600_000,
+  },
+  {
+    name: "An old settings lock with unreadable content does not block saving",
+    content: "\0".repeat(16),
+    age: 3_600_000,
+  },
+];
+
+for (const { name, content, age } of leftoverLocks)
+  test(name, function* (t) {
+    yield* run(t, { killeros }, function* (pi) {
+      writeFileSync(lockFile(pi), content);
+      const writtenAt = new Date(Date.now() - age);
+      utimesSync(lockFile(pi), writtenAt, writtenAt);
+      yield* withWriters(pi, [undefined], function* (writer) {
+        yield* wait(writer.save("70"));
+        assert.deepEqual(settings(pi), {
+          ...saved,
+          autoCompaction: { enabled: true, percentRemaining: 70 },
+        });
+        assert.deepEqual(sidecars(pi), []);
+      });
+    });
+  });
+
+test("The next save removes files left by a settings writer that exited before getting the lock", function* (t) {
+  yield* run(t, { killeros }, function* (pi) {
+    yield* withWriters(pi, ["link", undefined], function* (writer, survivor) {
+      const abandoned = assert.rejects(writer.save("off"));
+      yield* writer.report("held");
+      yield* writer.kill();
+      yield* wait(abandoned);
+      assert.equal(sidecars(pi).length, 2);
+      yield* wait(survivor.save("70"));
+      assert.deepEqual(sidecars(pi), []);
+    });
+  });
+});
+
 test("Settings writers recover after another process exits while recovering a dead lock", function* (t) {
   yield* run(t, { killeros }, function* (pi) {
-    writeFileSync(lockFile(pi), JSON.stringify({ pid: exitedPid() }));
+    writeFileSync(lockFile(pi), JSON.stringify({ pid: neverAssignedPid }));
     mkdirSync(`${lockFile(pi)}.recovery`);
     yield* withWriters(
       pi,
@@ -266,13 +339,7 @@ test("Settings writers recover after another process exits while recovering a de
           ...saved,
           autoCompaction: { enabled: false, percentRemaining: 70 },
         });
-        assert.deepEqual(
-          sidecars(pi).filter(
-            (name) =>
-              !name.startsWith(`killeros.json.lock.${crashing.rpc.pid}.`),
-          ),
-          [],
-        );
+        assert.deepEqual(sidecars(pi), []);
       },
     );
   });
@@ -311,22 +378,21 @@ test("Concurrent settings writers preserve every successful write", function* (t
 
 test("Stale observers cannot remove a new settings lock", function* (t) {
   yield* run(t, { killeros }, function* (pi) {
-    const deadPid = exitedPid();
-    writeFileSync(lockFile(pi), JSON.stringify({ pid: deadPid }));
+    writeFileSync(lockFile(pi), JSON.stringify({ pid: neverAssignedPid }));
     yield* withWriters(
       pi,
       ["observe", "read"],
       function* (observer, replacement) {
         const locked = () => {
           assert.equal(lockOwner(pi), replacement.rpc.pid);
-          const [lock, waiting, ...others] = sidecars(pi);
+          const [lock, waiting, ...others] = lockSidecars(pi);
           assert.equal(lock, "killeros.json.lock");
           assert.ok(waiting?.startsWith(`${lock}.${observer.rpc.pid}.`));
           assert.deepEqual(others, []);
         };
         const observed = observer.save("off");
-        has(yield* observer.report("held"), { target: deadPid });
-        assert.equal(lockOwner(pi), deadPid);
+        has(yield* observer.report("held"), { target: neverAssignedPid });
+        assert.equal(lockOwner(pi), neverAssignedPid);
         const replaced = replacement.save("70");
         yield* replacement.report("held");
         locked();
