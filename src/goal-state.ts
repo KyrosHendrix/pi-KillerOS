@@ -395,13 +395,10 @@ const hashFileEffect = Effect.fnUntraced(function* (
   return hash.digest("hex");
 });
 
-const captureGoalFileBaselineEffect = Effect.fnUntraced(function* (
+const inspectGoalFileEffect = Effect.fnUntraced(function* (
   filePath: string,
-): Effect.fn.Return<
-  GoalFileBaseline,
-  GoalDeliverableChangedError | GoalFileError
-> {
-  const inspected = yield* Effect.tryPromise({
+): Effect.fn.Return<BigIntStats | undefined, GoalFileError> {
+  return yield* Effect.tryPromise({
     try: () => lstat(filePath, { bigint: true }),
     catch: goalFileError,
   }).pipe(
@@ -411,6 +408,15 @@ const captureGoalFileBaselineEffect = Effect.fnUntraced(function* (
         : Effect.fail(error),
     ),
   );
+});
+
+const captureGoalFileBaselineEffect = Effect.fnUntraced(function* (
+  filePath: string,
+  inspected: BigIntStats | undefined,
+): Effect.fn.Return<
+  GoalFileBaseline,
+  GoalDeliverableChangedError | GoalFileError
+> {
   if (inspected === undefined) return { exists: false };
   const size = Number(inspected.size);
   const baseline = {
@@ -442,22 +448,6 @@ const captureGoalFileBaselineEffect = Effect.fnUntraced(function* (
   );
 });
 
-const isRegularFileEffect = Effect.fnUntraced(function* (
-  filePath: string,
-): Effect.fn.Return<boolean, GoalFileError> {
-  return yield* Effect.tryPromise({
-    try: () => lstat(filePath),
-    catch: goalFileError,
-  }).pipe(
-    Effect.map((stats) => stats.isFile()),
-    Effect.catchTag("GoalFileError", (error) =>
-      hasErrorCode(error.cause, "ENOENT")
-        ? Effect.succeed(false)
-        : Effect.fail(error),
-    ),
-  );
-});
-
 const GOAL_URL_PATTERN = /(?:https?|file):\/\/[^\s"'`]+/giu;
 const GOAL_QUOTED_PATTERN = /`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'/gu;
 const GOAL_ABSOLUTE_PATTERN =
@@ -470,14 +460,10 @@ const GOAL_RELATIVE_FILE_PATTERN =
 const GOAL_DESTINATION_PATTERN =
   /\b(?:create|write|save|generate)\b[^\r\n]{0,160}?\b(?:file|document|markdown|report|spreadsheet|presentation|image)\b\s+(?:to|at|as|destination(?:\s+is)?|output(?:\s+(?:to|at))?)\b\s*(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([A-Za-z]:\\[^\s,;]+|\/[^\s,;]+))/giu;
 const GOAL_DIRECT_PATTERN =
-  /\b(?<verb>create|update|edit|fix|refactor|migrate)\s+(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/giu;
+  /\b(?:create|update|edit|fix|refactor|migrate)\s+(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/giu;
 
 function quotedText(match: RegExpExecArray): string | undefined {
   return match[1] ?? match[2] ?? match[3];
-}
-
-function directGoalText(match: RegExpExecArray): string | undefined {
-  return match[2] ?? match[3] ?? match[4];
 }
 
 function isQuotedGoalFileMention(raw: string): boolean {
@@ -599,12 +585,12 @@ export const inferGoalVerificationEffect = Effect.fn(
     });
   }
   for (const match of objective.matchAll(GOAL_DIRECT_PATTERN)) {
-    const quoted = directGoalText(match);
+    const quoted = quotedText(match);
     if (quoted !== undefined)
       candidates.push({
         raw: quoted,
         quoted: true,
-        mayBeMissing: match.groups?.verb?.toLowerCase() === "create",
+        mayBeMissing: /^create/iu.test(match[0]),
       });
   }
   const operands = new Set<string>();
@@ -641,9 +627,9 @@ export const inferGoalVerificationEffect = Effect.fn(
     return undefined;
   const { filePath } = target;
   const baseline = yield* Effect.gen(function* () {
-    if (!target.mayBeMissing && !(yield* isRegularFileEffect(filePath)))
-      return undefined;
-    return yield* captureGoalFileBaselineEffect(filePath);
+    const inspected = yield* inspectGoalFileEffect(filePath);
+    if (!target.mayBeMissing && !inspected?.isFile()) return undefined;
+    return yield* captureGoalFileBaselineEffect(filePath, inspected);
   }).pipe(
     Effect.catchTag("GoalFileError", ({ message, cause }) =>
       Effect.fail(
@@ -684,7 +670,10 @@ export const verifyGoalDeliverableEffect = Effect.fn(
     }
     return;
   }
-  const current = yield* captureGoalFileBaselineEffect(verification.path).pipe(
+  const current = yield* inspectGoalFileEffect(verification.path).pipe(
+    Effect.flatMap((inspected) =>
+      captureGoalFileBaselineEffect(verification.path, inspected),
+    ),
     Effect.catchTag("GoalFileError", () =>
       Effect.fail(new GoalVerificationError({ message: cannotVerifyMessage })),
     ),
