@@ -420,6 +420,7 @@ for (const [ending, last] of [
         settings: {
           ...settings,
           retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+          shellPath: process.execPath,
         },
         extension,
         tools: `${goalTool},fixture_tool`,
