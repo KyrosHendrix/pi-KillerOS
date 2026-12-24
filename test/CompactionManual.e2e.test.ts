@@ -364,6 +364,20 @@ test("Cancelled manual compaction leaves the goal marked until the user pauses i
   });
 }, 240_000);
 
+test("A goal the user stopped stays paused through a later manual compaction", function* (t) {
+  yield* run(t, options, function* (pi) {
+    const before = yield* startHeldGoal(pi, "Stay stopped after /compact.");
+    yield* pi.command("abort");
+    yield* pi.settled(before);
+    has(pi.goal(), marked);
+    yield* Effect.sleep(2_100);
+    yield* compactWhileIdle(pi, 1, "The stopped goal remains paused.");
+    yield* Effect.sleep(500);
+    has(pi.goal(), { ...unmarked, turns: 1 });
+    pi.counts({ requests: 2, goalMessages: 1, compactions: 1 });
+  });
+}, 120_000);
+
 test("A failed manual summary leaves the marked goal paused", function* (t) {
   yield* run(t, { ...options, held: [1] }, function* (pi) {
     const before = yield* startHeldGoal(

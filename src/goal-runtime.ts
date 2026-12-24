@@ -992,6 +992,18 @@ export function isSavedSession(ctx: ExtensionContext): boolean {
   );
 }
 
+export const dropManualRecoveryEffect = Effect.fnUntraced(function* (
+  pi: ExtensionAPI,
+  runtime: GoalRuntime,
+  current: Extract<GoalState, { status: "paused" }>,
+): Effect.fn.Return<void> {
+  const now = yield* Clock.currentTimeMillis;
+  const checkpoint = checkpointWithoutManualRecovery(current, now);
+  yield* persistGoalStateEffect(pi, runtime, "checkpoint", checkpoint).pipe(
+    Effect.catchCause(() => holdUnsavedGoalEffect(pi, runtime, checkpoint)),
+  );
+});
+
 const beforeAgentStartEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
@@ -1011,11 +1023,7 @@ const beforeAgentStartEffect = Effect.fnUntraced(function* (
       startsFromContinuation(event)
     )
       return;
-    const now = yield* Clock.currentTimeMillis;
-    const checkpoint = checkpointWithoutManualRecovery(current, now);
-    yield* persistGoalStateEffect(pi, runtime, "checkpoint", checkpoint).pipe(
-      Effect.catchCause(() => holdUnsavedGoalEffect(pi, runtime, checkpoint)),
-    );
+    yield* dropManualRecoveryEffect(pi, runtime, current);
     return;
   }
   if (current.status === "blocked") {
