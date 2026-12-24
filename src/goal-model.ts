@@ -38,6 +38,7 @@ export type GoalTurnDecision =
       turn: number;
       evidence: string;
       verification: "file" | "model-reported";
+      files?: readonly string[];
     };
 
 export type GoalPendingDecision = Extract<
@@ -52,21 +53,6 @@ export interface GoalBlockerAudit {
   evidence?: string;
 }
 
-export type GoalFileBaseline =
-  | { exists: false }
-  | {
-      exists: true;
-      size: number;
-      mtimeMs: number;
-      contentHash?: string | null;
-    };
-
-export interface GoalFileVerification {
-  kind: "file";
-  path: string;
-  baseline: GoalFileBaseline;
-}
-
 export interface GoalStateCommon {
   version: 1;
   revision: number;
@@ -77,7 +63,6 @@ export interface GoalStateCommon {
   turns: number;
   blockedAuditStartTurn: number;
   baselineTokens: number;
-  verification?: GoalFileVerification;
   maxTurns?: number;
   turnPhase?: GoalTurnPhase;
   turnDecision?: GoalPendingDecision;

@@ -669,11 +669,14 @@ test("the goal tool rejects malformed decisions before execution", function* (t)
 test("goal decisions run one at a time and accept only the first", function* (t) {
   yield* run(t, { settings, probeFirst: true }, function* (pi) {
     const target = path.join(pi.project, "deliverable.md");
-    writeFileSync(target, "Original");
     pi.provider.enqueue(
       {
         ...calls(
-          { status: "complete", evidence: "First decision" },
+          {
+            status: "complete",
+            evidence: "First decision",
+            files: ["deliverable.md"],
+          },
           {
             status: "continue",
             evidence: "Second decision",
@@ -684,7 +687,7 @@ test("goal decisions run one at a time and accept only the first", function* (t)
       },
       done,
     );
-    pi.plan({ heldFiles: [{ path: target, call: 2 }] });
+    pi.plan({ heldFiles: [{ path: target, call: 1 }] });
     const before = yield* pi.prompt(`/goal Create the file at \`${target}\``);
     yield* pi.event("held", { token: "file-0" });
     yield* Effect.sleep(200);
@@ -1035,74 +1038,6 @@ test("a stale confirmation cannot overwrite a newer goal, a cleared goal, or idl
     pi.counts({ requests: 4 });
   });
 }, 120_000);
-
-test("pending goal file inference respects newer commands and committed navigation", function* (t) {
-  yield* run(t, { settings, probeFirst: true }, function* (pi) {
-    const targets = Array.from({ length: 6 }, (_, index) =>
-      path.join(pi.project, `held-${index}.txt`),
-    );
-    for (const target of targets)
-      writeFileSync(target, "Original file baseline\n");
-    pi.plan({
-      heldFiles: targets.map((target) => ({ path: target, call: 1 })),
-    });
-    for (const [index, command] of (
-      ["start", "clear", "replace", "edit", "navigate", "cancelled"] as const
-    ).entries()) {
-      yield* pi.newSession();
-      const objective = `${command === "edit" ? "edit " : ""}Fix \`${targets[index]}\``;
-      const replaces = command === "replace" || command === "edit";
-      if (replaces) yield* ask(pi, "/goal Original objective", done);
-      if (index >= 4) yield* ask(pi, "Create navigation history", done);
-      if (index >= 4) yield* ask(pi, "Advance beyond the first answer", done);
-      const change = Effect.gen(function* () {
-        yield* pi.event("held", { token: `file-${index}` });
-        if (index < 4) {
-          pi.provider.enqueue(done);
-          const before = pi.cursor();
-          yield* replaces
-            ? pi.confirm("/goal Newer objective")
-            : pi.prompt("/goal Newer objective");
-          yield* pi.settled(before);
-          if (command === "clear") yield* pi.prompt("/goal clear");
-        } else {
-          if (command === "cancelled") yield* pi.prompt("/probe-cancel tree");
-          const answer = savedEntries(pi.sessionFile).find(
-            (entry) => record(entry.message ?? {}).role === "assistant",
-          );
-          yield* pi.prompt(`/probe-navigate ${String(answer?.id)}`);
-          yield* pi.event("navigation_result", {
-            cancelled: command === "cancelled",
-          });
-        }
-        const goals = pi.goals();
-        if (command === "cancelled") pi.provider.enqueue(done);
-        pi.release(`file-${index}`);
-        return goals;
-      });
-      const before = pi.cursor();
-      let goals = pi.goals();
-      const remember = Effect.map(change, (saved) => {
-        goals = saved;
-      });
-      if (command === "replace")
-        yield* pi.confirm(`/goal ${objective}`, remember);
-      else {
-        const pending = pi.background("prompt", {
-          message: `/goal ${objective}`,
-        });
-        yield* remember;
-        assert.equal(yield* wait(pending), undefined);
-      }
-      if (command === "cancelled") {
-        yield* pi.settled(before);
-        assert.deepEqual(pi.goalEvents(), ["set", "turn", "error"]);
-      } else assert.deepEqual(pi.goals(), goals, command);
-      yield* pi.idle();
-    }
-    pi.counts({ requests: 11 });
-  });
-}, 240_000);
 
 test("provider abort reasons are sanitized before manual recovery is marked", function* (t) {
   const reason = "\x1b]2;owned\x07\x1b[31mcompaction\x1b[0m\0 started";

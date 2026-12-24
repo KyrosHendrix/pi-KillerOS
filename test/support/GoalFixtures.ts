@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
 import { record, stringField } from "./JsonRecord.ts";
 import type { GoalState } from "../../src/goal-model.ts";
 
@@ -29,16 +27,6 @@ export function savedGoalEntries(entries: RecordValue[]): SavedGoalEntry[] {
 export function providerBodyIncludes(body: RecordValue, text: string): boolean {
   const raw = JSON.stringify(body);
   return raw.includes(text) || raw.includes(JSON.stringify(text).slice(1, -1));
-}
-
-export function fileBaseline(file: string) {
-  const content = readFileSync(file);
-  return {
-    exists: true,
-    size: content.length,
-    mtimeMs: statSync(file).mtimeMs,
-    contentHash: createHash("sha256").update(content).digest("hex"),
-  };
 }
 
 export function goalState(

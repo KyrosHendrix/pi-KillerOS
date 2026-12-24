@@ -200,8 +200,6 @@ test("handoff transfers latest paused, blocked, and complete goal truth as idle 
     } as const;
     yield* pi.switchTo(pi.seedGoal({ ...paused, lastDecision: progress }));
     yield* pi.prompt(`/goal edit ${edited}`);
-    const deliverablePath = stringField(record(pi.goal().verification), "path");
-    assert.equal(path.basename(deliverablePath), "latest.md");
     const cases: {
       state?: Json;
       focus?: string;
@@ -209,11 +207,10 @@ test("handoff transfers latest paused, blocked, and complete goal truth as idle 
       parts: Parts;
     }[] = [
       {
-        source: { objective: edited, status: "paused", deliverablePath },
+        source: { objective: edited, status: "paused" },
         parts: {
           Objective: edited,
           "Current state": "Saved goal status: paused",
-          "Relevant artifacts": `Saved: ${deliverablePath}`,
         },
       },
       {
@@ -634,6 +631,7 @@ test("handoff rejects summaries that omit or contradict saved goal truth before 
 
 test("handoff rejects summaries that drop the saved decision, deliverable, or focus, then accepts complete ones", function* (t) {
   const deliverable = path.join(repositoryRoot, "release-notes.md");
+  const second = path.join(repositoryRoot, "summary.md");
   const evidence = "Built the parser fix\nand ran its unit check";
   const nextAction = "Publish the parser notes";
   const blockerEvidence = "The registry rejects uploads; restore access";
@@ -641,11 +639,6 @@ test("handoff rejects summaries that drop the saved decision, deliverable, or fo
   const decision = { kind: "continue", turn: 3, evidence, nextAction } as const;
   const progressed = {
     ...paused,
-    verification: {
-      kind: "file",
-      path: deliverable,
-      baseline: { exists: false },
-    },
     lastDecision: decision,
   };
   const blocked = {
@@ -664,9 +657,14 @@ test("handoff rejects summaries that drop the saved decision, deliverable, or fo
     summary({
       Objective: objective,
       "Current state": `Saved goal status: paused\nSaved: ${evidence}`,
-      "Relevant artifacts": `Saved: ${deliverable}`,
       "Exact next action": `Saved: ${nextAction}`,
       ...parts,
+    });
+  const completed = (artifacts: string): string =>
+    summary({
+      Objective: objective,
+      "Current state": "Saved goal status: complete\nSaved: Wrote the notes",
+      "Relevant artifacts": artifacts,
     });
   const blocker = (key: string, reason: string): string =>
     summary({
@@ -694,8 +692,6 @@ test("handoff rejects summaries that drop the saved decision, deliverable, or fo
         lost({ ...next("Saved: Keep going"), Decisions: nextAction }),
         lost(next(`Saved: ${nextAction}suite`)),
         lost(next(`Saved: Do not ${nextAction}`)),
-        lost({ "Relevant artifacts": "Saved: the notes file" }),
-        lost({ "Relevant artifacts": `Saved: ${deliverable}.bak` }),
         [progress(), `${goalLost}${focusLost}`, focus],
         [progress({ Decisions: focus }), `${goalLost}${focusLost}`, focus],
       ],
@@ -710,8 +706,29 @@ test("handoff rejects summaries that drop the saved decision, deliverable, or fo
       rejections: [],
       document: progress({
         ...state(`Evidence:\n\`\`\`text\n${evidence}\n\`\`\``),
-        "Relevant artifacts": `- **Deliverable:** \`${deliverable}\``,
       }),
+    },
+    {
+      goal: {
+        ...counters,
+        status: "complete",
+        result: "Wrote the notes",
+        lastDecision: {
+          kind: "complete",
+          turn: 3,
+          evidence: "Wrote the notes",
+          verification: "file",
+          files: [deliverable, second],
+        },
+      },
+      rejections: [
+        [completed("Saved: the notes file"), goalLost],
+        [completed(`Saved: ${deliverable}`), goalLost],
+        [completed(`Saved: ${deliverable}.bak\nSaved: ${second}`), goalLost],
+      ],
+      document: completed(
+        `- **Deliverable:** \`${deliverable}\`\nSaved: ${second}`,
+      ),
     },
     {
       goal: blocked,

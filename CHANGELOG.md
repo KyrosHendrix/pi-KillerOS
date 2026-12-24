@@ -7,21 +7,20 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 ### Changed
 
 - The file that starts KillerOS is now `src/index.ts` instead of `Killeros.ts`. If you turned KillerOS on or off with `pi config`, check it again after you update: KillerOS can turn back on if you disabled it, or stop loading if you enabled it only for one project. If your own code names `Killeros.ts`, use the new path.
+- Goals no longer guess a file from the words in your objective. Before, a wrong guess could keep a finished goal from completing, or let one complete without its file. Now the agent names the files it wrote when it completes the goal, and KillerOS checks that each one exists and was written since you set the goal. A goal paused or blocked by a wrong guess can complete after you update.
+- A completed goal now shows `Goal completed (file proof)` or `Goal completed (model-reported)`, and `/goal` lists the checked files. If you asked for a file and see `model-reported`, KillerOS did not check any file, so open it yourself.
+- KillerOS no longer keeps a goal from completing when a file named in your objective is missing or unchanged, unless the agent lists that file as finished.
 
 ### Fixed
 
 - `/compact` no longer leaves a goal showing as active with nothing running when the agent has already recorded that turn's progress. The next goal turn now starts.
 - `/goal resume` during a compaction now starts the goal's next turn when the compaction ends, even if the compaction fails or is cancelled.
-- `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you run `/compact` while an edit waits, the goal continues with the new objective after the compaction. If you send two edits, the newest one applies. If a second edit arrives right as `/compact` pauses the goal, the goal still continues after compaction. A waiting edit also blocks a queued request from continuing the old objective first, and stops reading the deliverable file if the goal has already finished or become blocked. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
+- `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you run `/compact` while an edit waits, the goal continues with the new objective after the compaction. If you send two edits, the newest one applies. If a second edit arrives right as `/compact` pauses the goal, the goal still continues after compaction. A waiting edit also blocks a queued request from continuing the old objective first. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
 - When compaction ends or fails while a goal is already active, the non-TUI notice now says "Compaction ended. Goal continues." instead of "Goal resumed".
 - Automatic compaction no longer stops working when the conversation is still above your threshold after a compaction. It compacts again once context grows by 10% of the context window.
 - Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS shows a warning and skips the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
 - Security: `/handoff` now also stops when the summary sets a password or key with PowerShell, `set` or `setx`, or contains a connection URL with a password but no username.
 - `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.
-- A goal such as ``/goal Fix `auth.login` `` can now complete. After "fix", "edit", "update", "refactor" or "migrate", KillerOS treats quoted text as the goal's file only when that file already exists. If the agent may create it, write "create or update". "Create" with a folder, branch, tag or code name such as `auth.login` can also complete.
-- A goal that names both code and a file, such as ``Fix `auth.login` and create `report.md` ``, now cannot complete until the file exists. Before, KillerOS did not check the file.
-- `/goal edit` no longer ignores changes the agent already made when the new objective names the same file.
-- `/goal` now stops with an error when another program has locked the goal's file. Before, the goal started but could never complete. Close the program, then run `/goal` again.
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.
 - Alt+Enter now follows your keybinding, such as queueing a follow-up message, instead of always adding a line break.

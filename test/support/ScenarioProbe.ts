@@ -34,8 +34,8 @@ export default function scenarioProbe(pi: ExtensionAPI): void {
     "utf8",
   );
   const inDirectory = (name: string): string => path.join(directory, name);
-  const open = fsp.open.bind(fsp);
-  const opened = new Map<string, number>();
+  const lstat = fsp.lstat.bind(fsp);
+  const inspected = new Map<string, number>();
   const append = fs.appendFileSync.bind(fs);
   const armed = new Set<string>();
   let goalWrites = 0;
@@ -85,17 +85,18 @@ export default function scenarioProbe(pi: ExtensionAPI): void {
     }
     append(file, data, options);
   };
-  fsp.open = async (...args: Parameters<typeof open>) => {
+  const holdingLstat = async (...args: Parameters<typeof lstat>) => {
     const { heldFiles = [] } = plan();
     const sought = path.resolve(String(args[0])).toLowerCase();
     const index = heldFiles.findIndex(
       (held) => path.resolve(held.path).toLowerCase() === sought,
     );
-    const call = (opened.get(sought) ?? 0) + 1;
-    opened.set(sought, call);
+    const call = (inspected.get(sought) ?? 0) + 1;
+    inspected.set(sought, call);
     if (heldFiles[index]?.call === call) await released(`file-${index}`);
-    return open(...args);
+    return lstat(...args);
   };
+  Object.assign(fsp, { lstat: holdingLstat });
   syncBuiltinESMExports();
   const goalTool = (): boolean =>
     pi.getActiveTools().includes("killeros_goal_update");
@@ -290,7 +291,7 @@ export default function scenarioProbe(pi: ExtensionAPI): void {
   pi.on("session_shutdown", ({ reason }) => {
     stopListening();
     fs.appendFileSync = append;
-    fsp.open = open;
+    fsp.lstat = lstat;
     syncBuiltinESMExports();
     report("session_shutdown", { reason });
   });

@@ -1,20 +1,15 @@
 import assert from "node:assert/strict";
 import {
-  closeSync,
   mkdirSync,
-  openSync,
-  renameSync,
   rmSync,
   symlinkSync,
-  truncateSync,
   utimesSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import path from "node:path";
 import * as Effect from "effect/Effect";
 import { test, wait } from "./support/EffectTest.ts";
-import { fileBaseline, goalState } from "./support/GoalFixtures.ts";
+import { goalState } from "./support/GoalFixtures.ts";
 import { has, record, type Json } from "./support/JsonRecord.ts";
 import { decide, say, type ProviderReply } from "./support/LocalProvider.ts";
 import {
@@ -24,20 +19,21 @@ import {
 } from "./support/ScenarioPi.ts";
 
 const run = scenarioRunner("killeros-goal-verification-");
-const evidence = "Verified the deliverable";
+const evidence = "Checked the deliverable";
 const complete = decide({ status: "complete", evidence });
 const done = say("The request is finished.");
 const settings = { compaction: { enabled: false } };
-const largeSize = 64 * 1024 * 1024 + 1;
 
 const after = (
   reply: ProviderReply,
   beforeResponse: () => void,
 ): ProviderReply => ({ ...reply, beforeResponse });
-const notRegular = (file: string): string =>
-  `Goal deliverable is not a regular file at the required path: ${file}`;
-const unchanged = (file: string): string =>
-  `Goal deliverable has not changed since the goal started: ${file}`;
+const completeWith = (...files: string[]): ProviderReply =>
+  decide({ status: "complete", evidence, files });
+const unavailable = (file: string): string =>
+  `No regular file could be checked at ${file}`;
+const unwritten = (file: string): string =>
+  `The file has not been written since the goal was set: ${file}`;
 
 const attempt = Effect.fnUntraced(function* (
   pi: ScenarioPi,
@@ -73,103 +69,14 @@ const cancelVerification = Effect.fnUntraced(function* (
   });
 });
 
-test("baseline capture rejects a file swapped between inspection and open", function* (t) {
-  yield* run(t, { settings, probeFirst: true }, function* (pi) {
-    const requested = path.join(pi.project, "requested.md");
-    const replacement = path.join(pi.project, "replacement.md");
-    const timestamp = new Date("2026-01-01T00:00:00.000Z");
-    for (const file of [requested, replacement]) {
-      writeFileSync(file, "original");
-      utimesSync(file, timestamp, timestamp);
-    }
-    yield* holding(pi, requested, 1);
-    const starting = pi.background("prompt", {
-      message: `/goal Create the file at \`${requested}\``,
-    });
-    yield* pi.event("held", { token: "file-0" });
-    renameSync(requested, path.join(pi.project, "original.md"));
-    renameSync(replacement, requested);
-    pi.release("file-0");
-    assert.equal(yield* wait(starting), undefined);
-    assert.deepEqual(yield* pi.notices(), [
-      {
-        message:
-          "Goal could not be started: Goal deliverable changed while it was being inspected",
-        type: "error",
-      },
-    ]);
-    assert.deepEqual(pi.goals(), []);
-    yield* pi.idle();
-    pi.counts({ requests: 0 });
-  });
-}, 120_000);
-
-test("a goal whose file cannot be read is not started", function* (t) {
-  const extension = `import { existsSync } from "node:fs";
-import fsp from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
-const open = fsp.open.bind(fsp);
-fsp.open = async (file, ...rest) => {
-  if (String(file).endsWith("locked.md") && existsSync(file + ".lock"))
-    throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
-  return open(file, ...rest);
-};
-syncBuiltinESMExports();
-export default function () {}`;
-  yield* run(t, { settings, extension }, function* (pi) {
-    const target = path.join(pi.project, "locked.md");
-    writeFileSync(target, "original");
-    writeFileSync(`${target}.lock`, "");
-    yield* pi.prompt("/goal Update `locked.md`");
-    assert.deepEqual(yield* pi.notices(), [
-      {
-        message: `Goal could not be started: The goal's file could not be read: ${target}. Close any program that is using it or check its permissions, then try again. EBUSY: resource busy or locked`,
-        type: "error",
-      },
-    ]);
-    assert.deepEqual(pi.goals(), []);
-    pi.counts({ requests: 0 });
-    rmSync(`${target}.lock`);
-    yield* attempt(
-      pi,
-      "/goal Update `locked.md`",
-      after(complete, () => writeFileSync(target, "changed")),
-    );
-    assert.equal(pi.goal().status, "complete");
-    assert.equal(record(pi.goal().lastDecision).verification, "file");
-  });
-}, 120_000);
-
-test("quoted text that is not an existing file does not become a deliverable", function* (t) {
-  yield* run(t, { settings }, function* (pi) {
-    mkdirSync(path.join(pi.project, "src/auth"), { recursive: true });
-    for (const objective of [
-      "Fix `auth.login` so sessions survive a restart",
-      "Migrate `react/router` to v7",
-      "Refactor `src/auth`",
-      "Create `src/auth`",
-      "Create `feature/login` branch",
-      "Create `release/1.0` branch",
-      "Create `v1.2.3` tag",
-      "Create `auth.login`",
-      "Create `User.validate()` helper",
-    ]) {
-      yield* attempt(pi, `/goal ${objective}`, complete);
-      const goal = pi.goal();
-      has(goal, { status: "complete", objective });
-      assert.equal(goal.verification, undefined);
-      assert.equal(record(goal.lastDecision).verification, "model-reported");
-    }
-  });
-}, 120_000);
-
-test("a goal cancelled during file verification pauses and completes after resume", function* (t) {
+test("a goal cancelled during the file check pauses and completes after resume", function* (t) {
   yield* run(t, { settings, probeFirst: true }, function* (pi) {
     const target = path.join(pi.project, "target.md");
-    writeFileSync(target, "stale deliverable");
-    yield* holding(pi, target, 2);
+    yield* holding(pi, target, 1);
     pi.provider.enqueue(
-      after(complete, () => writeFileSync(target, "changed during the goal")),
+      after(completeWith("target.md"), () =>
+        writeFileSync(target, "changed during the goal"),
+      ),
     );
     const before = yield* pi.prompt(
       `/goal Write the Markdown file to \`${target}\``,
@@ -177,7 +84,7 @@ test("a goal cancelled during file verification pauses and completes after resum
     yield* cancelVerification(pi, before);
     assert.deepEqual(pi.goalEvents(), ["set", "turn", "error"]);
     has(pi.goal(), { status: "paused", turns: 1, turnDecision: undefined });
-    yield* attempt(pi, "/goal resume", complete);
+    yield* attempt(pi, "/goal resume", completeWith("target.md"));
     assert.deepEqual(pi.goalEvents(), [
       "set",
       "turn",
@@ -191,15 +98,14 @@ test("a goal cancelled during file verification pauses and completes after resum
   });
 }, 120_000);
 
-test("a blocked goal cancelled during file verification stays blocked and completes on retry", function* (t) {
+test("a blocked goal cancelled during the file check stays blocked and completes on retry", function* (t) {
   yield* run(t, { settings, probeFirst: true }, function* (pi) {
     const target = path.join(pi.project, "target.md");
-    writeFileSync(target, "Original blocked deliverable");
     yield* pi.block(`Fix \`${target}\``);
     const blocked = pi.goals();
-    yield* holding(pi, target, 2);
+    yield* holding(pi, target, 1);
     pi.provider.enqueue(
-      after(complete, () =>
+      after(completeWith("target.md"), () =>
         writeFileSync(target, "Changed blocked deliverable"),
       ),
     );
@@ -211,11 +117,11 @@ test("a blocked goal cancelled during file verification stays blocked and comple
     const result = yield* attempt(
       pi,
       "Please finish the blocked goal now.",
-      complete,
+      completeWith("target.md"),
     );
     assert.equal(
       result?.text.split("\n")[0],
-      `Goal verified complete at ${target}: ${evidence}`,
+      `Goal marked complete (file proof: ${target}): ${evidence}`,
     );
     assert.deepEqual(pi.goals().slice(0, -1), blocked);
     has(pi.goal(), {
@@ -229,19 +135,20 @@ test("a blocked goal cancelled during file verification stays blocked and comple
   });
 }, 120_000);
 
-test("tree navigation waits for file verification and then restores the goal of the other branch", function* (t) {
+test("tree navigation waits for the file check and then restores the goal of the other branch", function* (t) {
   yield* run(t, { settings, probeFirst: true }, function* (pi) {
     const file = pi.seedGoal({
       ...goalState(),
       objective: "Goal restored from another branch",
     });
     const target = path.join(pi.project, "target.md");
-    writeFileSync(target, "stale deliverable");
     yield* pi.switchTo(file);
     const restoredId = String(savedEntries(file).at(-1)?.id);
-    yield* holding(pi, target, 2);
+    yield* holding(pi, target, 1);
     pi.provider.enqueue(
-      after(complete, () => writeFileSync(target, "changed during the goal")),
+      after(completeWith("target.md"), () =>
+        writeFileSync(target, "changed during the goal"),
+      ),
       done,
     );
     const before = pi.cursor();
@@ -273,48 +180,49 @@ test("tree navigation waits for file verification and then restores the goal of 
 }, 120_000);
 
 for (const status of ["active", "blocked"] as const)
-  test(`file completion of ${status === "active" ? "an active" : "a blocked"} goal rejects everything but a changed regular file`, function* (t) {
+  test(`file proof of ${status === "active" ? "an active" : "a blocked"} goal accepts only a regular file written since the goal was set`, function* (t) {
     yield* run(t, { settings }, function* (pi) {
       const target = path.join(pi.project, "required.md");
       const sibling = path.join(pi.project, "sibling.md");
-      writeFileSync(target, "stale deliverable");
       writeFileSync(sibling, "wrong destination");
-      const objective = `Write the Markdown file to \`${target}\``;
+      const objective = "Write the release notes";
       if (status === "blocked") yield* pi.block(objective);
       const turns = status === "blocked" ? 3 : 1;
-      const verification = {
-        kind: "file",
-        path: target,
-        baseline: fileBaseline(target),
-      };
       const checked = (prepare: () => void) =>
-        after(complete, () => {
-          has(pi.goal(), { status, turns, verification });
+        after(completeWith("required.md"), () => {
+          has(pi.goal(), { status, turns });
           rmSync(target, { recursive: true, force: true });
           prepare();
         });
+      const dated = (time: Date) => () => {
+        writeFileSync(target, "dated");
+        utimesSync(target, time, time);
+      };
       yield* attempt(
         pi,
         status === "active"
           ? `/goal ${objective}`
           : "Record completion of the blocked goal.",
-        complete,
         checked(() => {}),
         checked(() => mkdirSync(target)),
         checked(() => symlinkSync(sibling, target, "file")),
-        checked(() => writeFileSync(target, "correct destination")),
+        completeWith("sibling.md"),
+        checked(dated(new Date())),
       );
       assert.deepEqual(
         pi
           .toolResults()
           .slice(-5)
-          .map(({ isError, text }) => [isError, text.split("\n")[0]]),
+          .map(({ isError, text }) => [
+            isError,
+            text.split(/ENOENT|\. |\n/u)[0],
+          ]),
         [
-          [true, unchanged(target)],
-          [true, notRegular(target)],
-          [true, notRegular(target)],
-          [true, notRegular(target)],
-          [false, `Goal verified complete at ${target}: ${evidence}`],
+          [true, unavailable(target)],
+          [true, unavailable(target)],
+          [true, unavailable(target)],
+          [true, unwritten(sibling)],
+          [false, `Goal marked complete (file proof: ${target}): ${evidence}`],
         ],
       );
       assert.match(
@@ -325,160 +233,170 @@ for (const status of ["active", "blocked"] as const)
         pi.goalEvents().filter((event) => event === "complete").length,
         1,
       );
-      has(pi.goal(), { status: "complete", turns, verification });
-      assert.equal(record(pi.goal().lastDecision).verification, "file");
+      has(pi.goal(), { status: "complete", turns });
+      has(record(pi.goal().lastDecision), {
+        verification: "file",
+        files: [target],
+      });
     });
   }, 120_000);
 
-test("a missing deliverable pauses the goal until the file exists", function* (t) {
+test("one unproven file rejects the update, and leaving it out completes the goal", function* (t) {
   yield* run(t, { settings }, function* (pi) {
-    const target = path.join(pi.project, "missing.md");
-    const rejected = yield* attempt(
+    const written = path.join(pi.project, "written.md");
+    yield* attempt(
       pi,
-      `/goal Create the file at \`${target}\``,
-      complete,
+      "/goal Create `written.md` and `missing.md`",
+      after(completeWith("written.md", "missing.md"), () =>
+        writeFileSync(written, "content"),
+      ),
+      completeWith("written.md", "./written.md", written),
     );
-    has(rejected ?? {}, { isError: true, text: notRegular(target) });
-    has(pi.goal(), {
-      status: "paused",
-      turns: 1,
-      verification: { kind: "file", path: target, baseline: { exists: false } },
+    const [rejected, accepted] = pi.toolResults();
+    assert.ok(rejected.isError && rejected.text.includes("missing.md"));
+    assert.equal(accepted.isError, false);
+    has(record(pi.goal().lastDecision), {
+      verification: "file",
+      files: [written],
     });
-    has((yield* pi.notices()).at(-1) ?? {}, {
-      message:
-        "Goal paused: the turn ended without a goal update.\nRun /goal resume to continue.",
-      type: "warning",
-    });
-    writeFileSync(target, "created deliverable");
-    yield* attempt(pi, "/goal resume", complete);
-    assert.equal(pi.goal().status, "complete");
+    yield* pi.notices();
+    yield* pi.prompt("/goal");
+    assert.ok(
+      String((yield* pi.notices()).at(-1)?.message).includes(
+        `Completion · file proof: ${written}`,
+      ),
+    );
   });
 }, 120_000);
 
-test("a goal that may create its file cannot complete without it", function* (t) {
+test("a file dated outside the goal gives no file proof but never traps the goal", function* (t) {
   yield* run(t, { settings }, function* (pi) {
-    for (const [file, objective] of [
-      ["CHANGES.md", "Create, or update `CHANGES.md`"],
-      ["CHANGES.md", "Create/update `CHANGES.md`"],
-      ["CHANGES.md", "Update `CHANGES.md`, creating it if it is missing"],
-      ["CHANGES.md", "Update `CHANGES.md` (create if missing)"],
-      ["CHANGES.md", "Create it if missing, then update `CHANGES.md`"],
-      ["LICENSE", "Create `./LICENSE`"],
-      [".husky/pre-commit", "Create `.husky/pre-commit`"],
-      ["LICENSE", "Create `LICENSE`"],
-      ["bin/tool", "Create `bin/tool`"],
-      ["tools/build", "Create `tools/build` script"],
-      ["report.md", "Fix `auth.login` and create `report.md`"],
-      ["report.md", "Create `report.md` about `auth.login`"],
-    ] as const) {
-      const target = path.join(pi.project, file);
-      const rejected = yield* attempt(pi, `/goal ${objective}`, complete);
-      has(rejected ?? {}, { isError: true, text: notRegular(target) });
-      assert.equal(pi.goal().status, "paused");
-      yield* pi.prompt("/goal clear");
+    const target = path.join(pi.project, "dated.md");
+    writeFileSync(target, "already correct");
+    const future = new Date(Date.now() + 86_400_000);
+    utimesSync(target, future, future);
+    yield* attempt(
+      pi,
+      "/goal Create `dated.md`",
+      completeWith("dated.md"),
+      complete,
+    );
+    has(pi.toolResults()[0], { isError: true });
+    has(record(pi.goal().lastDecision), { verification: "model-reported" });
+  });
+}, 120_000);
+
+test("a file that cannot be inspected can be left out", function* (t) {
+  const extension = `import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const lstat = fsp.lstat.bind(fsp);
+fsp.lstat = async (file, ...rest) => {
+  if (String(file).endsWith("locked.md"))
+    throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+  return lstat(file, ...rest);
+};
+syncBuiltinESMExports();
+export default function () {}`;
+  yield* run(t, { settings, extension }, function* (pi) {
+    yield* attempt(
+      pi,
+      "/goal Update `locked.md`",
+      completeWith("locked.md"),
+      complete,
+    );
+    const [rejected] = pi.toolResults();
+    assert.ok(rejected.isError && rejected.text.includes("EPERM"));
+    has(record(pi.goal().lastDecision), { verification: "model-reported" });
+  });
+}, 120_000);
+
+test("the wording of an objective never decides what KillerOS checks", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    for (const objective of [
+      "Create `MainWindow.xaml`",
+      "Create or update `Dockerfile.dev`",
+      "Create `pre-commit` hook",
+      "Create `CHANGELOG` entry for 1.2",
+      "Create `bin/Debug` folder",
+      "Create `api/users` file upload route",
+      "Create `feature/login` branch",
+      "Fix `auth.login` so sessions survive a restart",
+      "Write the Markdown file to `C:\\missing\\report.md`",
+    ]) {
+      yield* attempt(pi, `/goal ${objective}`, complete);
+      has(pi.goal(), {
+        status: "complete",
+        objective,
+        verification: undefined,
+      });
+      has(record(pi.goal().lastDecision), {
+        verification: "model-reported",
+        files: undefined,
+      });
     }
   });
 }, 120_000);
 
-test("editing a goal keeps the first baseline of the same file", function* (t) {
+test("edits keep the time from which files must be written", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const target = path.join(pi.project, "notes.md");
-    writeFileSync(target, "before the goal");
-    const baseline = fileBaseline(target);
     yield* attempt(pi, "/goal Update `notes.md`");
     writeFileSync(target, "changed by the goal");
+    yield* pi.prompt("/goal edit Improve the wording");
     yield* pi.prompt("/goal edit Update `./notes.md` and keep it short");
-    has(pi.goal(), {
-      objective: "Update `./notes.md` and keep it short",
-      verification: { kind: "file", path: target, baseline },
-    });
-    yield* attempt(pi, "/goal resume", complete);
-    assert.equal(pi.goal().status, "complete");
-  });
-}, 120_000);
-
-test("a restored goal compares file content with its first baseline", function* (t) {
-  yield* run(t, { settings }, function* (pi) {
-    const target = path.join(pi.project, "changed.md");
-    writeFileSync(target, "stale");
-    utimesSync(target, 1_767_225_600.123456, 1_767_225_600.123456);
-    const baseline = fileBaseline(target);
-    yield* attempt(pi, `/goal Write the Markdown file to \`${target}\``);
-    has(pi.goal(), { verification: { kind: "file", path: target, baseline } });
-
-    const { sessionFile } = pi;
-    yield* pi.switchTo(pi.addSession("another task").file);
-    yield* pi.switchTo(sessionFile);
-    has((yield* attempt(pi, "/goal resume", complete)) ?? {}, {
-      isError: true,
-      text: unchanged(target),
-    });
-    utimesSync(target, 1_767_312_000, 1_767_312_000);
-    has((yield* attempt(pi, "/goal resume", complete)) ?? {}, {
-      isError: true,
-      text: unchanged(target),
-    });
-    writeFileSync(target, "fresh");
-    utimesSync(target, 1_767_225_600.123456, 1_767_225_600.123456);
-    yield* attempt(pi, "/goal resume", complete);
-    has(pi.goal(), {
-      status: "complete",
-      verification: { kind: "file", path: target, baseline },
+    yield* attempt(pi, "/goal resume", completeWith("notes.md"));
+    has(record(pi.goal().lastDecision), {
+      verification: "file",
+      files: [target],
     });
   });
 }, 120_000);
 
-test("a file too large to hash completes only after its metadata changes", function* (t) {
+test("goals saved by 4.3.1 drop their guessed file and keep completed file proof", function* (t) {
   yield* run(t, { settings }, function* (pi) {
-    const target = path.join(pi.project, "large.bin");
-    writeFileSync(target, "x");
-    truncateSync(target, largeSize);
-    const rejected = yield* attempt(
-      pi,
-      `/goal Write the Markdown file to \`${target}\``,
-      complete,
-    );
-    assert.equal(rejected?.isError, true);
-    has(record(record(pi.goal().verification).baseline), {
-      exists: true,
-      size: largeSize,
-      contentHash: undefined,
-    });
-    const handle = openSync(target, "r+");
-    writeSync(handle, "changed first byte");
-    closeSync(handle);
-    yield* attempt(pi, "/goal resume", complete);
-    assert.equal(pi.goal().status, "complete");
-    assert.equal(record(pi.goal().lastDecision).verification, "file");
-  });
-}, 120_000);
-
-test("a saved baseline without content cannot prove completion", function* (t) {
-  yield* run(t, { settings }, function* (pi) {
+    const target = path.join(pi.project, "guessed.md");
+    const verification: Json = {
+      kind: "file",
+      path: target,
+      baseline: { exists: true, size: 1, mtimeMs: 1, contentHash: null },
+    };
     for (const status of ["paused", "blocked"] as const) {
-      const target = path.join(pi.project, `${status}.md`);
-      writeFileSync(target, "Original deliverable");
-      const verification: Json = {
-        kind: "file",
-        path: target,
-        baseline: { ...fileBaseline(target), contentHash: null },
-      };
       yield* pi.switchTo(
         pi.seedGoal(
           { ...goalState(status, 1), verification },
           status === "blocked" ? "blocked" : "set",
         ),
       );
-      const message =
+      yield* attempt(
+        pi,
         status === "blocked"
           ? "Record completion of the blocked goal."
-          : "/goal resume";
-      has((yield* attempt(pi, message, complete)) ?? {}, {
-        isError: true,
-        text: `Goal deliverable content cannot be verified: ${target}`,
-      });
-      has(pi.goal(), { status, verification });
+          : "/goal resume",
+        complete,
+      );
+      has(pi.goal(), { status: "complete", verification: undefined });
     }
-    pi.counts({ requests: 4 });
+    yield* pi.switchTo(
+      pi.seedGoal(
+        {
+          ...goalState("complete", 1),
+          verification,
+          lastDecision: {
+            kind: "complete",
+            turn: 1,
+            evidence,
+            verification: "file",
+          },
+        },
+        "complete",
+      ),
+    );
+    yield* pi.notices();
+    yield* pi.prompt("/goal");
+    assert.ok(
+      String((yield* pi.notices()).at(-1)?.message).includes(
+        `Completion · file proof: ${target}`,
+      ),
+    );
   });
 }, 120_000);

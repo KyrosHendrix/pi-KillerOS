@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "./support/EffectTest.ts";
 import { goalState } from "./support/GoalFixtures.ts";
-import { has, record } from "./support/JsonRecord.ts";
+import { has } from "./support/JsonRecord.ts";
 import { decide, say } from "./support/LocalProvider.ts";
 import { scenarioRunner } from "./support/ScenarioPi.ts";
 
@@ -18,23 +18,23 @@ const progress = (turn: number) =>
   });
 const settled = say("Settled.");
 
-test("quoted Create rejects a missing file, then accepts file proof on resume", function* (t) {
+test("a file the agent names must exist before the goal completes", function* (t) {
   yield* run(t, { settings, killeros }, function* (pi) {
-    const evidence = "Verified the requested artifact.";
-    const complete = decide({ status: "complete", evidence });
+    const evidence = "Checked the requested file.";
+    const complete = decide({
+      status: "complete",
+      evidence,
+      files: ["./summary.md"],
+    });
     pi.provider.enqueue(complete, settled);
     yield* pi.settled(
       yield* pi.prompt(
-        "/goal Create `./summary.md` describing this repository's entry points, verified against the source files",
+        "/goal Create `./summary.md` describing this repository's entry points",
       ),
     );
-    const paused = pi.goal();
-    has(paused, { status: "paused", stopReason: "no turn decision" });
-    has(record(paused.verification), {
-      kind: "file",
-      baseline: { exists: false },
-    });
-    writeFileSync(path.join(pi.project, "summary.md"), "The entry points.");
+    has(pi.goal(), { status: "paused", stopReason: "no turn decision" });
+    const file = path.join(pi.project, "summary.md");
+    writeFileSync(file, "The entry points.");
     pi.provider.enqueue(complete, settled);
     yield* pi.settled(yield* pi.prompt("/goal resume"));
     has(pi.goal(), {
@@ -44,26 +44,18 @@ test("quoted Create rejects a missing file, then accepts file proof on resume", 
         turn: 2,
         evidence,
         verification: "file",
+        files: [file],
       },
     });
   });
 });
 
-test("editing a paused goal applies the shared Create inference without resetting counters", function* (t) {
+test("editing a paused goal does not reset its counters", function* (t) {
   yield* run(t, { settings, killeros }, function* (pi) {
     yield* pi.switchTo(pi.seedGoal(goalState("paused", 4), "pause"));
-    for (const [objective, inferred] of [
-      ["Create `./summary.md` and review `./summary.md`", true],
-      ["Create `./summary.md` and `./other.md`", false],
-      ['Create "a concise summary"', false],
-      ["Create `./reports/`", false],
-      ["Create `https://example.com/summary.md`", false],
-    ] as const) {
-      yield* pi.prompt(`/goal edit ${objective}`);
-      const goal = pi.goal();
-      has(goal, { objective, status: "paused", turns: 4, maxTurns: 20 });
-      assert.equal(record(goal.verification ?? {}).kind === "file", inferred);
-    }
+    const objective = "Create `./summary.md` and `./other.md`";
+    yield* pi.prompt(`/goal edit ${objective}`);
+    has(pi.goal(), { objective, status: "paused", turns: 4, maxTurns: 20 });
     pi.counts({ requests: 0 });
   });
 });

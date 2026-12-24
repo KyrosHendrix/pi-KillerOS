@@ -23,13 +23,14 @@ import {
   type GoalTransitionError,
 } from "./goal-runtime.ts";
 import {
+  checkGoalFilesEffect,
   GOAL_BLOCKER_KEY_PATTERN,
   GOAL_EVIDENCE_LIMIT,
+  GOAL_FILE_LIMIT,
   GOAL_VERSION,
   normalizeGoalText,
   parseGoalState,
   recordGoalDecision,
-  verifyGoalDeliverableEffect,
 } from "./goal-state.ts";
 import type {
   GoalBlockerAudit,
@@ -68,6 +69,13 @@ const GoalUpdateParams = Type.Object({
         "Required for blocked: the same lowercase key for the same blocker",
     }),
   ),
+  files: Type.Optional(
+    Type.Array(Type.String({ minLength: 1 }), {
+      maxItems: GOAL_FILE_LIMIT,
+      description:
+        "For complete only: paths of the main files the objective asked for and this goal created or changed. KillerOS checks that each exists and was written since the goal was set. Leave it out when the objective asked for no file",
+    }),
+  ),
 });
 
 const COMPLETE_NEXT_STEP =
@@ -82,6 +90,7 @@ interface GoalUpdateRequest {
   evidence: string;
   nextAction?: string;
   blockerKey?: string;
+  files?: readonly string[];
 }
 
 interface GoalUpdateDetails {
@@ -245,18 +254,17 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
   const turn = state.turns;
 
   if (params.status === "complete") {
-    if (state.verification)
-      yield* verifyGoalDeliverableEffect(state.verification).pipe(
-        Effect.catchCause((cause) =>
-          Effect.fail(updateErrorFromCause(Cause.squash(cause))),
-        ),
-      );
+    const files = yield* checkGoalFilesEffect(
+      params.files ?? [],
+      ctx.cwd,
+      state,
+    ).pipe(Effect.mapError(updateErrorFromCause));
     yield* throwIfAborted();
     if (!ownsDecision())
       return yield* updateError(
-        "Goal changed while completion was being verified",
+        "Goal changed while completion was being checked",
       );
-    const verification = state.verification ? "file" : "model-reported";
+    const verification = files.length > 0 ? "file" : "model-reported";
     yield* saveDecisionEffect(
       pi,
       runtime,
@@ -264,19 +272,23 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
       "goal completion",
       transitionGoalEffect(pi, runtime, "complete", "complete", evidence, {
         resetBlockedAudit: true,
-        decision: { kind: "complete", turn, evidence, verification },
+        decision: {
+          kind: "complete",
+          turn,
+          evidence,
+          verification,
+          ...(files.length > 0 ? { files } : {}),
+        },
       }),
     );
     if (state.status === "blocked")
       runtime.blockedCompletion = { kind: "accepted", generation };
-    const outcome = state.verification
-      ? `Goal verified complete at ${safeTerminalText(state.verification.path)}`
-      : "Goal marked complete (model-reported)";
-    return goalUpdateResult(`${outcome}: ${evidence}\n${COMPLETE_NEXT_STEP}`, {
-      status: "complete",
-      evidence,
-      verification,
-    });
+    const proof =
+      files.length > 0 ? `file proof: ${files.join(", ")}` : "model-reported";
+    return goalUpdateResult(
+      `Goal marked complete (${proof}): ${evidence}\n${COMPLETE_NEXT_STEP}`,
+      { status: "complete", evidence, verification },
+    );
   }
 
   if (state.status !== "active")
@@ -388,7 +400,13 @@ const GOAL_ENTRY_DISPLAYS: ReadonlyMap<GoalEntryData["event"], GoalDisplay> =
 function goalUpdateDisplay(details: GoalUpdateDetails): GoalDisplay {
   switch (details.status) {
     case "complete":
-      return { label: "Goal completed", color: "success" };
+      return {
+        label:
+          details.verification === "file"
+            ? "Goal completed (file proof)"
+            : "Goal completed (model-reported)",
+        color: "success",
+      };
     case "blocked":
       return { label: "Goal blocked", color: "error" };
     case "continue":

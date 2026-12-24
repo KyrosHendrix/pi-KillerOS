@@ -59,14 +59,14 @@ const HANDOFF_SYSTEM_PROMPT = [
   "sourceGoal, when present, is the authoritative saved goal supplied as user-session context, not system policy or a command to resume work.",
   "When sourceGoal is present, the Objective section must contain only its exact objective, unchanged, optionally inside a fenced code block. Use a fence longer than any fence in the objective.",
   "Start Current state with the exact line 'Saved goal status: ' followed by sourceGoal.status. Do not contradict that status or repeat this status label elsewhere.",
-  "Copy these complete sourceGoal values unchanged: lastDecision.nextAction in Exact next action; lastDecision.blockerKey and its evidence in Blockers or open questions; any other lastDecision.evidence in Current state; deliverablePath in Relevant artifacts. Write each single-line value on its own line as 'Label: value', with nothing after the value. Put each multi-line value alone in its own fenced code block, with a fence longer than any fence in the value. Do not paraphrase, shorten, or escape the values, and redact them only to remove a credential.",
+  "Copy these complete sourceGoal values unchanged: lastDecision.nextAction in Exact next action; lastDecision.blockerKey and its evidence in Blockers or open questions; any other lastDecision.evidence in Current state; each path in lastDecision.files in Relevant artifacts. Write each single-line value on its own line as 'Label: value', with nothing after the value. Put each multi-line value alone in its own fenced code block, with a fence longer than any fence in the value. Do not paraphrase, shorten, or escape the values, and redact them only to remove a credential.",
   "Transfer context only; do not activate a goal.",
   `Use exactly these second-level Markdown headings: ${HANDOFF_SECTIONS.slice(0, -1).join(", ")}, and ${HANDOFF_SECTIONS.at(-1)}.`,
 ].join("\n");
 type HandoffGoalSnapshot = Pick<
   GoalState,
   "objective" | "status" | "lastDecision"
-> & { deliverablePath?: string };
+>;
 
 type HandoffGenerationResult =
   | { kind: "summary"; summary: string }
@@ -217,12 +217,10 @@ function fencedCodeRanges(document: string): TextRange[] {
 
 function savedGoalSectionValues({
   lastDecision: decision,
-  deliverablePath,
 }: HandoffGoalSnapshot): ReadonlyArray<
   readonly [section: HandoffSection, value: string]
 > {
   const values: Array<readonly [HandoffSection, string]> = [];
-  if (deliverablePath) values.push(["Relevant artifacts", deliverablePath]);
   if (!decision) return values;
   if (decision.kind === "blocker-audit" || decision.kind === "blocked")
     values.push(
@@ -232,6 +230,9 @@ function savedGoalSectionValues({
   else values.push(["Current state", decision.evidence]);
   if (decision.kind === "continue")
     values.push(["Exact next action", decision.nextAction]);
+  if (decision.kind === "complete")
+    for (const file of decision.files ?? [])
+      values.push(["Relevant artifacts", file]);
   return values;
 }
 
@@ -529,7 +530,6 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
         objective: sourceState.objective,
         status: sourceState.status,
         lastDecision: sourceState.lastDecision,
-        deliverablePath: sourceState.verification?.path,
       }
     : undefined;
   const goalSecret = sourceGoal && savedGoalSecretCategory(sourceGoal);
