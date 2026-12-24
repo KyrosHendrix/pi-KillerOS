@@ -15,6 +15,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 - `/compact` no longer leaves a goal showing as active with nothing running when the agent has already recorded that turn's progress. The next goal turn now starts.
 - `/goal resume` during a compaction now starts the goal's next turn when the compaction ends, even if the compaction fails or is cancelled.
+- A goal no longer stays paused after `/compact` when another extension sent a message between goal turns. The interrupted goal turn now resumes, as the notice says.
 - `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you run `/compact` while an edit waits, the goal continues with the new objective after the compaction. If you send two edits, the newest one applies. If a second edit arrives right as `/compact` pauses the goal, the goal still continues after compaction. A waiting edit also blocks a queued request from continuing the old objective first. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
 - A goal no longer stays active with nothing running when a message is still waiting in Pi's queue, for example after a compaction or after you stop a request. The next goal turn starts and Pi delivers the message in it.
 - `/goal resume` during another request no longer ends with the goal paused if KillerOS compacts the conversation before that request finishes. Your request and the goal both continue.
