@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "./support/EffectTest.ts";
 import { record, stringField } from "./support/JsonRecord.ts";
 import { repositoryRoot } from "./support/PiLaunch.ts";
 import { VERSION } from "./support/PiModules.ts";
+import { say } from "./support/LocalProvider.ts";
 import { scenarioRunner } from "./support/ScenarioPi.ts";
 
 const run = scenarioRunner("killeros-shell-");
@@ -89,3 +90,25 @@ test("Header masthead and startup tips stay fixed per session and exhaust their 
     assert.deepEqual(pi.provider.requests, []);
   });
 }, 120_000);
+
+test("Alt+Enter queues a follow-up when the user binds it", function* (t) {
+  yield* run(t, { mode: "tui" }, function* (pi) {
+    writeFileSync(
+      path.join(pi.agent, "keybindings.json"),
+      JSON.stringify({ "app.message.followUp": "alt+enter" }),
+    );
+    yield* pi.prompt("/reload");
+    yield* pi.screen("Reloaded");
+    const answer = pi.provider.hold(say("The first answer."));
+    pi.provider.enqueue(say("The second answer."));
+    yield* pi.prompt("Answer first.");
+    yield* pi.request(1);
+    pi.terminal.write("Answer second.");
+    yield* pi.screen("Answer second.");
+    pi.terminal.write("\x1b\r");
+    yield* pi.screen("Follow-up: Answer second.");
+    answer.release();
+    yield* pi.request(2);
+    yield* pi.screen("The second answer.");
+  });
+});

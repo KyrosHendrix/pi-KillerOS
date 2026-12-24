@@ -80,6 +80,8 @@ export default function (pi) {
       parameters: { type: "object", properties: { command: { type: "string" } } },
       execute: async (_id, { command }) => {
         if (command === ${JSON.stringify(slow)}) await sleep(600);
+        if (command === "subagent")
+          pi.appendUsage({ kind: "subagent", provider: "fixture", model: "local", usage: { input: 199_999, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 200_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
         if (/run check|strip-types/u.test(command)) throw new Error("The command failed");
         return { content: [{ type: "text", text: "The command passed" }], details: {} };
       },
@@ -485,6 +487,28 @@ test("real Pi receipts recover after failed and incomplete responses", function*
     const finished = yield* work(pi, "Finish normally", say("Finished."));
     has(finished, { outcome: "done", outputTokens: 40 });
   });
+});
+
+test("real Pi receipts count recorded usage and accept a tool that ends the request", function* (t) {
+  const extension = measured();
+  yield* run(
+    t,
+    { mode: "tui", settings, tools: `${tools},fixture_tool`, extension },
+    function* (pi) {
+      const recorded = yield* work(
+        pi,
+        "Run a subagent",
+        command("subagent"),
+        say("Finished."),
+      );
+      has(recorded, { outcome: "done", tokens: 201_880 });
+      const ended = yield* work(pi, "Finish with a tool", {
+        kind: "calls",
+        calls: [{ name: "fixture_tool", arguments: {} }],
+      });
+      has(ended, { outcome: "done", outputTokens: 40 });
+    },
+  );
 });
 
 test("real Pi saves each accepted goal turn's receipt before continuing", function* (t) {

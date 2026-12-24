@@ -31,7 +31,9 @@ export function entryUsage(entry: SessionEntry) {
       ? entry.message.usage
       : undefined;
   }
-  return entry.type === "compaction" || entry.type === "branch_summary"
+  return entry.type === "compaction" ||
+    entry.type === "branch_summary" ||
+    entry.type === "usage"
     ? entry.usage
     : undefined;
 }

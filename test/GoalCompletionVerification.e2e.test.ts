@@ -104,6 +104,59 @@ test("baseline capture rejects a file swapped between inspection and open", func
   });
 }, 120_000);
 
+test("a goal whose file cannot be read is not started", function* (t) {
+  const extension = `import { existsSync } from "node:fs";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const open = fsp.open.bind(fsp);
+fsp.open = async (file, ...rest) => {
+  if (String(file).endsWith("locked.md") && existsSync(file + ".lock"))
+    throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+  return open(file, ...rest);
+};
+syncBuiltinESMExports();
+export default function () {}`;
+  yield* run(t, { settings, extension }, function* (pi) {
+    const target = path.join(pi.project, "locked.md");
+    writeFileSync(target, "original");
+    writeFileSync(`${target}.lock`, "");
+    yield* pi.prompt("/goal Update `locked.md`");
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message: `Goal could not be started: The goal's file could not be read: ${target}. Close any program that is using it, then try again. EBUSY: resource busy or locked`,
+        type: "error",
+      },
+    ]);
+    assert.deepEqual(pi.goals(), []);
+    pi.counts({ requests: 0 });
+    rmSync(`${target}.lock`);
+    yield* attempt(
+      pi,
+      "/goal Update `locked.md`",
+      after(complete, () => writeFileSync(target, "changed")),
+    );
+    assert.equal(pi.goal().status, "complete");
+    assert.equal(record(pi.goal().lastDecision).verification, "file");
+  });
+}, 120_000);
+
+test("quoted text that is not an existing file does not become a deliverable", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    mkdirSync(path.join(pi.project, "src/auth"), { recursive: true });
+    for (const objective of [
+      "Fix `auth.login` so sessions survive a restart",
+      "Migrate `react/router` to v7",
+      "Refactor `src/auth`",
+    ]) {
+      yield* attempt(pi, `/goal ${objective}`, complete);
+      const goal = pi.goal();
+      has(goal, { status: "complete", objective });
+      assert.equal(goal.verification, undefined);
+      assert.equal(record(goal.lastDecision).verification, "model-reported");
+    }
+  });
+}, 120_000);
+
 test("a goal cancelled during file verification pauses and completes after resume", function* (t) {
   yield* run(t, { settings, probeFirst: true }, function* (pi) {
     const target = path.join(pi.project, "target.md");

@@ -702,7 +702,14 @@ function assertPublicationBoundary(workflow: string): void {
     /if: steps\.metadata\.outputs\.publish_npm == 'true'/u,
   );
   assert.match(publishStep, /env:\s+KILLEROS_RELEASE: 'true'/u);
-  assert.match(publishStep, /run: npm publish \. --ignore-scripts=false\s*$/u);
+  assert.match(
+    publishStep,
+    /NPM_TAG: \$\{\{ contains\(steps\.metadata\.outputs\.version, '-'\) && 'next' \|\| 'latest' \}\}/u,
+  );
+  assert.match(
+    publishStep,
+    /run: npm publish \. --ignore-scripts=false --tag "\$NPM_TAG"\s*$/u,
+  );
   assert.doesNotMatch(publishStep, /scripts\/verify-release\.ts/u);
 }
 

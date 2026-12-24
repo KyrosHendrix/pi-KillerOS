@@ -209,6 +209,23 @@ const withWriters = (
       }),
   );
 
+test("Settings that start with a byte order mark can be read and saved", function* (t) {
+  yield* run(t, { killeros }, function* (pi) {
+    const file = path.join(pi.agent, "killeros.json");
+    writeFileSync(file, `\uFEFF${JSON.stringify(killeros)}`);
+    yield* withWriters(pi, [undefined], function* (writer) {
+      assert.equal(
+        yield* wait(writer.save("70")),
+        "Automatic compaction threshold: 70% remaining (on)",
+      );
+      assert.deepEqual(settings(pi), {
+        ...saved,
+        autoCompaction: { enabled: true, percentRemaining: 70 },
+      });
+    });
+  });
+});
+
 test("An exited settings writer does not leave the settings lock stuck", function* (t) {
   yield* run(t, { killeros }, function* (pi) {
     yield* withWriters(pi, ["read", undefined], function* (writer, survivor) {

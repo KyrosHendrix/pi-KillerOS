@@ -101,7 +101,7 @@ const readStoredSettingsEffect = Effect.fnUntraced(function* (
   );
   if (text === undefined) return {};
   const parsed: unknown = yield* Effect.try({
-    try: (): unknown => JSON.parse(text),
+    try: (): unknown => JSON.parse(text.replace(/^\uFEFF/u, "")),
     catch: (cause) => settingsOperationError(settingsPath, cause),
   });
   const decoded = Schema.decodeUnknownOption(settingsRecordSchema)(parsed);

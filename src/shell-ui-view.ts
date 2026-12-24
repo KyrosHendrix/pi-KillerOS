@@ -332,7 +332,6 @@ class PiCodeEditor extends CustomEditor {
       data === "\x1B[13;2u" ||
       data === "\x1B[13;2~" ||
       data === "\x1B[27;2;13~" ||
-      data === "\x1B\r" ||
       data === "\x1B\n" ||
       this.appKeybindings.matches(data, "tui.input.newLine");
     if (isShiftEnter) {

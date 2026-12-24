@@ -13,6 +13,12 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Automatic compaction no longer stops working when the conversation is still above your threshold after a compaction. It compacts again once context grows by 10% of the context window.
 - Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS ignores the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
 - Security: `/handoff` now also stops when the summary sets a password or key with PowerShell `$env:NAME = "..."`, `set` or `setx`, or contains a connection URL with a password but no username.
+- A goal such as ``/goal Fix `auth.login` `` can now complete. After "fix", "edit", "update", "refactor" or "migrate", KillerOS treats quoted text as the goal's file only when that file already exists.
+- `/goal` now stops with an error when another program has locked the goal's file. Before, the goal started but could never complete. Close the program, then run `/goal` again.
+- KillerOS now reads `killeros.json` when an editor or Windows PowerShell saves it with a byte order mark.
+- A request that a tool ends successfully now shows a Done receipt instead of Failed.
+- Alt+Enter now follows your keybinding, such as queueing a follow-up message, instead of always adding a line break.
+- Token totals in receipts and goals now include usage that other extensions record, such as subagent runs.
 
 ## [4.3.1] - 2026-12-23
 

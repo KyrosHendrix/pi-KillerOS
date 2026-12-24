@@ -77,7 +77,6 @@ const readImportedTextEffect = Effect.fnUntraced(
     const allowedPath = path.resolve(getAgentDir());
     const requestedPath = path.resolve(filePath);
     if (!pathInside(allowedPath, requestedPath)) return undefined;
-    // Pi keeps credential files such as auth.json in this directory.
     if (path.extname(requestedPath).toLowerCase() !== ".md") return undefined;
 
     const allowedRealPath = yield* Effect.try({
