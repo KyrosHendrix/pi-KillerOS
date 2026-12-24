@@ -9,6 +9,11 @@ import {
 const repeat = (character: string, count: number): string =>
   character.repeat(count);
 
+const jwt = [
+  `eyJ${repeat("h", 20)}`,
+  `eyJ${repeat("p", 40)}`,
+  repeat("s", 43),
+].join(".");
 const tokens: ReadonlyArray<readonly [label: string, value: string]> = [
   ["private key", `-----BEGIN ${"OPENSSH"} PRIVATE KEY-----`],
   ["encrypted private key", `-----BEGIN ${"ENCRYPTED"} PRIVATE KEY-----`],
@@ -25,6 +30,20 @@ const tokens: ReadonlyArray<readonly [label: string, value: string]> = [
   ["OpenAI project key", `sk-proj-${repeat("p", 40)}`],
   ["Stripe live key", `sk_live_${repeat("s", 24)}`],
   ["Slack token", `xoxb-${repeat("1", 12)}`],
+  ["OpenAI key over 255 characters", `sk-proj-${repeat("p", 300)}`],
+  ["Stripe restricted key", `rk_live_${repeat("s", 24)}`],
+  ["Slack app token", `xapp-1-A0${repeat("B", 9)}-123-${repeat("c", 64)}`],
+  ["Google OAuth secret", `GOCSPX-${repeat("g", 28)}`],
+  ["Hugging Face token", `hf_${repeat("h", 34)}`],
+  ["PyPI token", `pypi-AgEIcHlwaS5vcmc${repeat("y", 80)}`],
+  ["SendGrid key", `SG.${repeat("s", 22)}.${repeat("g", 43)}`],
+  ["DigitalOcean token", `dop_v1_${repeat("d", 64)}`],
+  ["JSON web token", jwt],
+  ["GitHub app installation token", `ghs_123456_${jwt}`],
+  ["bearer token", `Authorization: Bearer ${repeat("a1", 16)}`],
+  ["npm registry token", `//npm.example.test/:_authToken=${"hunter2"}`],
+  ["database password", `Server=db;User Id=sa;Password=${"hunter2"};`],
+  ["Azure storage key", `AccountName=app;AccountKey=${repeat("k", 86)}==`],
   ["URL credentials", `https://deploy:${"hunter2"}@example.test/repo.git`],
 ];
 
@@ -52,6 +71,27 @@ test("every token pattern flags a real-shaped value inside prose", function* () 
       `${label} in prose`,
     );
   }
+});
+
+test("placeholders in token positions are not credentials", () => {
+  for (const text of [
+    "Authorization: Bearer <token>",
+    "Authorization: Bearer $GITHUB_TOKEN",
+    "Authorization: Bearer ${GITHUB_TOKEN}",
+    "Authorization: Bearer [REDACTED]",
+    "Authorization: Bearer YOUR_API_TOKEN_GOES_HERE",
+    "The bearer authentication-middleware-changes were merged.",
+    "//registry.npmjs.org/:_authToken=${NPM_TOKEN}",
+    "//registry.npmjs.org/:_authToken=[REDACTED]",
+    "Server=db;User Id=sa;Password=;Encrypt=true",
+    "Server=db;User Id=sa;Password=***;Encrypt=true",
+    "Server=db;User Id=sa;Password=${DB_PASSWORD}",
+    "Server=db;User Id=sa;Password=%DB_PASSWORD%",
+    "Server=db;User Id=sa;Password={your_password};",
+    "const user = read(); password = read();",
+    "The token starts with eyJ and has three parts.",
+  ])
+    assert.equal(containsLikelySecret(text), false, text);
 });
 
 test("every assignment pattern flags a credential line in a summary, but not a mid-sentence mention", function* () {
