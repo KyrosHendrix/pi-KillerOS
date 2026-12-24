@@ -56,7 +56,7 @@ A goal gets **20 turns at a time**. Each turn can make multiple paid requests to
 ### See the work as it happens
 
 - **Follow the progress.** For longer work, or whenever you ask for one, Pi can show a Task list above the editor; routine work skips it. While a request runs, the working message names the current step, and each update appears in the conversation as one line. The list stays with your session branch through reloads and compaction, where the agent keeps seeing its unfinished steps, and clears from above the editor once the request settles with every step completed.
-- **Get the receipt.** Every settled request shows its outcome, duration, token usage, and model. See which tests, builds, and other recognized checks passed or failed.
+- **Get the receipt.** In Pi's terminal interface, every settled request in a trusted project shows its outcome, duration, token usage, and model. See which tests, builds, and other recognized checks passed or failed.
 - **Keep an eye on cost.** The footer shows session time and cost alongside the model, thinking level, remaining context, and goal progress.
 
 ### Pick up where you left off
@@ -177,11 +177,13 @@ Put up to 32 KiB of UTF-8 text in `AGENTS.local.md` in the project folder. Kille
 
 ## Pi modes and settings
 
-| Mode       | Goals | Automatic compaction | Task list        |
-| ---------- | ----- | -------------------- | ---------------- |
-| TUI        | Yes   | Yes                  | Above the editor |
-| RPC        | Yes   | Yes                  | Status and chat  |
-| Print/JSON | No    | No                   | Saved, not shown |
+| Mode       | Goals | Automatic compaction | Task list        | Receipts         |
+| ---------- | ----- | -------------------- | ---------------- | ---------------- |
+| TUI        | Yes   | Yes                  | Above the editor | Trusted projects |
+| RPC        | Yes   | Yes                  | Status and chat  | No               |
+| Print/JSON | No    | No                   | Saved, not shown | No               |
+
+Use `/trust` to save your trust decision for a project.
 
 <details>
 <summary><b>Scrollback, keybindings, tools, and models</b></summary>
