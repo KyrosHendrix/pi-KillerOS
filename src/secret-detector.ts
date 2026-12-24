@@ -16,9 +16,9 @@ const TOKEN_PATTERNS = [
   /\bxox[baprs]-[A-Za-z0-9-]{10}/u,
   /\bxapp-\d-[A-Z0-9]+-\d+-[A-Za-z0-9]{24}/u,
   /(?<![A-Za-z0-9_-])(?:ghs_\d+_)?eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16}/u,
-  /\bBearer[\t ]+(?=[A-Za-z0-9._~+/-]*\d)[A-Za-z0-9._~+/-]{20}/iu,
-  /:_(?:authToken|auth|password)[\t ]*=[\t ]*["']?(?!\$|\*|<|\[?redacted)[^\s"']+/iu,
-  /;[\t ]?(?:password|pwd|accountkey|sharedaccesskey)=(?!["']?(?:;|$|\$|\*|<|\{|%\w+%|\[?redacted))[^\s;]+/imu,
+  /\bBearer[\t ]+(?![A-Z][A-Z\d]*_[A-Z\d_]*(?!\w))(?=[A-Za-z_~+-]*\d)[A-Za-z0-9_~+-]{20}/u,
+  /:_(?:authToken|auth|password)[\t ]*=[\t ]*(?!["'\x60]*(?:$|[\s;,)]|\$|\*|<|\{|%\w+%|[[(]?redacted|\.{3}|…|•))["']?[^\s"'\x60;]/imu,
+  /;[\t ]?(?:password|pwd|accountkey|sharedaccesskey)=(?!["'\x60]*(?:$|[\s;,)]|\$|\*|<|\{|%\w+%|[[(]?redacted|\.{3}|…|•))["']?[^\s"'\x60;]/imu,
   /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:(?!(?:\*+|\[?redacted\]?|%\w+%|\$\{\w+\}|<[^<>\s@]+>)@)[^/\s@]+@/iu,
 ] as const;
 
