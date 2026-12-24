@@ -25,7 +25,7 @@ for (const platform of ["linux", "darwin"])
     const extension = path.join(directory, "platform-fixture.ts");
     writeFileSync(
       extension,
-      `import Killeros from ${JSON.stringify(new URL("../Killeros.ts", import.meta.url).href)};
+      `import Killeros from ${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)};
 export default function (pi) {
   const original = Object.getOwnPropertyDescriptor(process, "platform");
   Object.defineProperty(process, "platform", { ...original, value: ${JSON.stringify(platform)} });

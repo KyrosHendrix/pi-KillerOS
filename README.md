@@ -258,7 +258,7 @@ node --test --test-force-exit --experimental-strip-types test/RepositoryContract
 
 | Path                     | What you'll find                                             |
 | ------------------------ | ------------------------------------------------------------ |
-| `Killeros.ts`            | Feature registration order.                                  |
+| `src/index.ts`           | Feature registration order.                                  |
 | `src/goal-*.ts`          | Goal commands, state, turns, and settlement.                 |
 | `src/auto-compaction.ts` | Automatic compaction and `/auto-compact`.                    |
 | `src/handoff.ts`         | Handoff, with credential checks in `src/secret-detector.ts`. |

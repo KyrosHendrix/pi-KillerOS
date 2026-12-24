@@ -1,42 +1,38 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { registerRequestActivity } from "./src/activity.ts";
+import { registerRequestActivity } from "./activity.ts";
 import {
   AUTO_COMPACT_COMMAND_SYNTAX,
   registerAutoCompaction,
-} from "./src/auto-compaction.ts";
+} from "./auto-compaction.ts";
 import {
   createSlashCommandResolver,
   registerAliases,
   registerSlashAutocomplete,
-} from "./src/commands.ts";
-import { registerFooter } from "./src/footer.ts";
-import {
-  GOAL_COMMAND_SYNTAX,
-  registerGoalCommand,
-} from "./src/goal-command.ts";
-import { registerGoalInterface } from "./src/goal-interface.ts";
-import { registerGoalRuntime } from "./src/goal-runtime.ts";
-import { registerGoalSettlement } from "./src/goal-settlement.ts";
-import { HANDOFF_COMMAND_SYNTAX, registerHandoff } from "./src/handoff.ts";
+} from "./commands.ts";
+import { registerFooter } from "./footer.ts";
+import { GOAL_COMMAND_SYNTAX, registerGoalCommand } from "./goal-command.ts";
+import { registerGoalInterface } from "./goal-interface.ts";
+import { registerGoalRuntime } from "./goal-runtime.ts";
+import { registerGoalSettlement } from "./goal-settlement.ts";
+import { HANDOFF_COMMAND_SYNTAX, registerHandoff } from "./handoff.ts";
 import {
   createCompletionNotifications,
   type CompletionNotificationDependencies,
-} from "./src/notifications.ts";
-import { registerCodexFastMode } from "./src/codex-fast.ts";
-import { registerPersonalInstructions } from "./src/personal-instructions.ts";
-import { createGoalRuntime } from "./src/goal-model.ts";
-import { registerShellUi } from "./src/shell-ui.ts";
-import { registerTaskList } from "./src/task-list.ts";
-import { registerWorkedFor } from "./src/worked-for.ts";
+} from "./notifications.ts";
+import { registerCodexFastMode } from "./codex-fast.ts";
+import { registerPersonalInstructions } from "./personal-instructions.ts";
+import { createGoalRuntime } from "./goal-model.ts";
+import { registerShellUi } from "./shell-ui.ts";
+import { registerTaskList } from "./task-list.ts";
+import { registerWorkedFor } from "./worked-for.ts";
 
 export {
   contextPercentRemaining,
   formatCost,
   formatContextProgress,
-} from "./src/footer.ts";
+} from "./footer.ts";
 export interface KillerosOptions {
   completionNotifications?: CompletionNotificationDependencies;
-  /** Output-token budget for /handoff summaries; invalid values fall back to killeros.json, then the default. */
   handoffMaxTokens?: number;
 }
 

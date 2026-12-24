@@ -372,7 +372,7 @@ export default (pi) => {
 
 test("handoff budget follows options, then killeros.json, then the default", function* (t) {
   const killeros = JSON.stringify(
-    new URL("../Killeros.ts", import.meta.url).href,
+    new URL("../src/index.ts", import.meta.url).href,
   );
   const extension = `import Killeros from ${killeros};
 export default (pi) => {

@@ -26,7 +26,6 @@
     "url": "git+https://github.com/KyrosHendrix/pi-KillerOS.git"
   },
   "files": [
-    "Killeros.ts",
     "src/*.ts",
     "themes/killeros.json",
     "README.md",
@@ -51,7 +50,7 @@
   },
   "pi": {
     "extensions": [
-      "./Killeros.ts"
+      "./src/index.ts"
     ],
     "themes": [
       "./themes/killeros.json"

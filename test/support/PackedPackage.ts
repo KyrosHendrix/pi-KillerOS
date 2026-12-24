@@ -71,7 +71,6 @@ function computeCacheKey(npmCli: string): string | undefined {
       hash.update(separator);
     };
     add("package.json", path.join(repositoryRoot, "package.json"));
-    add("Killeros.ts", path.join(repositoryRoot, "Killeros.ts"));
     for (const relative of collectKillerosFiles(
       path.join(repositoryRoot, "src"),
     ).sort()) {
@@ -159,7 +158,7 @@ function templateFromDirectory(directory: string) {
     assert.deepEqual(manifest.os, rootManifest.os);
     assert.deepEqual(manifest.os, ["win32"]);
     for (const file of [
-      "Killeros.ts",
+      "src/index.ts",
       "README.md",
       "CHANGELOG.md",
       "themes/killeros.json",
@@ -354,7 +353,7 @@ function buildTemplate(directory: string) {
   );
   assert.deepEqual(manifest.os, ["win32"]);
   for (const file of [
-    "Killeros.ts",
+    "src/index.ts",
     "README.md",
     "CHANGELOG.md",
     "themes/killeros.json",

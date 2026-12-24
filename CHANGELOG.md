@@ -4,6 +4,10 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+### Changed
+
+- The file that starts KillerOS is now `src/index.ts` instead of `Killeros.ts`. A normal install needs no change. If your Pi settings or your own code name `Killeros.ts`, use the new path.
+
 ### Fixed
 
 - `/compact` no longer leaves a goal showing as active with nothing running when the agent has already recorded that turn's progress. The next goal turn now starts.

@@ -79,7 +79,7 @@
       }
     },
     {
-      "files": ["Killeros.ts", "src/**/*.ts"],
+      "files": ["src/**/*.ts"],
       "rules": {
         "effect-v4/no-native-async": "error",
         "no-restricted-imports": [
@@ -108,7 +108,7 @@
       }
     },
     {
-      "files": ["Killeros.ts", "src/**/*.ts", "scripts/**/*.ts"],
+      "files": ["src/**/*.ts", "scripts/**/*.ts"],
       "rules": {
         "typescript/no-non-null-assertion": "error",
         "typescript/no-unsafe-type-assertion": "error"
