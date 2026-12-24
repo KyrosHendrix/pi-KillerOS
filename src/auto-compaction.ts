@@ -404,14 +404,15 @@ export function registerAutoCompaction(
 
   pi.registerCommand("auto-compact", {
     description: AUTO_COMPACT_DESCRIPTION,
-    handler: async (args, ctx) => {
-      if (args === COMPACT_SETTLED_ARGUMENT) {
-        if (checkAfterSettlement)
-          compactSettledRequest(ctx, checkAfterSettlement);
-        return;
-      }
-      await Effect.runPromise(autoCompactCommandEffect(args, ctx));
-    },
+    handler: (args, ctx) =>
+      Effect.runPromise(
+        args === COMPACT_SETTLED_ARGUMENT
+          ? Effect.sync(() => {
+              if (checkAfterSettlement)
+                compactSettledRequest(ctx, checkAfterSettlement);
+            })
+          : autoCompactCommandEffect(args, ctx),
+      ),
   });
 
   const notifyFailure = (ctx: ExtensionContext, error: unknown): void => {

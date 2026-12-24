@@ -17,7 +17,7 @@ import { entryUsage, lastAssistantMessage, wasAborted } from "./pi-context.ts";
 import { formatTokens, modelDisplayName } from "./display.ts";
 import { errorMessage } from "./errors.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
-import { Clock, Effect, Predicate } from "./effect.ts";
+import { Clock, Effect, Option, Predicate } from "./effect.ts";
 
 const WORKED_FOR_ENTRY_TYPE = "killeros-worked-for";
 const MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -94,16 +94,23 @@ function parseModelName(value: unknown): string | undefined {
   return sanitized || undefined;
 }
 
+function attempt<A>(run: () => A): A | undefined {
+  return Option.getOrUndefined(
+    Effect.runSync(
+      Effect.option(Effect.try({ try: run, catch: (cause) => cause })),
+    ),
+  );
+}
+
 function parseV4(
   data: Record<string, unknown>,
 ): WorkedForEntryDataV4 | undefined {
-  try {
-    if (Buffer.byteLength(JSON.stringify(data), "utf8") > MAX_PAYLOAD_BYTES)
-      return undefined;
-  } catch {
-    return undefined;
-  }
+  const payloadBytes = attempt(() =>
+    Buffer.byteLength(JSON.stringify(data), "utf8"),
+  );
   if (
+    payloadBytes === undefined ||
+    payloadBytes > MAX_PAYLOAD_BYTES ||
     !integer(data.milliseconds) ||
     !integer(data.tokens) ||
     !isWorkedForOutcome(data.outcome)
@@ -166,7 +173,7 @@ function parseV4(
 }
 
 function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
-  try {
+  return attempt(() => {
     let total = 0;
     for (const entry of ctx.sessionManager.getEntries()) {
       const tokens = entryUsage(entry)?.totalTokens;
@@ -174,9 +181,7 @@ function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
         total += tokens;
     }
     return total;
-  } catch {
-    return undefined;
-  }
+  });
 }
 
 function formatWorkedForDuration(milliseconds: number): string {

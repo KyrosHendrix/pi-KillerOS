@@ -111,6 +111,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
       ".oxlintrc.json",
       "tsconfig.json",
       "scripts/no-comments.ts",
+      "scripts/effect-v4.ts",
     ]) {
       copyFileSync(path.join(repositoryRoot, file), path.join(fixture, file));
     }
@@ -154,6 +155,13 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
           "export { spawnSync };",
           "Promise.resolve(1);",
           "export const promise = new Promise(async (resolve) => { resolve(1); });",
+          "export async function native() {",
+          "  try { await promise; } catch { return; }",
+          "  for await (const value of [promise]) void value;",
+          "  void promise.then(String);",
+          "}",
+          "export const Effect = { catch: () => 1 };",
+          "export const allowed = Effect.catch();",
           "export const cast = (value: unknown) => value as string;",
           "export const nonNull = (value: string | undefined) => value!;",
           'export function closed(value: "start" | "stop") {',
@@ -261,6 +269,26 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
         batch.output,
       );
       if (file === "Killeros.ts" || file.startsWith("src/")) {
+        assert.deepEqual(
+          [
+            ...output.matchAll(
+              /effect-v4\(no-native-async\): Replace (.+?) with/gu,
+            ),
+          ]
+            .map(([, found]) => found)
+            .sort(),
+          [
+            "Promise methods",
+            "Promise methods",
+            "async functions",
+            "async functions",
+            "await",
+            "for await",
+            "new Promise",
+            "try",
+          ],
+          batch.output,
+        );
         assert.match(
           output,
           /no-restricted-imports[\s\S]*?spawnSync[\s\S]*?Start child processes asynchronously; a synchronous call freezes Pi's terminal\./u,
@@ -284,7 +312,7 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
       } else {
         assert.doesNotMatch(
           output,
-          /no-restricted-(?:imports|properties)/u,
+          /no-restricted-(?:imports|properties)|effect-v4/u,
           batch.output,
         );
       }
