@@ -403,8 +403,9 @@ const inspectGoalFileEffect = Effect.fnUntraced(function* (
     catch: goalFileError,
   }).pipe(
     Effect.catchTag("GoalFileError", (error) =>
-      hasErrorCode(error.cause, "ENOENT") ||
-      hasErrorCode(error.cause, "ENOTDIR")
+      ["ENOENT", "ENOTDIR", "ENAMETOOLONG"].some((code) =>
+        hasErrorCode(error.cause, code),
+      )
         ? Effect.succeed(undefined)
         : Effect.fail(error),
     ),
@@ -461,11 +462,13 @@ const GOAL_RELATIVE_FILE_PATTERN =
 const GOAL_DESTINATION_PATTERN =
   /\b(?:create|write|save|generate)\b[^\r\n]{0,160}?\b(?:file|document|markdown|report|spreadsheet|presentation|image)\b\s+(?:to|at|as|destination(?:\s+is)?|output(?:\s+(?:to|at))?)\b\s*(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)'|([A-Za-z]:\\[^\s,;]+|\/[^\s,;]+))/giu;
 const GOAL_DIRECT_PATTERN =
-  /\b(?:create\s*(?:or|and|\/)\s*)?(?:create|update|edit|fix|refactor|migrate)\s+(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/giu;
+  /\b(?:create\s*,?\s*(?:or|and|\/)\s*)?(?:create|update|edit|fix|refactor|migrate)\s+(?:`([^`\r\n]+)`|"([^"\r\n]+)"|'([^'\r\n]+)')/giu;
 
 const GOAL_NEW_FILE_PATTERN =
-  /(?:^|[\\/])(?:[^\\/]*\.[A-Za-z0-9]{1,12}|\.[^\\/]+|Makefile|Dockerfile)$/iu;
-const GOAL_CREATE_PATTERN = /^create|\bcreat(?:e|ing)\s+it\b/iu;
+  /(?:^|[\\/])(?:[^\\/]*\.[A-Za-z0-9]{1,12}|\.[^\\/]+|Makefile|Dockerfile|LICENSE|NOTICE|README|CHANGELOG|CODEOWNERS|(?:pre|post|commit|prepare-commit)-[a-z-]+)$/iu;
+const GOAL_CREATE_IF_MISSING_PATTERN =
+  /(?:^|[.,;(]\s*|\bor\s+)creat(?:e|ing)\s+(?:it|(?:the|this|that)\s+file|if|when)\b/iu;
+const GOAL_GIT_REF_PATTERN = /^\s+(?:branch|tag)\b/iu;
 
 function quotedText(match: RegExpExecArray): string | undefined {
   return match[1] ?? match[2] ?? match[3];
@@ -600,7 +603,11 @@ export const inferGoalVerificationEffect = Effect.fn(
         destination: false,
         mayBeMissing:
           GOAL_NEW_FILE_PATTERN.test(quoted.trim()) &&
-          GOAL_CREATE_PATTERN.test(objective.slice(match.index)),
+          !GOAL_GIT_REF_PATTERN.test(
+            objective.slice(match.index + match[0].length),
+          ) &&
+          (/^create/iu.test(match[0]) ||
+            GOAL_CREATE_IF_MISSING_PATTERN.test(objective)),
       });
   }
   const operands = new Set<string>();

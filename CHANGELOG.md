@@ -18,7 +18,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS shows a warning and skips the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
 - Security: `/handoff` now also stops when the summary sets a password or key with PowerShell, `set` or `setx`, or contains a connection URL with a password but no username.
 - `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.
-- A goal such as ``/goal Fix `auth.login` `` can now complete. After "fix", "edit", "update", "refactor" or "migrate", KillerOS treats quoted text as the goal's file only when that file already exists. If the agent may create it, write "create or update". "Create" with text that is not a file name, such as a branch, can also complete.
+- A goal such as ``/goal Fix `auth.login` `` can now complete. After "fix", "edit", "update", "refactor" or "migrate", KillerOS treats quoted text as the goal's file only when that file already exists. If the agent may create it, write "create or update". "Create" with a folder, branch or tag name can also complete.
 - `/goal` now stops with an error when another program has locked the goal's file. Before, the goal started but could never complete. Close the program, then run `/goal` again.
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.

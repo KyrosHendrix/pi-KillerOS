@@ -6,6 +6,7 @@ import {
   getAgentDir,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import { Effect } from "./effect.ts";
 import { fileStamp, readUnlinkedFileEffect } from "./file-identity.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
@@ -160,7 +161,7 @@ export function registerPersonalInstructions(pi: ExtensionAPI): void {
     );
     if (rejectedImport !== undefined && rejectedImport !== reportedImport)
       ctx.ui.notify(
-        `Personal instructions were not loaded from ${safeTerminalText(rejectedImport)}. Import an unlinked UTF-8 .md file of up to 32 KiB inside Pi's agent directory, without text that looks like a credential.`,
+        `Personal instructions were not loaded from ${safeTerminalText(truncateToWidth(rejectedImport, 200, "…"))}. Import an unlinked UTF-8 .md file of up to 32 KiB inside Pi's agent directory, without text that looks like a credential.`,
         "warning",
       );
     reportedImport = rejectedImport;

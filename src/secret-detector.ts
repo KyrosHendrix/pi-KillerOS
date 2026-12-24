@@ -28,7 +28,7 @@ const CMD_SET_PATTERN = new RegExp(
   "gimu",
 );
 const CMD_SETX_PATTERN = new RegExp(
-  String.raw`\bsetx(?<=${COMMAND_START}setx)(?:\.exe)?[\t ]+(?:\/m[\t ]+)?\\*"?(?<key>\w+)\\*"?[\t ]+(?:(?<escape>\\*)"${REFERENCE_VALUE}(?<double>[^"\r\n]+)|${REFERENCE_VALUE}(?<bare>[^\s"\x60&|]+)(?=["\x60&|]|[\t ]*(?:$|[\r&|;]|\/m\b)))`,
+  String.raw`\bsetx(?<=${COMMAND_START}setx)(?:\.exe)?[\t ]+(?:\/m[\t ]+)?\\*"?(?<key>\w+)\\*"?[\t ]+(?:(?<escape>\\*)"${REFERENCE_VALUE}(?<double>[^"\r\n]+)|'${REFERENCE_VALUE}(?<single>[^'\r\n]+)'|${REFERENCE_VALUE}(?<bare>[^\s"'\x60&|<>]+)(?=["\x60&|]|[\t ]*(?:$|[\r&|;<>#]|\d>|\/m\b)))`,
   "gimu",
 );
 const ASSIGNMENT_PATTERNS = [

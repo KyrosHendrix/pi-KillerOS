@@ -126,6 +126,13 @@ test("Personal instruction imports reject credential files and credential text",
         type: "warning",
       },
     ]);
+    writeFileSync(local, `@\u202E${"a".repeat(300)}.md\n`);
+    assert.equal(yield* promptFor(pi), shared);
+    assert.match(
+      String((yield* pi.notices())[0]?.message),
+      /^Personal instructions were not loaded from a{199}…\. /u,
+    );
+    writeFileSync(local, `@${personal}\n`);
     writeFileSync(personal, `\uFEFF${personalMarker}\n`);
     assert.equal(
       yield* promptFor(pi),

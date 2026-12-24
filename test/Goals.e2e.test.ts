@@ -11,7 +11,7 @@ import {
   type ProviderReply,
   type ProviderRequest,
 } from "./support/LocalProvider.ts";
-import type { SessionManager } from "./support/PiModules.ts";
+import { SessionManager } from "./support/PiModules.ts";
 import {
   declares,
   fixtureProvider,
@@ -393,6 +393,34 @@ test("/goal counts recorded usage but not idle cache refreshes or usage before t
     yield* assertTokens("30.1k");
     yield* pi.prompt("/record-usage subagent");
     yield* assertTokens("230k");
+  });
+});
+
+test("a goal saved by an earlier version excludes usage recorded before it", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const { file } = pi.addSession("the earlier version");
+    const session = SessionManager.open(file);
+    session.appendUsage("subagent", "fixture", "local", {
+      input: 200_000,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 200_000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    });
+    session.appendCustomEntry("killeros-goal", {
+      version: 1,
+      event: "set",
+      state: { ...goalState(), baselineTokens: 2_100 },
+    });
+    yield* pi.switchTo(file);
+    yield* ask(pi, "/goal resume", say("Used tokens.", 30_120));
+    yield* pi.notices();
+    yield* pi.prompt("/goal");
+    assert.match(
+      String((yield* pi.notices())[0]?.message.split("\n")[0]),
+      / · 30\.1k tokens$/u,
+    );
   });
 });
 

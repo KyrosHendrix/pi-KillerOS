@@ -149,6 +149,8 @@ test("quoted text that is not an existing file does not become a deliverable", f
       "Refactor `src/auth`",
       "Create `src/auth`",
       "Create `feature/login` branch",
+      "Create `release/1.0` branch",
+      "Create `v1.2.3` tag",
     ]) {
       yield* attempt(pi, `/goal ${objective}`, complete);
       const goal = pi.goal();
@@ -353,12 +355,16 @@ test("a missing deliverable pauses the goal until the file exists", function* (t
 
 test("a goal that may create its file cannot complete without it", function* (t) {
   yield* run(t, { settings }, function* (pi) {
-    const target = path.join(pi.project, "CHANGES.md");
-    for (const objective of [
-      "Create or update `CHANGES.md`",
-      "Create/update `CHANGES.md`",
-      "Update `CHANGES.md`, creating it if it is missing",
-    ]) {
+    for (const [file, objective] of [
+      ["CHANGES.md", "Create, or update `CHANGES.md`"],
+      ["CHANGES.md", "Create/update `CHANGES.md`"],
+      ["CHANGES.md", "Update `CHANGES.md`, creating it if it is missing"],
+      ["CHANGES.md", "Update `CHANGES.md` (create if missing)"],
+      ["CHANGES.md", "Create it if missing, then update `CHANGES.md`"],
+      ["LICENSE", "Create `./LICENSE`"],
+      [".husky/pre-commit", "Create `.husky/pre-commit`"],
+    ] as const) {
+      const target = path.join(pi.project, file);
       const rejected = yield* attempt(pi, `/goal ${objective}`, complete);
       has(rejected ?? {}, { isError: true, text: notRegular(target) });
       assert.equal(pi.goal().status, "paused");
