@@ -272,7 +272,7 @@ Keep `overrides` the same in `package.json` for npm and `pnpm-workspace.yaml` fo
 
 | Path                     | What you'll find                                                |
 | ------------------------ | --------------------------------------------------------------- |
-| `start.ts`               | Entry point. Loads `dist/killeros.cjs` if present, else `src/`. |
+| `index.ts`               | Entry point. Loads `dist/killeros.cjs` if present, else `src/`. |
 | `scripts/build.ts`       | Bundles `src/` and Effect while npm packs a release.            |
 | `scripts/prepare.ts`     | Runs that build when Pi installs KillerOS from GitHub.          |
 | `src/index.ts`           | Feature registration order.                                     |

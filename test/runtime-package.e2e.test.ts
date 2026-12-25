@@ -8,7 +8,7 @@ import {
   contextPercentRemaining,
   formatContextProgress,
   formatCost,
-} from "../src/index.ts";
+} from "../index.ts";
 import { test, wait } from "./support/EffectTest.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { has, record } from "./support/JsonRecord.ts";
@@ -63,7 +63,8 @@ for (const mode of ["tui", "rpc", "print", "json"] as const)
     writeFileSync(
       probe,
       `import { appendFileSync } from "node:fs";
-import * as entry from "killeros/src/index.ts";
+import * as entry from "killeros";
+import * as sourceEntry from "killeros/src/index.ts";
 const save = (value) => appendFileSync(${JSON.stringify(history)}, JSON.stringify(value) + "\\n");
 export default function (pi) {
   pi.registerCommand("package-reload", { handler: (_args, ctx) => ctx.reload() });
@@ -74,6 +75,7 @@ export default function (pi) {
       event: "start:" + reason,
       mode: ctx.mode,
       exports: Object.keys(entry).filter((name) => typeof entry[name] === "function").sort(),
+      sourceExports: Object.keys(sourceEntry).filter((name) => typeof sourceEntry[name] === "function").sort(),
       goalCommands: pi.getCommands().filter(({ name }) => name === "goal").length,
       goalTools: pi.getAllTools().filter(({ name }) => name === "killeros_goal_update").map(({ exposure }) => exposure),
       settings: pi.getSettings(),
@@ -140,15 +142,17 @@ export default function (pi) {
         ? { lastChangelogVersion: piVersion, theme: "killeros" }
         : {};
     assert.deepEqual(readJson(settings), expectedSettings);
+    const expectedExports = [
+      "contextPercentRemaining",
+      "default",
+      "formatContextProgress",
+      "formatCost",
+    ];
     const start = (reason: string) => ({
       event: `start:${reason}`,
       mode,
-      exports: [
-        "contextPercentRemaining",
-        "default",
-        "formatContextProgress",
-        "formatCost",
-      ],
+      exports: expectedExports,
+      sourceExports: expectedExports,
       goalCommands: 1,
       goalTools: ["model-only"],
       settings: expectedSettings,

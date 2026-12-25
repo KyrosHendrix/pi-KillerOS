@@ -359,6 +359,18 @@ export function registerAutoCompaction(
 
   pi.registerCommand("auto-compact", {
     description: AUTO_COMPACT_DESCRIPTION,
+    getArgumentCompletions: (prefix) => {
+      const normalized = prefix.trimStart().toLowerCase();
+      const actions = [
+        { value: "default", description: "Return to the default threshold" },
+        { value: "off", description: "Turn automatic compaction off" },
+        { value: "on", description: "Turn automatic compaction on" },
+        { value: "status", description: "Show the current threshold" },
+      ];
+      return actions
+        .filter((action) => action.value.startsWith(normalized))
+        .map((action) => ({ ...action, label: action.value }));
+    },
     handler: (args, ctx) =>
       Effect.runPromise(
         args === COMPACT_SETTLED_ARGUMENT

@@ -212,6 +212,10 @@ test("Editor and autocomplete use the shared resolver, theme role, and safe widt
         "[Extension] /auto-compact [status|on|off|default|<percent>] — Inspect or change automatic compaction",
       ],
       [
+        "/codex-fast",
+        "[Extension] /codex-fast [status] — Toggle or report Codex fast mode",
+      ],
+      [
         "/handoff",
         "[Extension] /handoff [next-session focus] — Create a fresh session with a continuation handoff",
       ],
@@ -247,7 +251,7 @@ test("commands known only from another suggestion source stay safe and can be cl
   assert.equal(resolver.getCommandCatalog().has("fallback"), false);
 });
 
-test("Pi lists the KillerOS commands and completes the /goal subcommands", function* (t) {
+test("Pi lists the KillerOS commands and completes command subcommands", function* (t) {
   yield* run(t, { mode: "tui", extension }, function* (pi) {
     const { commands } = yield* pi.event("session_start");
     assert.ok(Array.isArray(commands));
@@ -260,18 +264,25 @@ test("Pi lists the KillerOS commands and completes the /goal subcommands", funct
         .sort(),
       ["auto-compact", "codex-fast", "exit", "goal", "handoff", "notification"],
     );
-    yield* draft(pi, "/goal x");
-    pi.terminal.write("\x7f");
-    const completed = yield* editorUntil(
-      pi,
-      ({ text, suggestions }) =>
-        text === "/goal " &&
-        JSON.stringify(record(suggestions).lines) === '["/goal "]',
-    );
-    assert.deepEqual(
-      itemsOf(completed).map(({ value }) => value),
-      ["clear", "edit", "pause", "resume"],
-    );
+    for (const [command, expected] of [
+      ["/goal ", ["clear", "edit", "pause", "resume"]],
+      ["/auto-compact ", ["default", "off", "on", "status"]],
+      ["/codex-fast ", ["status"]],
+    ] as const) {
+      yield* draft(pi, `${command}x`);
+      pi.terminal.write("\x7f");
+      const completed = yield* editorUntil(
+        pi,
+        ({ text, suggestions }) =>
+          text === command &&
+          JSON.stringify(record(suggestions).lines) ===
+            JSON.stringify([command]),
+      );
+      assert.deepEqual(
+        itemsOf(completed).map(({ value }) => value),
+        expected,
+      );
+    }
   });
 }, 120_000);
 

@@ -36,4 +36,7 @@ const killeros = existsSync(bundlePath)
   ? loadBundle()
   : await import("./src/index.ts");
 
+export type { KillerosOptions } from "./src/index.ts";
+export const { contextPercentRemaining, formatCost, formatContextProgress } =
+  killeros;
 export default killeros.default;

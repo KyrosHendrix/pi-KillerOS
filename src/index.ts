@@ -19,7 +19,10 @@ import {
   createCompletionNotifications,
   type CompletionNotificationDependencies,
 } from "./notifications.ts";
-import { registerCodexFastMode } from "./codex-fast.ts";
+import {
+  CODEX_FAST_COMMAND_SYNTAX,
+  registerCodexFastMode,
+} from "./codex-fast.ts";
 import { registerPersonalInstructions } from "./personal-instructions.ts";
 import { createGoalRuntime } from "./goal-model.ts";
 import { registerShellUi } from "./shell-ui.ts";
@@ -45,6 +48,7 @@ export default function Killeros(
   const goalRuntime = createGoalRuntime();
   const commandResolver = createSlashCommandResolver(pi, {
     "auto-compact": AUTO_COMPACT_COMMAND_SYNTAX,
+    "codex-fast": CODEX_FAST_COMMAND_SYNTAX,
     goal: GOAL_COMMAND_SYNTAX,
     handoff: HANDOFF_COMMAND_SYNTAX,
   });

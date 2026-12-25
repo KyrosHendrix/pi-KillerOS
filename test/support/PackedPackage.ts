@@ -68,7 +68,7 @@ function computeCacheKey(npmCli: string): string | undefined {
       hash.update(readFileSync(file));
       hash.update(separator);
     };
-    for (const file of ["package.json", "start.ts", "scripts/build.ts"])
+    for (const file of ["package.json", "index.ts", "scripts/build.ts"])
       add(file, path.join(repositoryRoot, file));
     for (const relative of collectKillerosFiles(
       path.join(repositoryRoot, "src"),
@@ -157,7 +157,7 @@ function templateFromDirectory(directory: string) {
     assert.deepEqual(manifest.os, rootManifest.os);
     assert.deepEqual(manifest.os, ["win32"]);
     for (const file of [
-      "start.ts",
+      "index.ts",
       "dist/killeros.cjs",
       "src/index.ts",
       "README.md",
@@ -226,7 +226,7 @@ function buildTemplate(directory: string) {
   const globalConfig = path.join(directory, "global.npmrc");
   for (const file of [
     "package.json",
-    "start.ts",
+    "index.ts",
     "src",
     "themes",
     "README.md",
@@ -372,7 +372,7 @@ function buildTemplate(directory: string) {
   );
   assert.deepEqual(manifest.os, ["win32"]);
   for (const file of [
-    "start.ts",
+    "index.ts",
     "dist/killeros.cjs",
     "src/index.ts",
     "README.md",

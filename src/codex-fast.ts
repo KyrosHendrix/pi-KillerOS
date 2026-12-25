@@ -9,6 +9,8 @@ import {
   toggleCodexFast,
 } from "./codex-fast-state.ts";
 
+export const CODEX_FAST_COMMAND_SYNTAX = "/codex-fast [status]";
+
 const codexFastCommandEffect = Effect.fnUntraced(function* (
   args: string,
   ctx: ExtensionCommandContext,
@@ -33,6 +35,13 @@ const codexFastCommandEffect = Effect.fnUntraced(function* (
 export function registerCodexFastMode(pi: ExtensionAPI): void {
   pi.registerCommand("codex-fast", {
     description: "Toggle or report Codex fast mode",
+    getArgumentCompletions: (prefix) => {
+      const normalized = prefix.trimStart().toLowerCase();
+      const actions = [{ value: "status", description: "Check fast mode" }];
+      return actions
+        .filter((action) => action.value.startsWith(normalized))
+        .map((action) => ({ ...action, label: action.value }));
+    },
     handler: (args, ctx) =>
       Effect.runPromise(codexFastCommandEffect(args, ctx)),
   });
