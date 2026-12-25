@@ -42,6 +42,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
 - KillerOS now warns you when `AGENTS.local.md` is saved as UTF-16, which `>` does in Windows PowerShell 5.1, and leaves it out. Before, it sent unreadable text to the model. Save the file as UTF-8.
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.
+- The activity line now says "Running… command" for Pi's `powershell` tool, as it does for `bash`, instead of "Working… using powershell".
 - Alt+Enter now follows your keybinding, such as queueing a follow-up message, instead of always adding a line break.
 - Token totals in receipts and goals now include usage that other extensions record, such as subagent runs. A goal counts this usage only while it is working: usage that another extension records after the goal completes, pauses or becomes blocked is left out.
 - The editor border and prompt now change color when your message starts with `!`, so you can see that Pi will run it as a shell command. The KillerOS editor used to hide that sign.

@@ -59,6 +59,7 @@ function formatActivityMessage(
           detail = "editing";
           break;
         case "bash":
+        case "powershell":
           verb = "Running…";
           detail = "command";
           break;

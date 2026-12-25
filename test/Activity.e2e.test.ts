@@ -157,9 +157,15 @@ test("Activity lifecycle copy tracks real request progress and settles truthfull
       mode: "tui",
       model: models[0],
       windows: { [models[0]]: 100_000, [models[1]]: 100_000 },
-      tools: "+read",
+      tools: "+read,+powershell",
       extension: probe({
-        tools: ["bash", "my-tool", "switch-model", "failing-tool"],
+        tools: [
+          "bash",
+          "powershell",
+          "my-tool",
+          "switch-model",
+          "failing-tool",
+        ],
         models,
         followUp: "Continue with the queued work.",
       }),
@@ -190,6 +196,12 @@ test("Activity lifecycle copy tracks real request progress and settles truthfull
             "Running… (esc to interrupt · command)",
             reviewing,
           ],
+          [
+            "powershell",
+            { command: "echo fixture" },
+            "Running… (esc to interrupt · command)",
+            reviewing,
+          ],
           ["my-tool", {}, using("my-tool"), reviewing],
           ["switch-model", {}, using("switch-model"), reviewing],
           ["failing-tool", {}, using("failing-tool"), recovering],
@@ -197,7 +209,7 @@ test("Activity lifecycle copy tracks real request progress and settles truthfull
         { kind: "text", content: "The controlled work is finished." },
       );
       const followUp = first.hold();
-      has((yield* pi.request(8)).body, { model: models[1] });
+      has((yield* pi.request(9)).body, { model: models[1] });
       yield* shows(pi, mapping);
       assert.equal(pi.events("agent_settled").length, 0);
       followUp.release();
