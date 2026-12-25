@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "./support/EffectTest.ts";
 import { record, stringField } from "./support/JsonRecord.ts";
@@ -110,5 +110,44 @@ test("Alt+Enter queues a follow-up when the user binds it", function* (t) {
     answer.release();
     yield* pi.request(2);
     yield* pi.screen("The second answer.");
+  });
+});
+
+test("The editor marks a draft that runs as a shell command", function* (t) {
+  const extension = `import { appendFileSync } from "node:fs";
+export default function (pi) {
+  pi.on("session_start", (_event, ctx) => {
+    const factory = ctx.ui.getEditorComponent();
+    const colorOf = (row, colors) => colors.find((color) => row.startsWith(ctx.ui.theme.fg(color, "x").split("x")[0]));
+    ctx.ui.setEditorComponent((tui, theme, keys) => {
+      const editor = factory(tui, theme, keys);
+      const render = editor.render.bind(editor);
+      editor.render = (width) => {
+        const rows = render(width);
+        const state = [editor.getText(), colorOf(rows[0], ["bashMode", "borderMuted"]), colorOf(rows[1], ["bashMode", "text"])];
+        appendFileSync(new URL("./editor.jsonl", import.meta.url), JSON.stringify(state) + "\\n");
+        return rows;
+      };
+      return editor;
+    });
+  });
+}`;
+  yield* run(t, { mode: "tui", extension }, function* (pi) {
+    const file = path.join(pi.directory, "editor.jsonl");
+    const shows = (text: string, border: string, prompt: string) =>
+      pi.screenUntil(
+        () =>
+          existsSync(file) &&
+          readFileSync(file, "utf8").split("\n").at(-2) ===
+            JSON.stringify([text, border, prompt]),
+      );
+    yield* shows("", "borderMuted", "text");
+    pi.terminal.write(" !echo hi");
+    yield* shows(" !echo hi", "bashMode", "bashMode");
+    pi.terminal.write("\x15");
+    yield* shows("", "borderMuted", "text");
+    pi.terminal.write("Say hi!");
+    yield* shows("Say hi!", "borderMuted", "text");
+    assert.deepEqual(pi.provider.requests, []);
   });
 });

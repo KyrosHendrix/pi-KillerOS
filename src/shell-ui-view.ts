@@ -356,7 +356,9 @@ class PiCodeEditor extends CustomEditor {
     }
 
     const dim = (text: string): string => this.runtimeTheme.fg("dim", text);
-    const isEmpty = this.getText() === "";
+    const draft = this.getText();
+    const isEmpty = draft === "";
+    const isShellCommand = draft.trimStart().startsWith("!");
     let catalog:
       | ReturnType<SlashCommandResolver["getCommandCatalog"]>
       | undefined;
@@ -373,7 +375,7 @@ class PiCodeEditor extends CustomEditor {
     for (let index = 1; index < bottomBorderIndex; index += 1) {
       const isPromptLine = index === 1 && !isScrolledHeader;
       const prefix = isPromptLine
-        ? this.runtimeTheme.fg("text", "❯\u00A0")
+        ? this.runtimeTheme.fg(isShellCommand ? "bashMode" : "text", "❯\u00A0")
         : "  ";
       let content = lines[index] ?? "";
       if (isPromptLine && isEmpty) {
@@ -400,7 +402,10 @@ class PiCodeEditor extends CustomEditor {
       rendered.push(`  ${padRight(lines[index] ?? "", innerWidth)}`);
     }
     return [
-      this.runtimeTheme.fg("borderMuted", "─".repeat(width)),
+      this.runtimeTheme.fg(
+        isShellCommand ? "bashMode" : "borderMuted",
+        "─".repeat(width),
+      ),
       ...rendered.map((line) => truncateToWidth(line, width, "")),
     ];
   }

@@ -36,6 +36,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.
 - Alt+Enter now follows your keybinding, such as queueing a follow-up message, instead of always adding a line break.
 - Token totals in receipts and goals now include usage that other extensions record, such as subagent runs. A goal counts this usage only while it is working: usage that another extension records after the goal completes, pauses or becomes blocked is left out.
+- The editor border and prompt now change color when your message starts with `!`, so you can see that Pi will run it as a shell command. The KillerOS editor used to hide that sign.
 
 ## [4.3.1] - 2026-12-23
 
