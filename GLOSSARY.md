@@ -115,7 +115,7 @@ A recognized test, lint, type-check, or build command that the agent ran during 
 ## Trust
 
 **Trusted project**:
-A project folder the user has trusted in Pi. **Personal instructions** apply only there.
+A project folder that Pi treats as trusted, either by default or by the user's trust decision. **Receipts** and **Personal instructions** apply only there.
 
 **Personal instructions**:
 Private, untracked additions to the system prompt that a **Trusted project** supplies.
