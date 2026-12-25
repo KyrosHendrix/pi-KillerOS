@@ -241,6 +241,7 @@ Treat `statusKey: "killeros-task-list"` the same way, as a separate label beside
 
 ## Build from source
 
+
 Pi loads a checkout's TypeScript directly, so there's no build step. Use [Node.js](https://nodejs.org/) 26.13.0 and [pnpm](https://pnpm.io/) 12.26.0. Disable any installed copy of KillerOS, then run these commands from the checkout:
 
 ```powershell
