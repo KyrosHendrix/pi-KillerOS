@@ -118,12 +118,16 @@ const readImportedTextEffect = Effect.fnUntraced(
 const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
   cache: InstructionsCache,
   cwd: string,
-): Effect.fn.Return<{ prompt?: string; rejectedImport?: string }> {
+): Effect.fn.Return<{ prompt?: string; warning?: string }> {
   const local = yield* readLocalTextEffect(
     cache,
     path.join(cwd, PERSONAL_INSTRUCTIONS_FILE),
   );
   if (!local) return {};
+  if (local.includes("\0"))
+    return {
+      warning: `Personal instructions were not loaded from ${PERSONAL_INSTRUCTIONS_FILE}. Save it as UTF-8 text.`,
+    };
 
   const importMatch = local.trim().match(/^@(.+)$/u);
   let content = local;
@@ -134,7 +138,10 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
         ? path.join(os.homedir(), requestedPath.slice(2))
         : path.resolve(cwd, requestedPath);
     const imported = yield* readImportedTextEffect(cache, importedPath);
-    if (!imported) return { rejectedImport: requestedPath };
+    if (!imported)
+      return {
+        warning: `Personal instructions were not loaded from ${safeTerminalText(truncateToWidth(requestedPath, 200, "…"))}. Import an unlinked UTF-8 .md file of up to 32 KiB inside Pi's agent directory, without text that looks like a credential.`,
+      };
     content = imported;
   }
   return {
@@ -144,10 +151,10 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
 
 export function registerPersonalInstructions(pi: ExtensionAPI): void {
   const cache: InstructionsCache = new Map();
-  let reportedImport: string | undefined;
+  let reportedWarning: string | undefined;
   const clearCache = (): void => {
     cache.clear();
-    reportedImport = undefined;
+    reportedWarning = undefined;
   };
   pi.on("session_start", clearCache);
   pi.on("session_shutdown", clearCache);
@@ -156,15 +163,12 @@ export function registerPersonalInstructions(pi: ExtensionAPI): void {
       clearCache();
       return;
     }
-    const { prompt, rejectedImport } = Effect.runSync(
+    const { prompt, warning } = Effect.runSync(
       resolvePersonalInstructionsEffect(cache, ctx.cwd),
     );
-    if (rejectedImport !== undefined && rejectedImport !== reportedImport)
-      ctx.ui.notify(
-        `Personal instructions were not loaded from ${safeTerminalText(truncateToWidth(rejectedImport, 200, "…"))}. Import an unlinked UTF-8 .md file of up to 32 KiB inside Pi's agent directory, without text that looks like a credential.`,
-        "warning",
-      );
-    reportedImport = rejectedImport;
+    if (warning !== undefined && warning !== reportedWarning)
+      ctx.ui.notify(warning, "warning");
+    reportedWarning = warning;
     if (prompt === undefined) return;
     return {
       systemPrompt: [event.systemPrompt, "", prompt].join("\n"),

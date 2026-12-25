@@ -141,6 +141,30 @@ test("Personal instruction imports reject credential files and credential text",
   });
 });
 
+test("Personal instructions saved as UTF-16 warn once instead of reaching the model", function* (t) {
+  yield* run(t, options, function* (pi) {
+    const { local } = filesOf(pi);
+    const shared = yield* promptFor(pi);
+    yield* pi.notices();
+    writeFileSync(local, Buffer.from(`\uFEFF${personalMarker}\r\n`, "utf16le"));
+    assert.equal(yield* promptFor(pi), shared);
+    assert.equal(yield* promptFor(pi), shared);
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message:
+          "Personal instructions were not loaded from AGENTS.local.md. Save it as UTF-8 text.",
+        type: "warning",
+      },
+    ]);
+    writeFileSync(local, `${personalMarker}\n`);
+    assert.equal(
+      yield* promptFor(pi),
+      withInstructions(shared, `${personalMarker}\n`),
+    );
+    assert.deepEqual(yield* pi.notices(), []);
+  });
+});
+
 test("Personal instruction truncation preserves valid UTF-8", function* (t) {
   yield* run(t, options, function* (pi) {
     const shared = yield* promptFor(pi);

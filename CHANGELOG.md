@@ -39,6 +39,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Security: `/handoff` and imported personal instructions now also recognize the new GitHub app tokens, sign-in tokens sent as `Bearer`, npm registry logins, database and Azure connection strings, and keys from Google, Hugging Face, PyPI, SendGrid, DigitalOcean, Slack apps and Stripe. Keys longer than 255 characters no longer slip through.
 - `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
+- KillerOS now warns you when `AGENTS.local.md` is saved as UTF-16, which `>` does in Windows PowerShell 5.1, and leaves it out. Before, it sent unreadable text to the model. Save the file as UTF-8.
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.
 - Alt+Enter now follows your keybinding, such as queueing a follow-up message, instead of always adding a line break.
 - Token totals in receipts and goals now include usage that other extensions record, such as subagent runs. A goal counts this usage only while it is working: usage that another extension records after the goal completes, pauses or becomes blocked is left out.
