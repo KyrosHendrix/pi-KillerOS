@@ -56,13 +56,14 @@ const cancel = Effect.fnUntraced(function* (pi: ScenarioPi) {
 });
 
 test("handoff owns terminal input while generating and leaves a visible idle child", function* (t) {
-  const extension = `export default (pi) => {
+  const extension = `import { writeFileSync } from "node:fs";
+export default (pi) => {
   let input = "";
   pi.on("session_start", (_event, ctx) => {
     ctx.ui.onTerminalInput((data) => {
       input += data;
       if (input.includes("${draft}"))
-        setImmediate(() => ctx.ui.setTitle("Editor holds [" + ctx.ui.getEditorText() + "]"));
+        setImmediate(() => writeFileSync(new URL("./editor.json", import.meta.url), JSON.stringify([ctx.ui.getEditorText()])));
     });
   });
 };`;
@@ -85,8 +86,9 @@ test("handoff owns terminal input while generating and leaves a visible idle chi
     );
     const beforeDraft = pi.terminal.sequence;
     pi.terminal.write(draft);
+    const editor = path.join(pi.directory, "editor.json");
     const loading = yield* pi.screenUntil(
-      () => pi.terminal.titles.includes("Editor holds []"),
+      () => existsSync(editor) && readFileSync(editor, "utf8") === '[""]',
       beforeDraft,
     );
     assert.doesNotMatch(loading, new RegExp(draft, "u"));
