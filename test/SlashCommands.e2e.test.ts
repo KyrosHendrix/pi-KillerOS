@@ -278,7 +278,10 @@ test("Pi lists the KillerOS commands and completes command subcommands", functio
           JSON.stringify(record(suggestions).lines) ===
             JSON.stringify([command]),
       );
-      assert.deepEqual(itemsOf(completed).map(({ value }) => value), expected);
+      assert.deepEqual(
+        itemsOf(completed).map(({ value }) => value),
+        expected,
+      );
     }
   });
 }, 120_000);
