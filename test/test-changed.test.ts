@@ -129,7 +129,7 @@ test("test:changed dry run prints the selection without running it", function* (
 test("KillerOS changes reach direct test importers and tests that use support files", function* () {
   assert.ok(
     selectTests(["src/goal-model.ts"]).includes(
-      "test/runtime-fast.e2e.test.ts",
+      "test/runtime-native-provider.e2e.test.ts",
     ),
   );
 });
