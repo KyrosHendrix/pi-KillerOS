@@ -6,7 +6,7 @@ import { test } from "./support/EffectTest.ts";
 import { scenarioRunner, type ScenarioPi } from "./support/ScenarioPi.ts";
 
 const run = scenarioRunner("killeros-compaction-settings-");
-const usage = "Usage: /auto-compact [status|on|off|<percent 0-100>]";
+const usage = "Usage: /auto-compact [status|on|off|default|<percent 0-100>]";
 const defaultThreshold =
   "25% remaining or 400K tokens used, whichever comes first";
 const retained = {
@@ -82,6 +82,20 @@ test("RPC /auto-compact updates keep unknown settings and reject invalid argumen
       assert.deepEqual(JSON.parse(settings(pi)), {
         ...retained,
         autoCompaction: { ...future, enabled, percentRemaining },
+      });
+    }
+    for (const [argument, enabled, notice] of [
+      ["default", true, ` threshold: ${defaultThreshold} (on)`],
+      ["off", false, `: off (threshold ${defaultThreshold})`],
+      ["default", false, ` threshold: ${defaultThreshold} (off)`],
+    ] as const) {
+      assert.deepEqual(
+        yield* command(pi, argument),
+        info(`Automatic compaction${notice}`),
+      );
+      assert.deepEqual(JSON.parse(settings(pi)), {
+        ...retained,
+        autoCompaction: { ...future, enabled },
       });
     }
     const before = settings(pi);

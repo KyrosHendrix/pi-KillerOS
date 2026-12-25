@@ -204,7 +204,7 @@ test("Editor and autocomplete use the shared resolver, theme role, and safe widt
       ["/skill:review", "[Skill] Review fixture"],
       [
         "/auto-compact",
-        "[Extension] /auto-compact [status|on|off|<percent>] — Inspect or change automatic compaction",
+        "[Extension] /auto-compact [status|on|off|default|<percent>] — Inspect or change automatic compaction",
       ],
       [
         "/handoff",
