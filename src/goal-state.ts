@@ -104,7 +104,9 @@ const GoalFilesSchema = Schema.Array(GoalFileSchema).check(
 const isGoalFiles = Schema.is(GoalFilesSchema);
 const ObjectiveSchema = Schema.String.check(
   Schema.makeFilter<string>(
-    (value) => validateGoalObjective(value) !== undefined,
+    (value) =>
+      validateGoalObjective(value) !== undefined &&
+      safeTerminalText(value) === value,
   ),
 );
 

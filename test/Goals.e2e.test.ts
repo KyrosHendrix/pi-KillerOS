@@ -447,6 +447,11 @@ test("a goal saved by an earlier version excludes usage recorded before it", fun
 
 test("goal commands separate objectives, controls, and confirmed replacements", function* (t) {
   yield* run(t, { settings }, function* (pi) {
+    yield* pi.prompt("/goal CLEAR");
+    assert.deepEqual(yield* pi.notices(), [
+      { message: "No goal is set", type: "info" },
+    ]);
+    assert.deepEqual(pi.goals(), []);
     for (const objective of [
       "Pause.",
       "Pause the video",

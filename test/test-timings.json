@@ -186,7 +186,6 @@
     "blocker audits require three consecutive matching turns": 1,
     "clearing an inactive goal keeps unrelated work running": 0.3,
     "goal status and pause reject unsafe duration arithmetic without a rounded write": 1,
-    "goal tool availability follows start, pause, resume, and completion": 0.2,
     "goals stay unavailable in rpc mode without a saved session": 1,
     "goals stay unavailable in tui mode without a saved session": 1.6,
     "malformed saved goals and reports fail closed while a valid report continues": 1.1,

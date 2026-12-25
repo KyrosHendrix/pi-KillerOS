@@ -442,16 +442,6 @@ for (const mode of ["tui", "rpc"] as const)
     });
   });
 
-test("goal tool availability follows start, pause, resume, and completion", function* (t) {
-  yield* run(t, { settings }, function* (pi) {
-    yield* pi.prompt("/goal CLEAR");
-    assert.deepEqual(yield* pi.notices(), [
-      { message: "No goal is set", type: "info" },
-    ]);
-    assert.deepEqual(pi.goals(), []);
-  });
-});
-
 test("clearing an inactive goal keeps unrelated work running", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     for (const [index, state] of [
