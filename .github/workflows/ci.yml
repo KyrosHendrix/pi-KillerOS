@@ -34,7 +34,7 @@ env:
 jobs:
   plan:
     name: Plan CI
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       skip: ${{ steps.plan.outputs.skip }}
@@ -321,7 +321,7 @@ jobs:
     name: Pi compatibility (latest)
     needs: plan
     if: needs.plan.outputs.skip != 'true'
-    runs-on: ${{ needs.plan.outputs.pi-latest-full-suite == 'true' && 'ubuntu-latest' || 'ubuntu-slim' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Check out source
