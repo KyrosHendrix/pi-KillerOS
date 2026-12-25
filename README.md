@@ -241,7 +241,6 @@ Treat `statusKey: "killeros-task-list"` the same way, as a separate label beside
 
 ## Build from source
 
-
 Pi loads a checkout's TypeScript directly, so there's no build step. Use [Node.js](https://nodejs.org/) 26.13.0 and [pnpm](https://pnpm.io/) 12.26.0. Disable any installed copy of KillerOS, then run these commands from the checkout:
 
 ```powershell
@@ -289,7 +288,7 @@ Keep `overrides` the same in `package.json` for npm and `pnpm-workspace.yaml` fo
 
 CI uses recorded test times to split Windows tests across a fixed set of jobs. Each job works out its own share. A job with no tests in its share skips the install and passes. Only pushes to `main` wait for the planning job before starting the locked tests. PRs run tests covering the diff. Shared test inputs, scheduled runs, and manual runs trigger the full suite. CI also tests the latest compatible Pi packages when they differ from the lockfile.
 
-A push to `main` runs the full suite unless a successful same-repository PR into `main` tested the exact tree and Pi package versions. CI uses the `tested-full-tree-v2` artifact to verify that match. Static checks and the publication test always run. CodeQL runs separately.
+A push to `main` runs the full suite unless a successful same-repository PR into `main` tested the exact tree and Pi package versions. CI uses the `tested-full-tree-v2` artifact to verify that match. Static checks and the publication test run every time. CodeQL runs separately.
 
 </details>
 
