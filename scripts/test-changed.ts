@@ -102,7 +102,7 @@ export const moduleTests: Readonly<Record<string, readonly string[]>> = {
 };
 
 export const hostFiles = [
-  "start.ts",
+  "index.ts",
   entryFile,
   "package.json",
   "pnpm-lock.yaml",
