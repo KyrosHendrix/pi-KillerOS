@@ -47,10 +47,15 @@ export interface SlashCommandResolver {
 const BUILTIN_COMMANDS: ReadonlyArray<{ name: string; description: string }> = [
   { name: "settings", description: "Open settings menu" },
   { name: "model", description: "Select model" },
+  { name: "thinking", description: "Set the thinking level" },
   { name: "scoped-models", description: "Configure models for Ctrl+P cycling" },
   { name: "export", description: "Export the current session" },
   { name: "import", description: "Import and resume a JSONL session" },
-  { name: "share", description: "Share the session as a secret GitHub gist" },
+  {
+    name: "share",
+    description: "Share the session as a Radius artifact or GitHub gist",
+  },
+  { name: "bug", description: "Report a bug to the Pi developers" },
   { name: "copy", description: "Copy the last agent message" },
   { name: "name", description: "Set the session display name" },
   { name: "session", description: "Show session usage and stats" },
@@ -74,6 +79,8 @@ const BUILTIN_COMMANDS: ReadonlyArray<{ name: string; description: string }> = [
 
 const BUILTIN_SYNTAX_HINTS: Readonly<Record<string, string>> = {
   model: "/model [provider/model]",
+  thinking: "/thinking [level]",
+  bug: "/bug [description]",
   "scoped-models": "/scoped-models",
   login: "/login [provider]",
   export: "/export [filename]",

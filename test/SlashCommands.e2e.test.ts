@@ -188,7 +188,7 @@ test("Editor and autocomplete use the shared resolver, theme role, and safe widt
       assert.ok(Array.isArray(state.widths));
       assert.ok(Math.max(...state.widths.map(Number)) <= width, `${width}`);
     }
-    has(yield* draft(pi, "/thinking "), { styled: [] });
+    has(yield* draft(pi, "/thinking /bug"), { styled: ["/thinking", "/bug"] });
     const suggested = yield* suggest(pi, "/");
     const descriptions = new Map(
       itemsOf(suggested).map(({ label, description }) => [label, description]),
@@ -199,6 +199,11 @@ test("Editor and autocomplete use the shared resolver, theme role, and safe widt
       [
         "/goal",
         "[Extension] /goal [objective|edit|pause|resume|clear] — Set a non-command objective or view the current goal",
+      ],
+      ["/thinking", "[Built-in] /thinking [level] — Set the thinking level"],
+      [
+        "/bug",
+        "[Built-in] /bug [description] — Report a bug to the Pi developers",
       ],
       ["/release", "[Prompt] Release fixture"],
       ["/skill:review", "[Skill] Review fixture"],
@@ -212,11 +217,9 @@ test("Editor and autocomplete use the shared resolver, theme role, and safe widt
       ],
     ])
       assert.equal(descriptions.get(label), description);
-    assert.match(String(descriptions.get("/thinking")), /^\[Built-in\] .+/u);
     assert.ok(descriptions.has("/variants"));
     assert.ok(!JSON.stringify([...descriptions.keys()]).includes("unsafe"));
     assert.ok(!pi.terminal.titles.includes("owned"));
-    has(yield* draft(pi, "/thinking "), { styled: ["/thinking"] });
 
     yield* replaceCommands(pi);
     const labels = labelsOf(yield* suggest(pi, "/"));
