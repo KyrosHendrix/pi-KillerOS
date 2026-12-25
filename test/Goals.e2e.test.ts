@@ -595,6 +595,12 @@ test("pasted objectives keep their words with tabs and Windows line endings", fu
     });
     yield* pi.prompt("/goal edit Fix the lexer\r\n\tand its tests");
     has(pi.goal(), { objective: "Fix the lexer\n and its tests" });
+    yield* pi.prompt("/goal clear");
+    yield* ask(pi, "/goal edit the docs\r\n\t- keep\tthe examples", done);
+    has(pi.goal(), {
+      objective: "edit the docs\n - keep the examples",
+      status: "paused",
+    });
   });
 });
 
