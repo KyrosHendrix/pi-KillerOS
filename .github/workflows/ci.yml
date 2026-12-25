@@ -34,7 +34,7 @@ env:
 jobs:
   plan:
     name: Plan CI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     outputs:
       skip: ${{ steps.plan.outputs.skip }}
@@ -321,7 +321,7 @@ jobs:
     name: Pi compatibility (latest)
     needs: plan
     if: needs.plan.outputs.skip != 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.plan.outputs.pi-latest-full-suite == 'true' && 'ubuntu-latest' || 'ubuntu-slim' }}
     timeout-minutes: 10
     steps:
       - name: Check out source
@@ -537,7 +537,7 @@ jobs:
     name: Quality
     needs: [plan, static-checks, publication-lifecycle, quality-tests, push-tests, pi-latest-check, pi-latest-tests]
     if: always()
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'ubuntu-slim' }}
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Require every quality job
