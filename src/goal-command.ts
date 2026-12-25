@@ -102,8 +102,12 @@ function parseGoalObjectiveText(
   };
 }
 
+function normalizeGoalCommandInput(args: string): string {
+  return args.replace(/\r\n?/gu, "\n").replaceAll("\t", " ").trim();
+}
+
 function parseGoalCommand(args: string): GoalCommand {
-  const input = args.trim();
+  const input = normalizeGoalCommandInput(args);
   if (!input) return { kind: "status" };
   const lowered = input.toLowerCase();
   if (lowered === "pause" || lowered === "resume" || lowered === "clear")
@@ -671,7 +675,7 @@ export function registerGoalCommand(
       initiatingState?.status !== "active" &&
       initiatingState?.status !== "paused"
     ) {
-      const fallback = parseGoalObjectiveText(args.trim());
+      const fallback = parseGoalObjectiveText(normalizeGoalCommandInput(args));
       if (fallback.kind === "invalid") {
         ctx.ui.notify(fallback.message, "error");
         return;

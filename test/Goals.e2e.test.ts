@@ -582,6 +582,28 @@ test("unsupported objectives leave the active goal unchanged", function* (t) {
   });
 });
 
+test("pasted objectives keep their words with tabs and Windows line endings", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    yield* ask(
+      pi,
+      "/goal Fix the parser\r\n\t- keep\tthe tests\r\n\t- update the docs",
+      done,
+    );
+    has(pi.goal(), {
+      objective: "Fix the parser\n - keep the tests\n - update the docs",
+      status: "paused",
+    });
+    yield* pi.prompt("/goal edit Fix the lexer\r\n\tand its tests");
+    has(pi.goal(), { objective: "Fix the lexer\n and its tests" });
+    yield* pi.prompt("/goal clear");
+    yield* ask(pi, "/goal edit the docs\r\n\t- keep\tthe examples", done);
+    has(pi.goal(), {
+      objective: "edit the docs\n - keep the examples",
+      status: "paused",
+    });
+  });
+});
+
 test("turn budgets renew explicitly up to the lifetime ceiling", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const limited = goalState("paused", 20);
