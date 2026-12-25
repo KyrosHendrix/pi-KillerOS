@@ -288,7 +288,7 @@ Keep `overrides` the same in `package.json` for npm and `pnpm-workspace.yaml` fo
 
 CI uses recorded test times to split Windows tests across a fixed set of jobs. Each job works out its own share. Only pushes to `main` wait for the planning job before starting the locked tests. PRs run tests covering the diff. Shared test inputs, scheduled runs, and manual runs trigger the full suite. CI also tests the latest compatible Pi packages when they differ from the lockfile.
 
-A push to `main` runs the full suite unless a successful same-repository PR into `main` tested the exact tree and Pi package versions. CI uses the `tested-full-tree-v2` artifact to verify that match. Static checks and the publication test always run. CodeQL runs separately.
+A push to `main` runs the full suite unless a successful same-repository PR into `main` tested the exact tree and Pi package versions. CI uses the `tested-full-tree-v2` artifact to verify that match. Static checks and the publication test always run. CodeQL runs separately and scans everything except `test/`.
 
 </details>
 
