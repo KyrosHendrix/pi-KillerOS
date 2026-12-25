@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import { test } from "./support/EffectTest.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { has } from "./support/JsonRecord.ts";
-import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { repositoryRoot } from "./support/PiLaunch.ts";
 
 const script = fileURLToPath(
@@ -16,7 +16,7 @@ const sample = "## [2.0.2] - 2026-08-08\n\n### Changed\n\n- A sample note.";
 const changelog = `# Changelog\n\n## [Unreleased]\n\nPending.\n\n${sample}\n\n## [2.0.1] - 2026-08-07\n\n- An earlier note.\n`;
 
 const releaseNotes = (...args: string[]) =>
-  spawnSync(nodeExecutable(), [script, ...args], {
+  spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
     timeout: 15_000,
   });
@@ -58,11 +58,9 @@ test("release-notes CLI extracts BOM-safe sections and prints current notes", (t
 });
 
 test("release-notes CLI fails cleanly for unreadable files and bad usage", () => {
-  has(releaseNotes("missing.md", "2.0.2"), {
-    status: 1,
-    stdout: "",
-    stderr: "cannot read changelog missing.md: ENOENT\n",
-  });
+  const missing = releaseNotes("missing.md", "2.0.2");
+  has(missing, { status: 1, stdout: "" });
+  assert.match(missing.stderr, /^cannot read changelog missing\.md: .*ENOENT/u);
   has(releaseNotes("missing.md"), {
     status: 2,
     stdout: "",

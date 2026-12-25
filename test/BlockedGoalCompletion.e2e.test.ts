@@ -31,15 +31,6 @@ const calls = (...decisions: Json[]): ProviderReply => ({
 const completing = (evidence: unknown, ...files: string[]): ProviderReply =>
   decide({ status: "complete", evidence, ...(files.length > 0 && { files }) });
 
-const ask = Effect.fnUntraced(function* (
-  pi: ScenarioPi,
-  message: string,
-  ...replies: ProviderReply[]
-) {
-  pi.provider.enqueue(...replies);
-  yield* pi.settled(yield* pi.prompt(message));
-});
-
 function assertCompleted(pi: ScenarioPi, blocked: Json, decision: Json): void {
   const {
     objective,
@@ -55,14 +46,12 @@ function assertCompleted(pi: ScenarioPi, blocked: Json, decision: Json): void {
     revision: numberField(blocked, "revision") + 1,
     result: decision.evidence,
     lastDecision: { kind: "complete", turn: turns, ...decision },
-    ...{
-      objective,
-      createdAt,
-      baselineTokens,
-      turns,
-      maxTurns,
-      activeMilliseconds,
-    },
+    objective,
+    createdAt,
+    baselineTokens,
+    turns,
+    maxTurns,
+    activeMilliseconds,
   });
 }
 
@@ -96,8 +85,7 @@ test("a later ordinary TUI request completes the same blocked goal once", functi
     const blocked = pi.goal();
 
     writeFileSync(target, "Changed original deliverable\n");
-    yield* ask(
-      pi,
+    yield* pi.ask(
       verify,
       calls(
         { status: "complete", evidence, files: ["target.md"] },
@@ -139,8 +127,7 @@ test("ordinary requests complete a blocked goal only with a valid complete decis
   yield* run(t, { settings }, function* (pi) {
     const blocked = yield* pi.block("Audit the whole objective");
     const history = pi.goals();
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "Continue the blocked goal if you can now.",
       fail(500, "The provider failed"),
     );
@@ -153,7 +140,7 @@ test("ordinary requests complete a blocked goal only with a valid complete decis
       goalTool: true,
     });
     has(pi.events("agent_settled").at(-1) ?? {}, { goalTool: false });
-    yield* ask(pi, "Summarize the weather.", done);
+    yield* pi.ask("Summarize the weather.", done);
     assert.deepEqual(pi.goals(), history);
 
     const attempt = { evidence: "Attempt" };
@@ -171,8 +158,7 @@ test("ordinary requests complete a blocked goal only with a valid complete decis
     ];
     const raw = "  Audited\x1b[31m all criteria\u0007\nChecked results  ";
     const normalized = "Audited all criteria\nChecked results";
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "Validate and complete the blocked goal.",
       calls(...invalid, { status: "complete", evidence: raw }),
       done,
@@ -197,9 +183,7 @@ test("ordinary requests complete a blocked goal only with a valid complete decis
       verification: "model-reported",
       evidence: normalized,
     });
-    yield* pi.notices();
-    yield* pi.prompt("/goal");
-    const status = String((yield* pi.notices()).at(-1)?.message);
+    const status = yield* pi.goalStatus();
     assert.ok(
       status.includes("Goal complete") &&
         status.includes(normalized) &&
@@ -208,8 +192,7 @@ test("ordinary requests complete a blocked goal only with a valid complete decis
     pi.counts({ requests: 10, goalMessages: 3 });
 
     yield* pi.switchTo(pi.seedGoal(blocked, "blocked"));
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "Record completion with the numeric evidence.",
       completing(42),
       done,
@@ -249,7 +232,7 @@ test("a blocked goal without a counted turn cannot be completed", function* (t) 
   yield* run(t, { settings }, function* (pi) {
     const blocked = goalState("blocked", 0);
     yield* pi.switchTo(pi.seedGoal(blocked, "blocked"));
-    yield* ask(pi, verify, completing("Audited objective"), done);
+    yield* pi.ask(verify, completing("Audited objective"), done);
     assert.match(
       JSON.stringify(pi.provider.requests[1].body.messages),
       /A zero-turn blocked goal cannot record completion/u,
@@ -359,15 +342,14 @@ test("a blocked completion that cannot be saved is retried in the same process",
     const history = pi.goals();
     writeFileSync(target, "Changed original deliverable\n");
     pi.failGoalWrites("deny-next");
-    yield* ask(pi, verify, completing("Not saved", target), done);
+    yield* pi.ask(verify, completing("Not saved", target), done);
     yield* pi.event("append_fault");
     assertRejected(pi, /Session storage unavailable/iu);
     assert.deepEqual(pi.goals(), history);
     has(pi.events("agent_end").at(-1) ?? {}, { goalTool: true });
     pi.failGoalWrites("off");
     const evidence = "Rechecked after storage recovery";
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "Storage recovered. Recheck the same blocked objective.",
       completing(evidence, target),
       done,

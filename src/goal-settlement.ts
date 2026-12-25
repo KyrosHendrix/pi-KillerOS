@@ -5,17 +5,17 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { AutoCompactionGoalHandlers } from "./auto-compaction.ts";
 import { errorMessage, reportError } from "./errors.ts";
-import { isAutomationMode, wasAborted } from "./pi-context.ts";
+import { isAutomationMode } from "./pi-context.ts";
 import {
   dropManualRecoveryEffect,
   isSavedSession,
   notifyGoalWithoutDecision,
   pauseGoal,
   pauseGoalAfterFailure,
-  pauseGoalUnsaved,
-  pauseGoalWithoutDecision,
-  pauseGoalAtTurnLimit,
-  resumeInterruptedGoalTurn,
+  pauseGoalAtTurnLimitEffect,
+  pauseGoalUnsavedEffect,
+  pauseGoalWithoutDecisionEffect,
+  resumeInterruptedGoalTurnEffect,
   scheduleGoalContinuation,
   syncGoalUpdateTool,
   transitionGoalEffect,
@@ -163,7 +163,7 @@ const recoverGoalAfterManualCompactionEffect = Effect.fnUntraced(function* (
       "info",
     );
   yield* deferUntilCompactionEndsEffect(runtime, ctx, () => {
-    resumeInterruptedGoalTurn(pi, runtime, ctx);
+    Effect.runSync(resumeInterruptedGoalTurnEffect(pi, runtime, ctx));
   });
 });
 
@@ -200,11 +200,11 @@ const finalizeAutomaticCompactionEffect = Effect.fnUntraced(function* (
   if (recovery.resumeUndecidedTurn) {
     runtime.goalTurnInFlight = true;
     yield* deferUntilCompactionEndsEffect(runtime, ctx, () => {
-      resumeInterruptedGoalTurn(pi, runtime, ctx);
+      Effect.runSync(resumeInterruptedGoalTurnEffect(pi, runtime, ctx));
     });
     return;
   }
-  if (pauseGoalAtTurnLimit(pi, runtime, ctx)) return;
+  if (yield* Effect.orDie(pauseGoalAtTurnLimitEffect(pi, runtime, ctx))) return;
   yield* deferGoalTurnWorkEffect(() => {
     scheduleGoalContinuation(pi, runtime, ctx, { generation, state });
   });
@@ -214,10 +214,9 @@ const finishAutomaticCompactionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-  outcome: "completed" | "skipped",
 ): Effect.fn.Return<void> {
   if (!runtime.automaticCompaction) return;
-  runtime.automaticCompaction.outcome = outcome;
+  runtime.automaticCompaction.outcome = "ended";
   yield* finalizeAutomaticCompactionEffect(pi, runtime, ctx);
 });
 
@@ -294,7 +293,7 @@ const onRequestedEffect = Effect.fnUntraced(function* (
     }),
   );
   if (Exit.isFailure(transitionExit)) {
-    pauseGoalUnsaved(
+    yield* pauseGoalUnsavedEffect(
       pi,
       runtime,
       boundGoalText(
@@ -400,8 +399,6 @@ function settleActiveGoalTurn(
 ): void {
   const fail = (reason: string): void =>
     pauseGoalAfterFailure(pi, runtime, ctx, reason);
-  if (request.turn === undefined)
-    return fail("the goal turn identity was lost");
   if (!request.agentEndObserved)
     return fail("the goal turn ended without an agent result");
   if (request.stopReason === "aborted")
@@ -414,14 +411,14 @@ function settleActiveGoalTurn(
   if (request.stopReason === "error")
     return fail(request.error || "the agent turn failed");
   if (runtime.state?.turnDecision?.turn !== request.turn)
-    return pauseGoalWithoutDecision(pi, runtime, ctx);
+    return Effect.runSync(pauseGoalWithoutDecisionEffect(pi, runtime, ctx));
   scheduleGoalContinuation(pi, runtime, ctx);
 }
 
 const agentSettledEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
-  event: object,
+  event: { aborted: boolean },
   ctx: ExtensionContext,
 ): Effect.fn.Return<void> {
   runtime.blockedCompletion = undefined;
@@ -441,11 +438,7 @@ const agentSettledEffect = Effect.fnUntraced(function* (
     return;
   }
   if (runtime.state?.status !== "active") return;
-  if (
-    wasAborted(event) &&
-    request.stopReason !== "aborted" &&
-    !stoppedByCommand
-  ) {
+  if (event.aborted && request.stopReason !== "aborted" && !stoppedByCommand) {
     pauseGoalAfterFailure(pi, runtime, ctx, "the agent request was cancelled");
     return;
   }
@@ -519,15 +512,9 @@ export function registerGoalSettlement(
     onRequested: (): void => {
       Effect.runSync(onRequestedEffect(pi, runtime));
     },
-    onCompleted: (ctx: ExtensionContext): void =>
-      Effect.runSync(
-        finishAutomaticCompactionEffect(pi, runtime, ctx, "completed"),
-      ),
+    onEnded: (ctx: ExtensionContext): void =>
+      Effect.runSync(finishAutomaticCompactionEffect(pi, runtime, ctx)),
     onFailed: (ctx: ExtensionContext, error: unknown): void =>
       failAutomaticCompaction(pi, runtime, ctx, error),
-    onSkipped: (ctx: ExtensionContext): void =>
-      Effect.runSync(
-        finishAutomaticCompactionEffect(pi, runtime, ctx, "skipped"),
-      ),
   };
 }

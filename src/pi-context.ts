@@ -1,27 +1,26 @@
 import { Effect } from "./effect.ts";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-
-type SessionEntry = ReturnType<
-  ExtensionContext["sessionManager"]["getEntries"]
->[number];
+import type {
+  ExtensionContext,
+  SessionEntry,
+} from "@earendil-works/pi-coding-agent";
 
 export function isAutomationMode(ctx: Pick<ExtensionContext, "mode">): boolean {
   return ctx.mode === "tui" || ctx.mode === "rpc";
 }
 
-const readContextUsageEffect = Effect.fnUntraced(function* (
-  ctx: Pick<ExtensionContext, "getContextUsage">,
-): Effect.fn.Return<ReturnType<ExtensionContext["getContextUsage"]>> {
-  return yield* Effect.try({
-    try: () => ctx.getContextUsage(),
-    catch: (cause) => cause,
-  }).pipe(Effect.catch(() => Effect.succeed(undefined)));
-});
+export function attemptEffect<A>(
+  attempt: () => A,
+  fallback: A,
+): Effect.Effect<A> {
+  return Effect.try({ try: attempt, catch: (cause: unknown) => cause }).pipe(
+    Effect.catch(() => Effect.succeed(fallback)),
+  );
+}
 
 export function readContextUsage(
   ctx: Pick<ExtensionContext, "getContextUsage">,
 ): ReturnType<ExtensionContext["getContextUsage"]> {
-  return Effect.runSync(readContextUsageEffect(ctx));
+  return Effect.runSync(attemptEffect(() => ctx.getContextUsage(), undefined));
 }
 
 export function entryUsage(entry: SessionEntry) {
@@ -52,8 +51,4 @@ export function lastAssistantMessage<Message extends { role: string }>(
     if (message !== undefined && isAssistant(message)) return message;
   }
   return undefined;
-}
-
-export function wasAborted(event: object): boolean {
-  return "aborted" in event && event.aborted === true;
 }

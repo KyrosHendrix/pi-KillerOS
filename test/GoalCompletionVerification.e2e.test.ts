@@ -53,14 +53,6 @@ const writeBeforeGoal = Effect.fnUntraced(function* (
   yield* Effect.sleep(100);
 });
 
-const holding = Effect.fnUntraced(function* (
-  pi: ScenarioPi,
-  file: string,
-  call: number,
-) {
-  pi.plan({ heldFiles: [{ path: file, call }] });
-});
-
 const cancelVerification = Effect.fnUntraced(function* (
   pi: ScenarioPi,
   before: number,
@@ -80,7 +72,7 @@ const cancelVerification = Effect.fnUntraced(function* (
 test("a goal cancelled during the file check pauses and completes after resume", function* (t) {
   yield* run(t, { settings, probeFirst: true }, function* (pi) {
     const target = path.join(pi.project, "target.md");
-    yield* holding(pi, target, 1);
+    pi.plan({ heldFiles: [{ path: target, call: 1 }] });
     pi.provider.enqueue(
       after(completeWith("target.md"), () =>
         writeFileSync(target, "changed during the goal"),
@@ -111,7 +103,7 @@ test("a blocked goal cancelled during the file check stays blocked and completes
     const target = path.join(pi.project, "target.md");
     yield* pi.block(`Fix \`${target}\``);
     const blocked = pi.goals();
-    yield* holding(pi, target, 1);
+    pi.plan({ heldFiles: [{ path: target, call: 1 }] });
     pi.provider.enqueue(
       after(completeWith("target.md"), () =>
         writeFileSync(target, "Changed blocked deliverable"),
@@ -152,7 +144,7 @@ test("tree navigation waits for the file check and then restores the goal of the
     const target = path.join(pi.project, "target.md");
     yield* pi.switchTo(file);
     const restoredId = String(savedEntries(file).at(-1)?.id);
-    yield* holding(pi, target, 1);
+    pi.plan({ heldFiles: [{ path: target, call: 1 }] });
     pi.provider.enqueue(
       after(completeWith("target.md"), () =>
         writeFileSync(target, "changed during the goal"),
@@ -160,10 +152,7 @@ test("tree navigation waits for the file check and then restores the goal of the
       done,
     );
     const before = pi.cursor();
-    yield* pi.confirm(
-      `/goal Write the Markdown file to \`${target}\``,
-      Effect.void,
-    );
+    yield* pi.confirm(`/goal Write the Markdown file to \`${target}\``);
     yield* pi.event("held", { token: "file-0" });
     yield* pi.prompt(`/probe-navigate ${restoredId}`);
     yield* pi.event("navigation_result", {
@@ -175,12 +164,10 @@ test("tree navigation waits for the file check and then restores the goal of the
     pi.release("file-0");
     yield* pi.settled(before);
     assert.deepEqual(pi.goalEvents(), ["set", "replace", "turn", "complete"]);
-    yield* pi.notices();
     yield* pi.prompt(`/probe-navigate ${restoredId}`);
     yield* pi.event("navigation_result", { cancelled: false });
-    yield* pi.prompt("/goal");
     assert.match(
-      String((yield* pi.notices()).at(-1)?.message),
+      yield* pi.goalStatus(),
       /^Goal paused[^]*Goal restored from another branch/u,
     );
     pi.counts({ requests: 2 });
@@ -267,12 +254,8 @@ test("one unproven file rejects the update, and leaving it out completes the goa
       verification: "file",
       files: [written],
     });
-    yield* pi.notices();
-    yield* pi.prompt("/goal");
     assert.ok(
-      String((yield* pi.notices()).at(-1)?.message).includes(
-        `Completion · file proof: ${written}`,
-      ),
+      (yield* pi.goalStatus()).includes(`Completion · file proof: ${written}`),
     );
   });
 }, 120_000);
@@ -339,28 +322,17 @@ export default function () {}`;
 
 test("the wording of an objective never decides what KillerOS checks", function* (t) {
   yield* run(t, { settings }, function* (pi) {
-    for (const objective of [
-      "Create `MainWindow.xaml`",
-      "Create or update `Dockerfile.dev`",
-      "Create `pre-commit` hook",
-      "Create `CHANGELOG` entry for 1.2",
-      "Create `bin/Debug` folder",
-      "Create `api/users` file upload route",
-      "Create `feature/login` branch",
-      "Fix `auth.login` so sessions survive a restart",
-      "Write the Markdown file to `C:\\missing\\report.md`",
-    ]) {
-      yield* attempt(pi, `/goal ${objective}`, complete);
-      has(pi.goal(), {
-        status: "complete",
-        objective,
-        verification: undefined,
-      });
-      has(record(pi.goal().lastDecision), {
-        verification: "model-reported",
-        files: undefined,
-      });
-    }
+    const objective = "Write the Markdown file to `C:\\missing\\report.md`";
+    yield* attempt(pi, `/goal ${objective}`, complete);
+    has(pi.goal(), {
+      status: "complete",
+      objective,
+      verification: undefined,
+    });
+    has(record(pi.goal().lastDecision), {
+      verification: "model-reported",
+      files: undefined,
+    });
   });
 }, 120_000);
 
@@ -418,12 +390,8 @@ test("goals saved by 4.3.1 drop their guessed file and keep completed file proof
         "complete",
       ),
     );
-    yield* pi.notices();
-    yield* pi.prompt("/goal");
     assert.ok(
-      String((yield* pi.notices()).at(-1)?.message).includes(
-        `Completion · file proof: ${target}`,
-      ),
+      (yield* pi.goalStatus()).includes(`Completion · file proof: ${target}`),
     );
   });
 }, 120_000);

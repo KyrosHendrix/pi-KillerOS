@@ -4,7 +4,7 @@ import {
   type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 import { Cause, Clock, Effect, Exit, Predicate, Schema } from "./effect.ts";
 import { BoundedText } from "./bounded-text.ts";
 import { errorMessage } from "./errors.ts";
@@ -85,13 +85,7 @@ const CONTINUE_NEXT_STEP =
 const BLOCKED_NEXT_STEP =
   "Next: automatic goal turns have stopped; do not call killeros_goal_update again. End this request by telling the user what blocks the goal and exactly what they must provide or do, then that /goal resume continues it.";
 
-interface GoalUpdateRequest {
-  status: "complete" | "continue" | "blocked";
-  evidence: string;
-  nextAction?: string;
-  blockerKey?: string;
-  files?: readonly string[];
-}
+type GoalUpdateRequest = Static<typeof GoalUpdateParams>;
 
 interface GoalUpdateDetails {
   status: "complete" | "continue" | "blocked" | "blocker-audit";
@@ -134,7 +128,7 @@ const saveDecisionEffect = Effect.fnUntraced(function* (
   ctx: ExtensionContext,
   label: string,
   save: Effect.Effect<void, GoalSaveFailure>,
-): Effect.fn.Return<void, GoalSaveFailure | GoalTransitionError> {
+): Effect.fn.Return<void, GoalSaveFailure> {
   const saved = yield* Effect.exit(save);
   if (Exit.isSuccess(saved)) return;
   yield* pauseGoalAfterFailureEffect(
@@ -217,10 +211,7 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
   params: GoalUpdateRequest,
   signal: AbortSignal | undefined,
   ctx: ExtensionContext,
-): Effect.fn.Return<
-  GoalUpdateToolResult,
-  GoalSaveFailure | GoalTransitionError
-> {
+): Effect.fn.Return<GoalUpdateToolResult, GoalSaveFailure> {
   const throwIfAborted = (): Effect.Effect<void, GoalUpdateError> =>
     Effect.try({
       try: () => signal?.throwIfAborted(),
@@ -337,10 +328,6 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
       "A blocked goal update requires a stable lowercase blockerKey",
     );
   const previous = state.blockerAudit;
-  if (previous?.lastTurn === turn)
-    return yield* updateError(
-      "Only one goal decision may be accepted per logical goal turn",
-    );
   const streak =
     previous?.key === blockerKey && previous.lastTurn === turn - 1
       ? previous.streak + 1

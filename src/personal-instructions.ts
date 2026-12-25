@@ -63,9 +63,7 @@ const readLocalTextEffect = Effect.fnUntraced(
 );
 
 function pathInside(root: string, candidate: string): boolean {
-  const normalizedRoot = root.toLowerCase();
-  const normalizedCandidate = candidate.toLowerCase();
-  const relative = path.relative(normalizedRoot, normalizedCandidate);
+  const relative = path.relative(root, candidate);
   return (
     Boolean(relative) &&
     relative !== ".." &&

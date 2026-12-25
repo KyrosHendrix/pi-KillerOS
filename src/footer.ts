@@ -137,13 +137,14 @@ function formatModel(
   model: ExtensionContext["model"],
   theme: Theme,
   includeProvider = true,
-  showCodexFast = false,
 ): string {
   if (!model) return theme.fg("dim", "no model");
   const displayName = modelDisplayName(model) || "unknown model";
   const name = theme.fg("text", displayName);
   const fast =
-    showCodexFast && isCodexFastModel(model) ? theme.fg("text", "fast") : "";
+    isCodexFastEnabled() && isCodexFastModel(model)
+      ? theme.fg("text", "fast")
+      : "";
   const provider = includeProvider
     ? theme.fg("dim", formatProviderName(model.provider))
     : "";
@@ -239,12 +240,10 @@ export function registerFooter(
   };
   const resetSessionCost = (): void => {
     cachedUsage = undefined;
-    cachedSessionCost = 0;
     sessionCostDirty = true;
   };
   const invalidateSessionCost = (): void => {
-    cachedUsage = undefined;
-    sessionCostDirty = true;
+    resetSessionCost();
     activeTui?.requestRender();
   };
   const getSessionCost = (ctx: ExtensionContext): number => {
@@ -283,9 +282,7 @@ export function registerFooter(
           const usage = getContextUsage(ctx);
           const contextWindow = validCapacity(usage?.contextWindow)
             ? usage.contextWindow
-            : validCapacity(model?.contextWindow)
-              ? model.contextWindow
-              : Number.NaN;
+            : (model?.contextWindow ?? Number.NaN);
           const contexts = (["full", "capacity", "percentage"] as const).map(
             (detail) =>
               formatContextProgress(
@@ -296,14 +293,11 @@ export function registerFooter(
                 detail,
               ),
           );
-          const signature = formatModel(
-            model,
-            theme,
-            true,
-            isCodexFastEnabled(),
-          );
+          const signature = formatModel(model, theme, true);
           const fullDirectory = colorDirectory(cwd);
-          const focusedDirectory = colorDirectory(compactDirectory(cwd));
+          const directory = footerRowFits("", fullDirectory, width)
+            ? fullDirectory
+            : colorDirectory(compactDirectory(cwd));
           const goal = formatGoalFooter(goalRuntime.state, theme);
           const primary = contexts.map((context) =>
             joinFooterParts([signature, level, context], theme),
@@ -318,12 +312,7 @@ export function registerFooter(
             ],
             theme,
           );
-          const essentialModel = formatModel(
-            model,
-            theme,
-            false,
-            isCodexFastEnabled(),
-          );
+          const essentialModel = formatModel(model, theme, false);
           const candidates = [
             { left: primary[0] ?? "", right: session },
             ...primary.map((left) => ({ left, right: "" })),
@@ -338,12 +327,7 @@ export function registerFooter(
             selected.right,
             width,
           );
-          const workspaceRight = goal || fullDirectory;
-          const secondaryRow = footerRowFits("", workspaceRight, width)
-            ? renderFooterRow("", workspaceRight, width)
-            : goal
-              ? renderFooterRow("", goal, width)
-              : renderFooterRow("", focusedDirectory, width);
+          const secondaryRow = renderFooterRow("", goal || directory, width);
           return renderFooter([primaryRow, secondaryRow], width, theme);
         },
       };
@@ -360,10 +344,7 @@ export function registerFooter(
   });
   pi.on("turn_end", invalidateSessionCost);
   pi.on("session_compact", invalidateSessionCost);
-  pi.on("session_tree", () => {
-    resetSessionCost();
-    activeTui?.requestRender();
-  });
+  pi.on("session_tree", invalidateSessionCost);
   pi.on("session_shutdown", () => {
     unsubscribeCodexFast?.();
     unsubscribeCodexFast = undefined;

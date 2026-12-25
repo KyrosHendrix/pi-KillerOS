@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import { Cause, Effect, Exit, Option, Schema } from "./effect.ts";
+import { Cause, Effect, Exit, Option, Predicate, Schema } from "./effect.ts";
 import {
   CONFIG_DIR_NAME,
   getAgentDir,
@@ -17,7 +17,6 @@ import {
   isAutomationMode,
   lastAssistantMessage,
   readContextUsage,
-  wasAborted,
 } from "./pi-context.ts";
 import {
   createKillerosSettingsStore,
@@ -49,9 +48,8 @@ export interface AutoCompactionGoalHandlers {
   isStarting(): boolean;
   hasAcceptedTerminalDecision(): boolean;
   onRequested(): void;
-  onCompleted(ctx: ExtensionContext): void;
+  onEnded(ctx: ExtensionContext): void;
   onFailed(ctx: ExtensionContext, error: unknown): void;
-  onSkipped(ctx: ExtensionContext): void;
 }
 
 interface AutoCompactionDependencies {
@@ -72,7 +70,6 @@ type AutoCompactionRequest =
     }
   | {
       phase: "continuation-dispatched";
-      goal: false;
     };
 
 interface CompactionGuard {
@@ -89,24 +86,16 @@ class AutoCompactionSettingsError extends Schema.TaggedError<AutoCompactionSetti
   },
 ) {}
 
-const autoCompactionRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
 const percentRemainingSchema = Schema.Number.check(
-  Schema.isFinite(),
   Schema.isGreaterThanOrEqualTo(0),
   Schema.isLessThanOrEqualTo(100),
 );
 
-const emptyAutoCompactionRecord: Readonly<Record<string, unknown>> = {};
-
 function savedAutoCompactionRecord(
   settings: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
-  return Option.getOrElse(
-    Schema.decodeUnknownOption(autoCompactionRecordSchema)(
-      settings.autoCompaction,
-    ),
-    () => emptyAutoCompactionRecord,
-  );
+  const { autoCompaction } = settings;
+  return Predicate.isObject(autoCompaction) ? autoCompaction : {};
 }
 
 function readAutoCompactionPreference(
@@ -117,10 +106,7 @@ function readAutoCompactionPreference(
     Schema.decodeUnknownOption(percentRemainingSchema)(raw.percentRemaining),
   );
   return {
-    enabled: Option.getOrElse(
-      Schema.decodeUnknownOption(Schema.Boolean)(raw.enabled),
-      () => true,
-    ),
+    enabled: raw.enabled !== false,
     percentRemaining,
   };
 }
@@ -282,27 +268,16 @@ export function registerAutoCompaction(
       reportedSettingsFailure = undefined;
   };
 
-  const loadAndPublishPreferenceEffect = Effect.fnUntraced(
-    function* (): Effect.fn.Return<AutoCompactionPreference, SettingsFailure> {
-      const loadedExit = yield* Effect.exit(
-        Effect.gen(function* (): Effect.fn.Return<
-          AutoCompactionPreference,
-          SettingsFailure
-        > {
-          const loaded = yield* settingsStore.loadEffect();
-          killerosSettingsRead();
-          const preference = readAutoCompactionPreference(loaded);
-          onPreferenceChange(preference);
-          return preference;
-        }),
-      );
-      if (Exit.isFailure(loadedExit)) {
-        yield* Effect.sync(() => onPreferenceChange(undefined));
-        return yield* Effect.failCause(loadedExit.cause);
-      }
-      return loadedExit.value;
-    },
-  );
+  const loadAndPublishPreferenceEffect = () =>
+    settingsStore.loadEffect().pipe(
+      Effect.map((loaded) => {
+        killerosSettingsRead();
+        const preference = readAutoCompactionPreference(loaded);
+        onPreferenceChange(preference);
+        return preference;
+      }),
+      Effect.tapCause(() => Effect.sync(() => onPreferenceChange(undefined))),
+    );
 
   const resetForLifecycle = (): void => {
     compactionSettings.clear();
@@ -323,18 +298,14 @@ export function registerAutoCompaction(
   ): Effect.fn.Return<void> {
     const argument = args.trim();
     if (!argument || argument === "status") {
-      const statusExit = yield* Effect.exit(
-        Effect.gen(function* (): Effect.fn.Return<void, SettingsFailure> {
-          const preference = yield* loadAndPublishPreferenceEffect();
-          ctx.ui.notify(describePreference(preference), "info");
-        }),
-      );
-      if (Exit.isFailure(statusExit)) {
+      const statusExit = yield* Effect.exit(loadAndPublishPreferenceEffect());
+      if (Exit.isSuccess(statusExit))
+        ctx.ui.notify(describePreference(statusExit.value), "info");
+      else
         ctx.ui.notify(
           `Automatic compaction setting could not be read: ${errorMessage(Cause.squash(statusExit.cause))}`,
           "error",
         );
-      }
       return;
     }
 
@@ -352,11 +323,10 @@ export function registerAutoCompaction(
       return;
     }
 
-    let updated: AutoCompactionPreference | undefined;
     const updateExit = yield* Effect.exit(
       settingsStore.updateEffect((current) => {
         const preference = readAutoCompactionPreference(current);
-        updated =
+        const updated =
           argument === "on" || argument === "off"
             ? { ...preference, enabled: argument === "on" }
             : { ...preference, percentRemaining: percent };
@@ -377,31 +347,14 @@ export function registerAutoCompaction(
       armed = true;
       guard = undefined;
     }
-    const updatedPreference = updated;
-    if (!updatedPreference) {
-      ctx.ui.notify(
-        "Automatic compaction setting could not be saved: Settings update did not apply the preference",
-        "error",
-      );
-      return;
-    }
-    const applyExit = yield* Effect.exit(
-      Effect.gen(function* (): Effect.fn.Return<void> {
-        onPreferenceChange(updatedPreference);
-        ctx.ui.notify(
-          argument === "on" || argument === "off"
-            ? describePreference(updatedPreference)
-            : `Automatic compaction threshold: ${percent === undefined ? DEFAULT_THRESHOLD_LABEL : `${percent}% remaining`} (${updatedPreference.enabled ? "on" : "off"})`,
-          "info",
-        );
-      }),
+    const updatedPreference = readAutoCompactionPreference(updateExit.value);
+    onPreferenceChange(updatedPreference);
+    ctx.ui.notify(
+      argument === "on" || argument === "off"
+        ? describePreference(updatedPreference)
+        : `Automatic compaction threshold: ${percent === undefined ? DEFAULT_THRESHOLD_LABEL : `${percent}% remaining`} (${updatedPreference.enabled ? "on" : "off"})`,
+      "info",
     );
-    if (Exit.isFailure(applyExit)) {
-      ctx.ui.notify(
-        `Automatic compaction setting could not be saved: ${errorMessage(Cause.squash(applyExit.cause))}`,
-        "error",
-      );
-    }
   });
 
   pi.registerCommand("auto-compact", {
@@ -424,6 +377,16 @@ export function registerAutoCompaction(
     );
   };
 
+  const runGoalHandlerEffect = (
+    ctx: ExtensionContext,
+    handler: () => void,
+  ): Effect.Effect<void> =>
+    Effect.sync(handler).pipe(
+      Effect.catchCause((cause) =>
+        Effect.sync(() => notifyFailure(ctx, Cause.squash(cause))),
+      ),
+    );
+
   const finishFailureEffect = Effect.fnUntraced(function* (
     ctx: ExtensionContext,
     goal: boolean,
@@ -434,12 +397,7 @@ export function registerAutoCompaction(
     if (requestSettled) armed = true;
     else rearmOnSettlement = true;
     if (goal) {
-      const callbackExit = yield* Effect.exit(
-        Effect.sync(() => goalHandlers.onFailed(ctx, error)),
-      );
-      if (Exit.isFailure(callbackExit)) {
-        notifyFailure(ctx, Cause.squash(callbackExit.cause));
-      }
+      yield* runGoalHandlerEffect(ctx, () => goalHandlers.onFailed(ctx, error));
       return;
     }
     notifyFailure(ctx, error);
@@ -453,12 +411,7 @@ export function registerAutoCompaction(
     guard = undefined;
     armed = true;
     if (!goal) return;
-    const callbackExit = yield* Effect.exit(
-      Effect.sync(() => goalHandlers.onSkipped(ctx)),
-    );
-    if (Exit.isFailure(callbackExit)) {
-      notifyFailure(ctx, Cause.squash(callbackExit.cause));
-    }
+    yield* runGoalHandlerEffect(ctx, () => goalHandlers.onEnded(ctx));
   });
 
   const finishRequestErrorEffect = Effect.fnUntraced(function* (
@@ -491,7 +444,7 @@ export function registerAutoCompaction(
       request = undefined;
       return;
     }
-    request = { phase: "continuation-dispatched", goal: false };
+    request = { phase: "continuation-dispatched" };
     const sendExit = yield* Effect.exit(
       Effect.sync(() =>
         pi.sendMessage(
@@ -547,22 +500,16 @@ export function registerAutoCompaction(
   const compactCompleteEffect = Effect.fnUntraced(function* (
     ctx: ExtensionContext,
     token: symbol,
-    goal: boolean,
     activeGoal: boolean,
     percentRemaining: number | undefined,
   ): Effect.fn.Return<void> {
     preserveTerminalGoalRequestOwnership();
     if (request?.phase !== "compacting" || request.token !== token) return;
     rearmOnNextLogicalRequest = percentRemaining === 100;
-    const ordinaryRequest = goal || request.goal ? undefined : request;
+    const ordinaryRequest = request.goal ? undefined : request;
     request = ordinaryRequest;
     if (activeGoal) {
-      const callbackExit = yield* Effect.exit(
-        Effect.sync(() => goalHandlers.onCompleted(ctx)),
-      );
-      if (Exit.isFailure(callbackExit)) {
-        notifyFailure(ctx, Cause.squash(callbackExit.cause));
-      }
+      yield* runGoalHandlerEffect(ctx, () => goalHandlers.onEnded(ctx));
     }
     if (ordinaryRequest === undefined) return;
     ordinaryRequest.compactionCompleted = true;
@@ -664,7 +611,6 @@ export function registerAutoCompaction(
               compactCompleteEffect(
                 ctx,
                 token,
-                goal,
                 activeGoal,
                 preference.percentRemaining,
               ),
@@ -710,7 +656,7 @@ export function registerAutoCompaction(
   });
 
   const agentSettledEffect = Effect.fnUntraced(function* (
-    event: { aborted?: boolean },
+    event: { aborted: boolean },
     ctx: ExtensionContext,
   ): Effect.fn.Return<void> {
     goalRequestOwned = false;
@@ -719,7 +665,7 @@ export function registerAutoCompaction(
       armed = true;
       rearmOnSettlement = false;
     }
-    if (wasAborted(event) && request?.phase !== "compacting") {
+    if (event.aborted && request?.phase !== "compacting") {
       request = undefined;
       return;
     }
@@ -747,7 +693,7 @@ export function registerAutoCompaction(
 
   pi.on("agent_settled", (event, ctx) => {
     Effect.runSync(agentSettledEffect(event, ctx));
-    if (wasAborted(event)) checkAfterSettlement = undefined;
+    if (event.aborted) checkAfterSettlement = undefined;
     if (!checkAfterSettlement) return;
     const command = pi
       .getCommands()

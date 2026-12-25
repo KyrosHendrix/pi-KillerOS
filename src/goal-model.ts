@@ -103,11 +103,9 @@ export type GoalState = GoalStateCommon &
       }
   );
 
-type AutomaticGoalCompactionOutcome = "pending" | "completed" | "skipped";
-
 interface AutomaticGoalCompaction {
   pausedRevision: number;
-  outcome: AutomaticGoalCompactionOutcome;
+  outcome: "pending" | "ended";
   turnSettled: boolean;
   turn: number;
   resumeUndecidedTurn: boolean;
@@ -153,13 +151,10 @@ export interface GoalRuntime {
 export function createGoalRuntime(): GoalRuntime {
   return {
     continuationScheduled: false,
-    continuationHeld: undefined,
     goalTurnInFlight: false,
     agentEndObserved: false,
     stoppingRun: false,
     compacting: false,
-    goalTurn: undefined,
-    automaticCompaction: undefined,
     persistenceRetryNeeded: false,
     lifecycleGeneration: 0,
     commandEpoch: 0,

@@ -235,8 +235,8 @@ export default function scenarioProbe(pi: ExtensionAPI): void {
   pi.on("session_before_switch", arm("switch"));
   pi.on("session_before_fork", arm("fork"));
   pi.on("session_before_tree", arm("tree"));
-  pi.on("session_tree", ({ newLeafId, oldLeafId }) =>
-    report("session_tree", { newLeafId, oldLeafId }),
+  pi.on("session_tree", ({ newLeafId }) =>
+    report("session_tree", { newLeafId }),
   );
   pi.on("session_before_compact", async (event) => {
     const { actions, held } = plan();
@@ -266,26 +266,21 @@ export default function scenarioProbe(pi: ExtensionAPI): void {
       "Fixture summary. Preserve the current goal state and next authorized step.";
     return { compaction: { summary, firstKeptEntryId, tokensBefore } };
   });
-  pi.on(
-    "session_compact",
-    async ({ compactionEntry, fromExtension, reason }) => {
-      report("session_compact", {
-        index: compactionCount(),
-        reason,
-        fromExtension,
-        summary: compactionEntry.summary,
-      });
-      const { compactionEndDelay } = plan();
-      if (compactionEndDelay) await sleep(compactionEndDelay);
-    },
-  );
+  pi.on("session_compact", async ({ compactionEntry, reason }) => {
+    report("session_compact", {
+      index: compactionCount(),
+      reason,
+      summary: compactionEntry.summary,
+    });
+    const { compactionEndDelay } = plan();
+    if (compactionEndDelay) await sleep(compactionEndDelay);
+  });
   pi.on("session_compact_failed", (event) =>
     report("session_compact_failed", {
       reason: event.reason,
       errorMessage: event.errorMessage,
       aborted: event.aborted,
       willRetry: event.willRetry,
-      fromExtension: event.fromExtension,
     }),
   );
   pi.on("session_shutdown", ({ reason }) => {

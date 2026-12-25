@@ -25,6 +25,7 @@ import {
   decide,
   fail,
   say,
+  working,
   type ProviderReply,
 } from "./support/LocalProvider.ts";
 
@@ -37,13 +38,6 @@ const continueReading = {
   evidence: "The first file is read",
   nextAction: "Read the second file",
 };
-
-const working = (content: string, usageTokens: number): ProviderReply => ({
-  kind: "text",
-  content,
-  usageTokens,
-  callsTool: true,
-});
 
 const ask = Effect.fnUntraced(function* (
   pi: ScenarioPi,
@@ -774,26 +768,12 @@ test("a goal edit waiting through automatic compaction applies and the goal cont
   });
 }, 120_000);
 
-for (const { turn: stopped, decided, action, pause } of [
-  { turn: "an undecided turn", decided: false, action: "custom" },
-  { turn: "a decided turn", decided: true, action: "custom" },
-  {
-    turn: "a turn whose compaction is cancelled",
-    decided: false,
-    action: "cancel",
-  },
-  {
-    turn: "a turn the user then pauses",
-    decided: false,
-    action: "custom",
-    pause: true,
-  },
-] as const satisfies readonly {
-  turn: string;
-  decided: boolean;
-  action: "custom" | "cancel";
-  pause?: boolean;
-}[])
+for (const [stopped, decided, action, pause] of [
+  ["an undecided turn", false, "custom", false],
+  ["a decided turn", true, "custom", false],
+  ["a turn whose compaction is cancelled", false, "cancel", false],
+  ["a turn the user then pauses", false, "custom", true],
+] as const)
   test(`a goal edit waiting when /compact stops ${stopped} saves the objective and continues only when allowed`, function* (t) {
     yield* run(t, { actions: [action], held: [1] }, function* (pi) {
       const edited = { status: "paused", objective: "Revised objective" };
@@ -1198,14 +1178,7 @@ const slowRetry = {
   maxAgentDelayMs: 30_000,
   provider: { maxRetries: 0 },
 };
-const continueWork = decide(
-  {
-    status: "continue",
-    evidence: "The first step passed.",
-    nextAction: "Continue.",
-  },
-  50_000,
-);
+const continueWork = decide(continueReading, 50_000);
 
 for (const [stage, prompt, replies] of [
   [

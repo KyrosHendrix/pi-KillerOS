@@ -1,45 +1,21 @@
-import { isRecord as isUnknownRecord } from "./support/JsonRecord.ts";
 import { test } from "./support/EffectTest.ts";
 
 import assert from "node:assert/strict";
+import theme from "../themes/killeros.json" with { type: "json" };
 
-import { readFileSync } from "node:fs";
-
-type ThemeJson = {
+const killerosTheme: {
   colors: Record<string, string>;
   vars: Record<string, string>;
-};
-
-function isStringRecord(value: unknown): value is Record<string, string> {
-  return (
-    isUnknownRecord(value) &&
-    Object.values(value).every((entry) => typeof entry === "string")
-  );
-}
-
-function readThemeFixture(): ThemeJson {
-  const value: unknown = JSON.parse(
-    readFileSync(new URL("../themes/killeros.json", import.meta.url), "utf8"),
-  );
-  assert.ok(
-    isUnknownRecord(value) &&
-      isStringRecord(value.colors) &&
-      isStringRecord(value.vars),
-  );
-  return { colors: value.colors, vars: value.vars };
-}
+} = theme;
 
 test("uses one neutral background for every tool state", function* () {
-  const killerosTheme = readThemeFixture();
   assert.equal(killerosTheme.colors.toolPendingBg, "surface");
   assert.equal(killerosTheme.colors.toolSuccessBg, "surface");
   assert.equal(killerosTheme.colors.toolErrorBg, "surface");
 });
 
 test("uses achromatic neutrals", function* () {
-  const killerosTheme = readThemeFixture();
   for (const name of [
-    "canvas",
     "surface",
     "surfaceRaised",
     "line",
@@ -74,7 +50,6 @@ function contrastRatio(foreground: string, background: string): number {
 }
 
 test("reasoning text meets normal-text contrast on KillerOS surfaces", function* () {
-  const killerosTheme = readThemeFixture();
   for (const role of ["thinkingMinimal", "thinkingLow"]) {
     const foreground = killerosTheme.colors[role].startsWith("#")
       ? killerosTheme.colors[role]

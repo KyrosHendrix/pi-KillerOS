@@ -70,7 +70,6 @@ test("legacy saved goals stay inactive in print and JSON modes", function* (t) {
     for (const field of ["blockedAuditStartTurn", "maxTurns", "turnPhase"])
       delete legacy[field];
     const file = pi.seedGoal(legacy, "turn");
-    const seeded = pi.sessionFile;
     for (const [index, mode] of (["print", "json"] as const).entries()) {
       pi.sessionFile = file;
       pi.provider.enqueue(say("The saved goal is inspected."));
@@ -80,6 +79,5 @@ test("legacy saved goals stay inactive in print and JSON modes", function* (t) {
       assert.doesNotMatch(text(request), /Active KillerOS goal/u);
       assert.deepEqual(pi.goals(), [legacy]);
     }
-    pi.sessionFile = seeded;
   });
 });

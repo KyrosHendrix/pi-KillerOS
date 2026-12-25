@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import * as Effect from "effect/Effect";
 import { test } from "./support/EffectTest.ts";
 import { has, record, records } from "./support/JsonRecord.ts";
@@ -20,13 +19,10 @@ import {
   writeAgentFiles,
 } from "./support/PiLaunch.ts";
 import { PiRpcProcess } from "./support/PiRpcProcess.ts";
-import { goalTool, ScenarioPi } from "./support/ScenarioPi.ts";
+import { goalTool, probePath, ScenarioPi } from "./support/ScenarioPi.ts";
 import { sharedPi } from "./support/SharedPi.ts";
 import { supervised } from "./support/Supervised.ts";
 
-const probePath = fileURLToPath(
-  new URL("./support/ScenarioProbe.ts", import.meta.url),
-);
 const inspectSource = `export default (pi) => {
   pi.registerCommand("loadout", { handler: async () => pi.setActiveTools(["read", "grep"]) });
   pi.registerCommand("inspect", { handler: async () => pi.appendEntry("inventory", {

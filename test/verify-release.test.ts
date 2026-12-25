@@ -14,7 +14,6 @@ import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { has, record, stringField } from "./support/JsonRecord.ts";
-import { nodeDirectory, nodeExecutable } from "./support/NodeRuntime.ts";
 import { resolveNpmCli } from "./support/PackedPackage.ts";
 import { isolatedEnvironment, repositoryRoot } from "./support/PiLaunch.ts";
 
@@ -63,18 +62,14 @@ const run = (
   args: readonly string[],
   env: Readonly<Record<string, string>>,
 ) =>
-  spawnSync(nodeExecutable(), args, {
+  spawnSync(process.execPath, args, {
     cwd: directory,
     env: isolatedEnvironment(path.join(directory, "home"), directory, env),
     encoding: "utf8",
     timeout: 60_000,
   });
 const verify = (directory: string, env = authorized) =>
-  run(
-    directory,
-    ["--experimental-strip-types", "scripts/verify-release.ts"],
-    env,
-  );
+  run(directory, ["scripts/verify-release.ts"], env);
 
 test(
   "release validator accepts complete and README-pinned metadata",
@@ -151,7 +146,7 @@ if (process.argv[1]?.endsWith("verify-release.ts")) appendFileSync(${JSON.string
       ...args,
     ],
     {
-      PATH: `${nodeDirectory()}${path.delimiter}${process.env.PATH ?? process.env.Path ?? ""}`,
+      PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? process.env.Path ?? ""}`,
       NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
       ...env,
     },

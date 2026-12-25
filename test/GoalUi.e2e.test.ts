@@ -6,6 +6,7 @@ import {
   goalTool,
   scenarioRunner,
   seedMessages,
+  tokenUsage,
   type ScenarioPi,
 } from "./support/ScenarioPi.ts";
 
@@ -210,20 +211,7 @@ test("A saved goal update without details shows a neutral result", function* (t)
           model: "local",
           stopReason: "toolUse",
           timestamp: 2,
-          usage: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              total: 0,
-            },
-          },
+          usage: tokenUsage(0),
           content: [
             {
               type: "toolCall",

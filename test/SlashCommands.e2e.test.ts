@@ -243,7 +243,7 @@ test("commands known only from another suggestion source stay safe and can be cl
     description: "Fallback command",
     category: "Built-in",
   });
-  resolver.clearFallbackCommands();
+  resolver.updateFallbackCommands([]);
   assert.equal(resolver.getCommandCatalog().has("fallback"), false);
 });
 
@@ -291,9 +291,6 @@ for (const active of [false, true])
         active ? ["aborted"] : [],
       );
       if (active)
-        assert.equal(
-          yield* Effect.promise(() => pi.provider.requests[0].completion),
-          "closed",
-        );
+        assert.equal(yield* wait(pi.provider.requests[0].completion), "closed");
     });
   });

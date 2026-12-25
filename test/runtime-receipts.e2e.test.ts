@@ -10,7 +10,6 @@ import {
   say,
   type ProviderReply,
 } from "./support/LocalProvider.ts";
-import { nodeExecutable } from "./support/NodeRuntime.ts";
 import {
   cliPath,
   isolatedArguments,
@@ -662,7 +661,7 @@ test("real Pi omits receipts in untrusted TUI sessions", function* (t) {
       extensions: [repositoryRoot, observer],
     });
     const terminal = new PiTerminalProcess({
-      file: nodeExecutable(),
+      file: process.execPath,
       args: [cliPath, ...args],
       cwd: pi.project,
       env: isolatedEnvironment(path.dirname(pi.agent), pi.agent),

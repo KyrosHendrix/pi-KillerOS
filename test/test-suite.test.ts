@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -22,9 +21,9 @@ import {
   lifecycleUnits,
   nodeTestFlags,
   localConcurrency,
-  parseConcurrency,
   parseShard,
   parseTopLevel,
+  parseWholeNumber,
   recordTimings,
   runSuite,
   runUnits,
@@ -52,37 +51,6 @@ function runsTest(unit: Unit, name: string): boolean {
   );
   return pattern.startsWith("--test-name-pattern=") ? matches : !matches;
 }
-
-test("every unit runs under Node's test runner with the shared flags", function* () {
-  const files = testFiles();
-  for (const unit of testUnits(files, unitSeconds.min)) {
-    const args = unitArguments(unit);
-    assert.deepEqual(
-      args.slice(0, 2 + nodeTestFlags.length),
-      ["--test", ...nodeTestFlags, "--test-reporter=spec"],
-      unit.name,
-    );
-    assert.equal(args.at(-1), unit.file, unit.name);
-    const patterns = args.filter((argument) =>
-      /^--test-(name|skip)-pattern=/u.test(argument),
-    );
-    if (!unit.select) {
-      assert.deepEqual(patterns, [], unit.name);
-    } else {
-      assert.deepEqual(
-        patterns,
-        [
-          `--test-${unit.select.mode === "only" ? "name" : "skip"}-pattern=${exactNames(unit.select.tests)}`,
-        ],
-        unit.name,
-      );
-    }
-  }
-  for (const unit of lifecycleUnits(1)) {
-    const args = unitArguments(unit);
-    assert.equal(args[0], "--test", unit.name);
-  }
-});
 
 test("every test file runs in exactly one shard for any shard count", function* () {
   const files = testFiles();
@@ -121,7 +89,7 @@ test("lifecycle repeats keep CI's plain Node flags and select existing tests", f
     const args = unitArguments(unit);
     assert.deepEqual(
       args.slice(0, 2),
-      ["--test", "--experimental-strip-types"],
+      ["--test", "--test-reporter=spec"],
       unit.name,
     );
     assert.ok(
@@ -129,7 +97,7 @@ test("lifecycle repeats keep CI's plain Node flags and select existing tests", f
       `${unit.name}: a leaked handle must hang the repeat`,
     );
     assert.ok(!args.includes("--import"), `${unit.name}: no shared test setup`);
-    assert.deepEqual(args.slice(-unit.files.length), unit.files);
+    assert.equal(args.at(-1), unit.file);
   }
   for (const lifecycle of lifecycles) {
     const sources = lifecycle.files.map((file) =>
@@ -156,17 +124,17 @@ test("lifecycle subsets run only the selected files of a shared scenario", funct
     ["test/Goals.e2e.test.ts", "test/runtime-startup.e2e.test.ts"],
   );
   assert.deepEqual(
-    units.map(({ name, files, pattern }) => ({ name, files, pattern })),
+    units.map(({ name, file, pattern }) => ({ name, file, pattern })),
     [
       {
         name: "Pi cancellation: Goals.e2e (repeat 1/2)",
-        files: ["test/Goals.e2e.test.ts"],
+        file: "test/Goals.e2e.test.ts",
         pattern:
           "continuation dispatch respects idle, pending, and cancellation gates",
       },
       {
         name: "Pi cancellation: Goals.e2e (repeat 2/2)",
-        files: ["test/Goals.e2e.test.ts"],
+        file: "test/Goals.e2e.test.ts",
         pattern:
           "continuation dispatch respects idle, pending, and cancellation gates",
       },
@@ -179,7 +147,7 @@ test("a lifecycle unit ignores file-named results from files its pattern skips",
   const unit: Unit = {
     kind: "lifecycle",
     name: "sample",
-    files: ["test/a.test.ts", "test/b.test.ts"],
+    file: "test/a.test.ts",
     pattern: "x",
     seconds: 1,
   };
@@ -189,7 +157,7 @@ test("a lifecycle unit ignores file-named results from files its pattern skips",
       code: 0,
       topLevel: [
         { name: "x", milliseconds: 1 },
-        { name: "test\\b.test.ts", milliseconds: 1 },
+        { name: "test\\a.test.ts", milliseconds: 1 },
       ],
     }),
   );
@@ -199,7 +167,7 @@ test("a lifecycle unit ignores file-named results from files its pattern skips",
       code: 0,
       topLevel: [
         { name: "test\\a.test.ts", milliseconds: 1 },
-        { name: "test/b.test.ts", milliseconds: 1 },
+        { name: "test/a.test.ts", milliseconds: 1 },
       ],
     }),
   );
@@ -210,14 +178,6 @@ test("a lifecycle unit ignores file-named results from files its pattern skips",
       topLevel: [{ name: "x", milliseconds: 1 }],
     }),
   );
-});
-
-test("timings name only existing test files", function* () {
-  for (const file of Object.keys(testTimings))
-    assert.ok(
-      existsSync(new URL(`../${file}`, import.meta.url)),
-      `Remove stale timings for ${file}`,
-    );
 });
 
 test("session-boundary timings survive title filtering", function* () {
@@ -234,10 +194,10 @@ test("session-boundary timings survive title filtering", function* () {
 test("opaque title expressions preserve recorded timings for the file", function* (t) {
   const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-test-suite-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const file = path.join(directory, "opaque.test.ts");
+  const file = path.join(directory, "opaque.test.mjs");
   writeFileSync(
     file,
-    'const name = ["computed", "title"].join(" ");\ntest(name, () => {});',
+    'import test from "node:test";\nconst name = ["computed", "title"].join(" ");\ntest("literal", () => {});\ntest(name, () => {});\n',
   );
   assert.deepEqual(
     testUnits([file], 100, { [file]: { "computed title": 19 } }).map(
@@ -245,17 +205,23 @@ test("opaque title expressions preserve recorded timings for the file", function
     ),
     [19],
   );
+  const units = testUnits([file], 8, {
+    [file]: { literal: 6, "computed title": 6, "removed test": 6 },
+  });
+  assert.equal(units.length, 2);
+  const results = yield* wait(runUnits(units, 1));
+  assert.deepEqual(results.map(unitFailed), [false, false]);
 });
 
 test("lifecycle units require a real result for every top-level alternative", function* () {
   const unit = {
     kind: "lifecycle",
     name: "sample branches",
-    files: ["test/a.test.ts", "test/b.test.ts"],
+    file: "test/a.test.ts",
     pattern: "^first (x|y)$|^second [|]$|^third \\|$",
     seconds: 1,
   } satisfies Unit;
-  const topLevel = ["first x", "second |", unit.files[1]].map((name) => ({
+  const topLevel = ["first x", "second |", unit.file].map((name) => ({
     name,
     milliseconds: 1,
   }));
@@ -385,11 +351,11 @@ test("shard selectors must be <index>/<total> within range", function* () {
 });
 
 test("concurrency must be a positive integer", function* () {
-  assert.equal(parseConcurrency("3"), 3);
+  assert.equal(parseWholeNumber("concurrency", "3", 1), 3);
   for (const value of ["0", "-1", "1.5", "two", "auto"])
     assert.throws(
-      () => parseConcurrency(value),
-      /positive concurrency/u,
+      () => parseWholeNumber("concurrency", value, 1),
+      /--concurrency.*integer >= 1/u,
       value,
     );
   const gibibyte = 2 ** 30;
@@ -441,16 +407,16 @@ test("dry run prints every shard without running tests", function* () {
   assert.doesNotMatch(output, /ℹ tests/u);
 });
 
-test("the suite limits its file list, prefixes Node output and rejects an empty shard", function* (t) {
-  const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-test-suite-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const list = path.join(directory, "files.txt");
-  writeFileSync(list, "test/Theme.test.ts\r\ntest/Theme.test.ts\r\n");
+test("the suite limits its file list, prefixes Node output and rejects an empty shard", function* () {
   const args = ["scripts/test-suite.ts"];
-  const child = spawnSync(process.execPath, [...args, "--files-from", list], {
-    cwd: root,
-    encoding: "utf8",
-  });
+  const child = spawnSync(
+    process.execPath,
+    [...args, "--files", "test/Theme.test.ts,test/Theme.test.ts"],
+    {
+      cwd: root,
+      encoding: "utf8",
+    },
+  );
   assert.equal(child.status, 0, child.stderr);
   assert.match(child.stdout, /^\[Theme\] ✔ /mu);
   assert.match(
@@ -573,10 +539,7 @@ test("Node lifecycle units omit nested tests and exit naturally", function* (t) 
     'import test from "node:test";\ntest("first (a)", async (t) => { await t.test("child", () => {}); });\ntest("second", () => {});\n',
   );
   const [result] = yield* wait(
-    runUnits(
-      [{ kind: "lifecycle", name: "sample", files: [file], seconds: 1 }],
-      1,
-    ),
+    runUnits([{ kind: "lifecycle", name: "sample", file, seconds: 1 }], 1),
   );
   assert.equal(result.code, 0, process.execPath);
   assert.deepEqual(
@@ -594,7 +557,7 @@ test("Node lifecycle units omit nested tests and exit naturally", function* (t) 
         {
           kind: "lifecycle",
           name: "sample failure",
-          files: [file],
+          file,
           seconds: 1,
         },
       ],

@@ -48,7 +48,7 @@
     "postpack": "node scripts/build.ts --clean",
     "prepack": "node scripts/build.ts",
     "prepare": "node scripts/prepare.ts",
-    "prepublishOnly": "node --experimental-strip-types scripts/verify-release.ts",
+    "prepublishOnly": "node scripts/verify-release.ts",
     "test": "node scripts/test-suite.ts",
     "test:changed": "node scripts/test-changed.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"

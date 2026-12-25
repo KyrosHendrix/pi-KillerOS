@@ -15,7 +15,12 @@ import {
 import { test, wait } from "./support/EffectTest.ts";
 import { goalState } from "./support/GoalFixtures.ts";
 import { has, record, stringField, type Json } from "./support/JsonRecord.ts";
-import { decide, fail, say } from "./support/LocalProvider.ts";
+import {
+  decide,
+  fail,
+  say,
+  working as overflowing,
+} from "./support/LocalProvider.ts";
 import type { SessionManager } from "./support/PiModules.ts";
 
 const run = scenarioRunner("killeros-compaction-boundaries-");
@@ -33,13 +38,6 @@ const notifiesAtMostOnce = Effect.fnUntraced(function* (
 const refusedNavigation =
   "Wait for the current compaction or tree navigation to finish before navigating the session tree.";
 const boundaries = ["switch", "fork"] as const;
-
-const overflowing = (content: string) => ({
-  kind: "text" as const,
-  content,
-  usageTokens: 90_000,
-  callsTool: true,
-});
 
 const interruptOrdinary = Effect.fnUntraced(function* (
   pi: ScenarioPi,
@@ -417,11 +415,8 @@ test("Tree navigation reads the goal of the destination branch and starts no wor
         "→ Resume goal",
       );
       pi.terminal.write("\x1b");
-      yield* wait(
-        pi.terminal.waitForScreen(
-          (screen) => !screen.includes("Resume goal") && screen.includes("❯"),
-          { signal: pi.signal, timeoutMs: 60_000 },
-        ),
+      yield* pi.screenUntil(
+        (screen) => !screen.includes("Resume goal") && screen.includes("❯"),
       );
     }
     assert.equal(pi.events("session_before_compact").length, 0);

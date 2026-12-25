@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { isRecord } from "./JsonRecord.ts";
+import { errorText, isRecord } from "./JsonRecord.ts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import { shareLaunchCaches } from "./LaunchCaches.ts";
-import { nodeExecutable } from "./NodeRuntime.ts";
 import { piTimerResolutionOptions } from "./TimerResolution.ts";
 
 type PiRpcRecord = Record<string, unknown>;
@@ -27,10 +27,6 @@ type RpcWaiter = {
 const MAX_RECORD_BYTES = 256 * 1024;
 const MAX_RECORDS = 256;
 const MAX_DIAGNOSTIC_CHARS = 32 * 1024;
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export class PiRpcProcess {
   private readonly child: ChildProcess;
@@ -57,7 +53,7 @@ export class PiRpcProcess {
   }) {
     shareLaunchCaches(options.env);
     piTimerResolutionOptions(options.env);
-    this.child = spawn(nodeExecutable(), [options.cliPath, ...options.args], {
+    this.child = spawn(process.execPath, [options.cliPath, ...options.args], {
       cwd: options.cwd,
       env: options.env,
       detached: true,
@@ -94,10 +90,6 @@ export class PiRpcProcess {
 
   get currentSequence(): number {
     return this.sequence;
-  }
-
-  get retainedRecordCount(): number {
-    return this.records.length;
   }
 
   acknowledge(sequence: number): void {
@@ -208,7 +200,7 @@ export class PiRpcProcess {
       const id = `killeros-cli-${++this.nextCommandId}`;
       const after = this.sequence;
       yield* this.sendEffect({ ...fields, id, type });
-      const response = yield* this.waitForEffect(
+      const { value: response } = yield* this.waitForRecordEffect(
         (record) => record.type === "response" && record.id === id,
         {
           after,
@@ -237,18 +229,8 @@ export class PiRpcProcess {
     predicate: (record: PiRpcRecord) => boolean,
     options: { after?: number; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<PiRpcRecord> {
-    return Effect.runPromise(this.waitForEffect(predicate, options));
+    return this.waitForRecord(predicate, options).then(({ value }) => value);
   }
-
-  private readonly waitForEffect = Effect.fnUntraced(
-    { self: this },
-    function* (
-      predicate: (record: PiRpcRecord) => boolean,
-      options: { after?: number; timeoutMs?: number; signal?: AbortSignal },
-    ) {
-      return (yield* this.waitForRecordEffect(predicate, options)).value;
-    },
-  );
 
   waitForRecord(
     predicate: (record: PiRpcRecord) => boolean,
@@ -334,18 +316,10 @@ export class PiRpcProcess {
     forced: boolean;
     treeCleanupError?: string;
   }> {
-    return Effect.runPromise(this.closeEffect(timeoutMs));
+    return (this.closePromise ??= Effect.runPromise(
+      this.closeOwnedEffect(timeoutMs),
+    ));
   }
-
-  private readonly closeEffect = Effect.fnUntraced(
-    { self: this },
-    function* (timeoutMs: number) {
-      const closePromise = (this.closePromise ??= Effect.runPromise(
-        this.closeOwnedEffect(timeoutMs),
-      ));
-      return yield* Effect.promise(() => closePromise);
-    },
-  );
 
   private readonly closeOwnedEffect = Effect.fnUntraced(
     { self: this },
@@ -405,28 +379,14 @@ export class PiRpcProcess {
     },
   );
 
-  private readonly waitForExitEffect = Effect.fnUntraced(
-    { self: this },
-    function* (timeoutMs: number) {
-      if (this.exit) return this.exit;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const race = Effect.promise(() =>
-        Promise.race([
-          this.closed,
-          new Promise<undefined>((resolve) => {
-            timer = setTimeout(() => resolve(undefined), timeoutMs);
-          }),
-        ]),
-      );
-      return yield* race.pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            if (timer) clearTimeout(timer);
-          }),
-        ),
-      );
-    },
-  );
+  private waitForExitEffect(
+    timeoutMs: number,
+  ): Effect.Effect<ProcessExit | undefined> {
+    return Effect.promise(() => this.closed).pipe(
+      Effect.timeoutOption(timeoutMs),
+      Effect.map(Option.getOrUndefined),
+    );
+  }
 
   private consumeStdout(chunk: Buffer): void {
     if (this.failure) return;

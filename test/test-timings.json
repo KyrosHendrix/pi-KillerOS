@@ -162,7 +162,6 @@
     "tree navigation waits for the file check and then restores the goal of the other branch": 0.8
   },
   "test/GoalHandoff.e2e.test.ts": {
-    "a file the agent names must exist before the goal completes": 3.5,
     "blocker audits tell the model when to stop and what the user must do": 0.2,
     "editing a paused goal does not reset its counters": 0.2,
     "saved turn-17 work stops at 20 and explicit resume finishes at 22": 0.4
@@ -467,7 +466,6 @@
     "dry run prints every shard without running tests": 0.3,
     "every test file runs in exactly one shard for any shard count": 0,
     "every timed test, and any test the timings lack, runs in exactly one unit": 0.1,
-    "every unit runs under Node's test runner with the shared flags": 0,
     "exact name patterns escape regular expression syntax": 0,
     "lifecycle repeats keep CI's plain Node flags and select existing tests": 0,
     "lifecycle subsets run only the selected files of a shared scenario": 0,
@@ -482,8 +480,7 @@
     "shards balance estimated time, longest units first": 0,
     "tests pack into units of about the target, and a file that fits one unit runs whole": 0,
     "the suite limits its file list, prefixes Node output and rejects an empty shard": 0.8,
-    "the unit target gives about three units per worker slot within its bounds": 0,
-    "timings name only existing test files": 0
+    "the unit target gives about three units per worker slot within its bounds": 0
   },
   "test/Theme.test.ts": {
     "reasoning text meets normal-text contrast on KillerOS surfaces": 0,

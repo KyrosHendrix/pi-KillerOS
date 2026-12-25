@@ -1,48 +1,26 @@
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
-
-interface ChangelogSection {
-  version: string;
-  lines: string[];
-}
-
-function errorCode(error: unknown): string | undefined {
-  return typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string"
-    ? error.code
-    : undefined;
-}
 
 export function extractReleaseSection(
   text: string,
   version: string,
 ): string | null {
-  if (text.startsWith("\uFEFF")) {
-    text = text.slice(1);
-  }
-  const sections: ChangelogSection[] = [];
-  let current: ChangelogSection | null = null;
-  for (const line of text.split("\n")) {
-    const match = line.match(/^## \[([^\]]+)\]/);
-    if (match && match[1] !== "Unreleased") {
-      current = { version: match[1], lines: [line] };
-      sections.push(current);
-    } else if (match) {
-      current = null;
-    } else if (current) {
-      current.lines.push(line);
-    }
-  }
-  const section = sections.find((entry) => entry.version === version) ?? null;
-  return section === null ? null : section.lines.join("\n").trim();
+  if (version === "Unreleased") return null;
+  if (text.startsWith("\uFEFF")) text = text.slice(1);
+  const lines = text.split("\n");
+  const start = lines.findIndex(
+    (line) => /^## \[([^\]]+)\]/.exec(line)?.[1] === version,
+  );
+  if (start === -1) return null;
+  const end = lines.findIndex(
+    (line, index) => index > start && /^## \[[^\]]+\]/.test(line),
+  );
+  return lines
+    .slice(start, end === -1 ? undefined : end)
+    .join("\n")
+    .trim();
 }
 
-const isMain =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isMain) {
+if (import.meta.main) {
   const [changelogPath, version] = process.argv.slice(2);
   if (changelogPath === undefined || version === undefined) {
     console.error(
@@ -54,9 +32,7 @@ if (isMain) {
   try {
     changelogText = readFileSync(changelogPath, "utf8");
   } catch (error) {
-    const code = errorCode(error);
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(`cannot read changelog ${changelogPath}: ${code ?? message}`);
+    console.error(`cannot read changelog ${changelogPath}: ${String(error)}`);
     process.exit(1);
   }
   const section = extractReleaseSection(changelogText, version);

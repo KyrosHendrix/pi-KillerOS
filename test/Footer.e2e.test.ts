@@ -10,6 +10,7 @@ import { say } from "./support/LocalProvider.ts";
 import {
   scenarioRunner,
   seedMessages,
+  tokenUsage,
   type ScenarioPi,
 } from "./support/ScenarioPi.ts";
 
@@ -114,14 +115,7 @@ test("installed Pi terminal updates context capacity and the settings-driven com
 }, 90_000);
 
 test("Footer preserves cost, context, goal, and priority information across widths", function* (t) {
-  const usage = (total: number) => ({
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total },
-  });
+  const usage = (total: number) => tokenUsage(0, total);
   const extension = `export default (pi) => pi.registerCommand("footer-summarize", { handler: async (id, ctx) => { await ctx.navigateTree(id.trim(), { summarize: true }); } });`;
   let firstUser = "";
   yield* run(
