@@ -56,3 +56,4 @@ jobs:
         uses: github/codeql-action/analyze@5595ccaf912efad79be6eef63a5619ff05969be3
         with:
           category: /language:javascript-typescript
+          wait-for-processing: false
