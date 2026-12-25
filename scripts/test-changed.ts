@@ -42,7 +42,7 @@ export const moduleTests = {
     "test/runtime-startup.e2e.test.ts",
   ],
   "bounded-text.ts": ["test/BoundedText.test.ts"],
-  "checks.ts": ["test/runtime-receipts.e2e.test.ts"],
+  "checks.ts": ["test/Checks.test.ts", "test/runtime-receipts.e2e.test.ts"],
   "codex-fast-state.ts": ["test/runtime-fast.e2e.test.ts"],
   "codex-fast.ts": ["test/runtime-fast.e2e.test.ts"],
   "commands.ts": ["test/SlashCommands.e2e.test.ts"],
