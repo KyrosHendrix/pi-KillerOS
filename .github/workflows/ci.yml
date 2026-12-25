@@ -282,21 +282,40 @@ jobs:
           actual_sha=$(git rev-parse HEAD)
           test "$actual_sha" = "$GITHUB_SHA"
 
+      - name: Look for tests in this shard
+        id: shard
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          scope=(--full)
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            scope=(--diff-base HEAD^1 --diff-head HEAD)
+          fi
+          args=(--ci-shard "$SHARD" "${scope[@]}" --target-shard-seconds 10 --concurrency 4 --lifecycle-repeats 2)
+          echo "args=${args[*]}" >> "$GITHUB_OUTPUT"
+          empty=false
+          if units=$(node scripts/test-changed.ts "${args[@]}" --dry-run); then
+            printf '%s\n' "$units"
+            if [[ "$units" == *"No tests in this shard"* ]]; then
+              empty=true
+            fi
+          fi
+          echo "empty=$empty" >> "$GITHUB_OUTPUT"
+
       - name: Set up Node.js, pnpm, and locked dependencies
+        if: steps.shard.outputs.empty != 'true'
         uses: ./.github/actions/setup-runtime
         with:
           install: 'true'
 
       - name: Test shard
+        if: steps.shard.outputs.empty != 'true'
         env:
-          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SHARD_ARGS: ${{ steps.shard.outputs.args }}
         run: |
           git diff --exit-code -- package.json pnpm-lock.yaml
-          scope=(--full)
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            scope=(--diff-base HEAD^1 --diff-head HEAD)
-          fi
-          node scripts/test-changed.ts --ci-shard "$SHARD" "${scope[@]}" --target-shard-seconds 10 --concurrency 4 --lifecycle-repeats 2
+          read -ra args <<< "$SHARD_ARGS"
+          node scripts/test-changed.ts "${args[@]}"
 
       - name: Upload test failure reports
         if: failure()

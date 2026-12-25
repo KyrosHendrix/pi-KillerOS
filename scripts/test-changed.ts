@@ -438,6 +438,7 @@ async function main(): Promise<number> {
     const { units } = assignShards(planUnits(plan, options), total)[index - 1];
     if (values["dry-run"]) {
       for (const unit of units) console.log(`  ${unit.name} ~${unit.seconds}s`);
+      if (units.length === 0) console.log("  No tests in this shard");
       return 0;
     }
     return await runSuite(units, concurrency, true);
@@ -456,4 +457,5 @@ async function main(): Promise<number> {
   );
 }
 
-if (import.meta.main) process.exitCode = await main();
+if (process.argv[1] === fileURLToPath(import.meta.url))
+  process.exitCode = await main();

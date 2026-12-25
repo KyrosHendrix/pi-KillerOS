@@ -354,6 +354,24 @@ test("a CI shard dry run lists units without executing them", () =>
     }),
   ));
 
+test("a CI shard dry run says so when the shard has no tests", function* () {
+  const output = execFileSync(
+    process.execPath,
+    [
+      ...cli,
+      "--ci-shard",
+      "2/3",
+      "--dry-run",
+      "--diff-base",
+      "HEAD",
+      "--diff-head",
+      "HEAD",
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.match(output, /^  No tests in this shard\r?$/mu);
+});
+
 test("CI plan and shard execution are mutually exclusive", () =>
   Effect.runSync(
     Effect.sync(() => {
