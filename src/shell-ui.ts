@@ -2,17 +2,10 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Effect, Schema } from "./effect.ts";
+import { Cause, Effect, Exit } from "./effect.ts";
 import type { SlashCommandResolver } from "./commands.ts";
-import { reportErrorEffect } from "./errors.ts";
+import { reportError } from "./errors.ts";
 import { createShellUi, type ShellUi } from "./shell-ui-view.ts";
-
-class ShellUiInitializationError extends Schema.TaggedError<ShellUiInitializationError>()(
-  "ShellUiInitializationError",
-  {
-    cause: Schema.Defect(),
-  },
-) {}
 
 export function registerShellUi(
   pi: ExtensionAPI,
@@ -21,25 +14,20 @@ export function registerShellUi(
 ): void {
   let shellUi: ShellUi | undefined;
 
-  const initializeShellUi = Effect.fnUntraced(function* (
-    ctx: ExtensionContext,
-  ): Effect.fn.Return<void> {
-    yield* Effect.try({
-      try: () => {
-        shellUi = createShellUi(pi, commandResolver, refreshTitle);
-        shellUi.show(ctx);
-      },
-      catch: (cause) => new ShellUiInitializationError({ cause }),
-    }).pipe(
-      Effect.catchTag("ShellUiInitializationError", (error) =>
-        reportErrorEffect(ctx, "Killeros UI failed to initialize", error.cause),
-      ),
-    );
-  });
-
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    Effect.runSync(initializeShellUi(ctx));
+    const shown = Effect.runSyncExit(
+      Effect.sync(() => {
+        shellUi = createShellUi(pi, commandResolver, refreshTitle);
+        shellUi.show(ctx);
+      }),
+    );
+    if (Exit.isFailure(shown))
+      reportError(
+        ctx,
+        "Killeros UI failed to initialize",
+        Cause.squash(shown.cause),
+      );
   });
 
   pi.on("session_shutdown", () => {

@@ -5,15 +5,12 @@ import { hasNative, spawn, type IPty } from "zigpty";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
+import { errorText } from "./JsonRecord.ts";
 import { shareLaunchCaches } from "./LaunchCaches.ts";
-import { nodeExecutable } from "./NodeRuntime.ts";
 import { piTimerResolutionOptions } from "./TimerResolution.ts";
 
 type TerminalCloseResult = { code: number; forced: boolean; failure?: string };
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export class PiTerminalProcess {
   private readonly pty: IPty;
@@ -37,8 +34,6 @@ export class PiTerminalProcess {
     env: NodeJS.ProcessEnv;
     cols?: number;
     rows?: number;
-    onTitle?: (title: string) => void;
-    onBell?: () => void;
   }) {
     if (!hasNative)
       throw new Error(
@@ -62,12 +57,10 @@ export class PiTerminalProcess {
     });
     this.terminal.onBell(() => {
       this.parsedBells++;
-      options.onBell?.();
     });
     this.terminal.onTitleChange((title) => {
       this.parsedTitleHistory.push(title);
       if (this.parsedTitleHistory.length > 32) this.parsedTitleHistory.shift();
-      options.onTitle?.(title);
     });
     let spawning = true;
     this.nativeCleanupHook = createHook({
@@ -82,10 +75,8 @@ export class PiTerminalProcess {
         for (const notify of this.changed) notify();
       },
     }).enable();
-    const spawnPty = (): IPty => {
-      const file =
-        options.file === process.execPath ? nodeExecutable() : options.file;
-      return spawn(file, options.args, {
+    const spawnPty = (): IPty =>
+      spawn(options.file, options.args, {
         cwd: options.cwd,
         env,
         cols,
@@ -93,7 +84,6 @@ export class PiTerminalProcess {
         name: "xterm-256color",
         encoding: null,
       });
-    };
     this.pty = Effect.runSync(
       Effect.sync(spawnPty).pipe(
         Effect.onExit((exit) =>
@@ -216,10 +206,8 @@ export class PiTerminalProcess {
     return Effect.runPromise(this.waitForExitEffect(15_000));
   }
 
-  close(options: { force?: boolean } = {}): Promise<TerminalCloseResult> {
-    this.closing ??= Effect.runPromise(
-      this.closeOwnedEffect(options.force === true),
-    );
+  close(): Promise<TerminalCloseResult> {
+    this.closing ??= Effect.runPromise(this.closeOwnedEffect());
     return this.closing;
   }
 
@@ -331,31 +319,13 @@ export class PiTerminalProcess {
   private waitForExitEffect(
     timeoutMs: number,
   ): Effect.Effect<number | undefined> {
-    return Effect.gen(
-      function* (this: PiTerminalProcess) {
-        if (this.exitCode !== undefined) return this.exitCode;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        return yield* Effect.promise(() =>
-          Promise.race([
-            this.pty.exited,
-            new Promise<undefined>((resolve) => {
-              timer = setTimeout(() => resolve(undefined), timeoutMs);
-            }),
-          ]),
-        ).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (timer) clearTimeout(timer);
-            }),
-          ),
-        );
-      }.bind(this),
+    return Effect.promise(() => this.pty.exited).pipe(
+      Effect.timeoutOption(timeoutMs),
+      Effect.map(Option.getOrUndefined),
     );
   }
 
-  private closeOwnedEffect(
-    force: boolean,
-  ): Effect.Effect<TerminalCloseResult, unknown> {
+  private closeOwnedEffect(): Effect.Effect<TerminalCloseResult, unknown> {
     let writeFailure: unknown;
     let killFailure: unknown;
     const closeFailures: unknown[] = [];
@@ -373,23 +343,14 @@ export class PiTerminalProcess {
             closeFailures.push(Cause.squash(outcome.cause));
         });
         if (this.exitCode === undefined && this.pty.exitCode === null) {
-          if (force) {
-            const outcome = yield* Effect.exit(
-              Effect.sync(() => this.pty.kill("SIGKILL")),
-            );
-            if (Exit.isFailure(outcome))
-              killFailure = Cause.squash(outcome.cause);
-          } else {
-            const outcome = yield* Effect.exit(
-              Effect.sync(() => this.pty.write("\x03\x04")),
-            );
-            if (Exit.isFailure(outcome))
-              writeFailure = Cause.squash(outcome.cause);
-          }
+          const outcome = yield* Effect.exit(
+            Effect.sync(() => this.pty.write("\x03\x04")),
+          );
+          if (Exit.isFailure(outcome))
+            writeFailure = Cause.squash(outcome.cause);
         }
-        let code = yield* this.waitForExitEffect(force ? 5_000 : 15_000);
-        const forced =
-          force || (code === undefined && this.pty.exitCode === null);
+        let code = yield* this.waitForExitEffect(15_000);
+        const forced = code === undefined && this.pty.exitCode === null;
         if (code === undefined && this.pty.exitCode !== null)
           code = this.pty.exitCode ?? undefined;
         if (forced) {

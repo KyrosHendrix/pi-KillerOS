@@ -16,9 +16,9 @@ import {
   decide,
   fail,
   say,
+  working as overflowing,
   type ProviderReply,
 } from "./support/LocalProvider.ts";
-import { SessionManager } from "./support/PiModules.ts";
 
 const run = scenarioRunner("killeros-compact-goals-");
 const always = {
@@ -46,13 +46,6 @@ function goalDecision(
     ...(status === "blocked" ? { blockerKey: "missing-prerequisite" } : {}),
   };
 }
-
-const overflowing = (content: string): ProviderReply => ({
-  kind: "text",
-  content,
-  usageTokens: 90_000,
-  callsTool: true,
-});
 
 function writing(
   pi: ScenarioPi,
@@ -389,12 +382,7 @@ test("Compaction preserves accepted twenty-turn and restored one-turn limits", f
     });
     pi.counts({ requests: 40, goalMessages: 20, ordinaryMessages: 0 });
 
-    const restored = pi.addSession("the restored one-turn limit").file;
-    SessionManager.open(restored).appendCustomEntry("killeros-goal", {
-      version: 1,
-      event: "set",
-      state: { ...goalState("active"), maxTurns: 1 },
-    });
+    const restored = pi.seedGoal({ ...goalState("active"), maxTurns: 1 });
     pi.provider.enqueue(
       decide(goalDecision("continue", 1), 10_000),
       say("The restored one-turn budget is reached.", 10_000),

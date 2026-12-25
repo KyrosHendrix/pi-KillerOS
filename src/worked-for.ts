@@ -13,7 +13,7 @@ import {
   recognizedCheck,
   type CheckAttempt,
 } from "./checks.ts";
-import { entryUsage, lastAssistantMessage, wasAborted } from "./pi-context.ts";
+import { entryUsage, lastAssistantMessage } from "./pi-context.ts";
 import { formatTokens, modelDisplayName } from "./display.ts";
 import { errorMessage } from "./errors.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
@@ -72,12 +72,7 @@ function isWorkedForOutcome(value: unknown): value is WorkedForOutcome {
 }
 
 function integer(value: unknown): value is number {
-  return (
-    Predicate.isNumber(value) &&
-    Number.isFinite(value) &&
-    Number.isInteger(value) &&
-    value >= 0
-  );
+  return Predicate.isNumber(value) && Number.isInteger(value) && value >= 0;
 }
 
 function positiveInteger(value: unknown): value is number {
@@ -185,10 +180,7 @@ function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
 }
 
 function formatWorkedForDuration(milliseconds: number): string {
-  const boundedMilliseconds = Number.isFinite(milliseconds)
-    ? Math.max(0, milliseconds)
-    : 0;
-  const totalSeconds = Math.max(1, Math.floor(boundedMilliseconds / 1_000));
+  const totalSeconds = Math.max(1, Math.floor(milliseconds / 1_000));
   if (totalSeconds < 60) return `${totalSeconds}s`;
   const totalMinutes = Math.floor(totalSeconds / 60);
   if (totalMinutes < 60)
@@ -199,12 +191,7 @@ function formatWorkedForDuration(milliseconds: number): string {
 function parseWorkedForEntryData(
   data: unknown,
 ): WorkedForEntryData | undefined {
-  if (
-    !Predicate.isObject(data) ||
-    !("version" in data) ||
-    !("milliseconds" in data)
-  )
-    return undefined;
+  if (!Predicate.isObject(data)) return undefined;
   if (data.version === 4) return parseV4(data);
   if (
     !Predicate.isNumber(data.milliseconds) ||
@@ -214,8 +201,7 @@ function parseWorkedForEntryData(
     return undefined;
   if (data.version === 1)
     return { version: 1, milliseconds: data.milliseconds };
-  if (!("outcome" in data) || !isWorkedForOutcome(data.outcome))
-    return undefined;
+  if (!isWorkedForOutcome(data.outcome)) return undefined;
   if (data.version === 2)
     return {
       version: 2,
@@ -260,9 +246,7 @@ class WorkedForV4Component extends WidthCachedComponent {
         ? data.outputTokens / (duration / 1_000)
         : undefined;
     const speedSuffix =
-      tokensPerSecond !== undefined &&
-      Number.isFinite(tokensPerSecond) &&
-      tokensPerSecond > 0
+      tokensPerSecond !== undefined && Number.isFinite(tokensPerSecond)
         ? ` · ${data.responseMilliseconds !== undefined && tokensPerSecond < 0.05 ? "<0.1" : tokensPerSecond.toFixed(1)} tok/s`
         : "";
     const modelSuffix = data.model ? ` · ${data.model}` : "";
@@ -368,7 +352,6 @@ function receiptModelName(
 
 export function registerWorkedFor(pi: ExtensionAPI): void {
   let active: ActiveReceipt | undefined;
-  let lifecycleGeneration = 0;
 
   pi.registerEntryRenderer<WorkedForEntryData>(
     WORKED_FOR_ENTRY_TYPE,
@@ -399,7 +382,6 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
   );
 
   const resetForBranch = (): void => {
-    lifecycleGeneration += 1;
     active = undefined;
   };
   pi.on("session_start", resetForBranch);
@@ -502,11 +484,10 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
       Effect.gen(function* () {
         if (!active || ctx.mode !== "tui") return;
         const settled = active;
-        const generation = lifecycleGeneration;
         active = undefined;
         const model = receiptModelName(settled, ctx.model);
         const settledTokens = sessionTokenTotal(ctx);
-        const outcome = wasAborted(event)
+        const outcome = event.aborted
           ? "stopped"
           : workedForOutcome(settled.stopReason, settled.endedByTool === true);
         const throughput =
@@ -522,7 +503,6 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
             : {};
         const settledAt = yield* Clock.currentTimeMillis;
         if (
-          generation !== lifecycleGeneration ||
           !ctx.sessionManager
             .getBranch()
             .some((entry) => entry.id === settled.leafId)
@@ -560,8 +540,5 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     ),
   );
 
-  pi.on("session_shutdown", () => {
-    lifecycleGeneration += 1;
-    active = undefined;
-  });
+  pi.on("session_shutdown", resetForBranch);
 }

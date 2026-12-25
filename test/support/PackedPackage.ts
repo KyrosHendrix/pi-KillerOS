@@ -14,11 +14,9 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { isRecord } from "./JsonRecord.ts";
-import { nodeDirectory, nodeExecutable } from "./NodeRuntime.ts";
+import { repositoryRoot } from "./PiLaunch.ts";
 
-const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 let template: ReturnType<typeof buildTemplate> | undefined;
 
 export function resolveNpmCli(): string {
@@ -26,7 +24,7 @@ export function resolveNpmCli(): string {
     process.env.KILLEROS_TEST_NPM_CLI,
     process.env.npm_execpath,
     ...[
-      nodeDirectory(),
+      path.dirname(process.execPath),
       ...(process.env.PATH ?? process.env.Path ?? "").split(path.delimiter),
     ].map((directory) =>
       path.join(directory, "node_modules/npm/bin/npm-cli.js"),
@@ -239,7 +237,7 @@ function buildTemplate(directory: string) {
       recursive: true,
     });
   execFileSync(
-    nodeExecutable(),
+    process.execPath,
     [path.join(repositoryRoot, "scripts/build.ts"), source],
     { timeout: 60_000 },
   );
@@ -260,7 +258,7 @@ function buildTemplate(directory: string) {
   );
   const npm = (args: string[], cwd: string) =>
     execFileSync(
-      nodeExecutable(),
+      process.execPath,
       [
         path.resolve(npmCli),
         "--userconfig",
@@ -397,10 +395,6 @@ function buildTemplate(directory: string) {
 
 function packageTemplate() {
   if (template) return template;
-  if (process.env.KILLEROS_PACKED_CACHE === "0") {
-    template = buildTempTemplate();
-    return template;
-  }
   let key: string | undefined;
   try {
     key = computeCacheKey(resolveNpmCli());

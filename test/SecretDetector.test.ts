@@ -6,44 +6,41 @@ import {
   likelySecretCategory,
 } from "../src/secret-detector.ts";
 
-const repeat = (character: string, count: number): string =>
-  character.repeat(count);
-
 const jwt = [
-  `eyJ${repeat("h", 20)}`,
-  `eyJ${repeat("p", 40)}`,
-  repeat("s", 43),
+  `eyJ${"h".repeat(20)}`,
+  `eyJ${"p".repeat(40)}`,
+  "s".repeat(43),
 ].join(".");
 const tokens: ReadonlyArray<readonly [label: string, value: string]> = [
   ["private key", `-----BEGIN ${"OPENSSH"} PRIVATE KEY-----`],
   ["encrypted private key", `-----BEGIN ${"ENCRYPTED"} PRIVATE KEY-----`],
-  ["AWS access key", `AKIA${repeat("Q", 16)}`],
-  ["AWS session key", `ASIA${repeat("7", 16)}`],
-  ["Google API key", `AIza${repeat("b", 35)}`],
-  ["GitHub token", `ghp_${repeat("a", 36)}`],
-  ["GitHub server token", `ghs_${repeat("Z", 40)}`],
-  ["GitHub fine-grained token", `github_pat_${repeat("x", 22)}`],
-  ["GitLab token", `glpat-${repeat("k", 20)}`],
-  ["npm token", `npm_${repeat("n", 36)}`],
-  ["OpenAI key", `sk-${repeat("o", 40)}`],
-  ["Anthropic key", `sk-ant-${repeat("a", 40)}`],
-  ["OpenAI project key", `sk-proj-${repeat("p", 40)}`],
-  ["Stripe live key", `sk_live_${repeat("s", 24)}`],
-  ["Slack token", `xoxb-${repeat("1", 12)}`],
-  ["OpenAI key over 255 characters", `sk-proj-${repeat("p", 300)}`],
-  ["Stripe restricted key", `rk_live_${repeat("s", 24)}`],
-  ["Slack app token", `xapp-1-A0${repeat("B", 9)}-123-${repeat("c", 64)}`],
-  ["Google OAuth secret", `GOCSPX-${repeat("g", 28)}`],
-  ["Hugging Face token", `hf_${repeat("h", 34)}`],
-  ["PyPI token", `pypi-AgEIcHlwaS5vcmc${repeat("y", 80)}`],
-  ["SendGrid key", `SG.${repeat("s", 22)}.${repeat("g", 43)}`],
-  ["DigitalOcean token", `dop_v1_${repeat("d", 64)}`],
+  ["AWS access key", `AKIA${"Q".repeat(16)}`],
+  ["AWS session key", `ASIA${"7".repeat(16)}`],
+  ["Google API key", `AIza${"b".repeat(35)}`],
+  ["GitHub token", `ghp_${"a".repeat(36)}`],
+  ["GitHub server token", `ghs_${"Z".repeat(40)}`],
+  ["GitHub fine-grained token", `github_pat_${"x".repeat(22)}`],
+  ["GitLab token", `glpat-${"k".repeat(20)}`],
+  ["npm token", `npm_${"n".repeat(36)}`],
+  ["OpenAI key", `sk-${"o".repeat(40)}`],
+  ["Anthropic key", `sk-ant-${"a".repeat(40)}`],
+  ["OpenAI project key", `sk-proj-${"p".repeat(40)}`],
+  ["Stripe live key", `sk_live_${"s".repeat(24)}`],
+  ["Slack token", `xoxb-${"1".repeat(12)}`],
+  ["OpenAI key over 255 characters", `sk-proj-${"p".repeat(300)}`],
+  ["Stripe restricted key", `rk_live_${"s".repeat(24)}`],
+  ["Slack app token", `xapp-1-A0${"B".repeat(9)}-123-${"c".repeat(64)}`],
+  ["Google OAuth secret", `GOCSPX-${"g".repeat(28)}`],
+  ["Hugging Face token", `hf_${"h".repeat(34)}`],
+  ["PyPI token", `pypi-AgEIcHlwaS5vcmc${"y".repeat(80)}`],
+  ["SendGrid key", `SG.${"s".repeat(22)}.${"g".repeat(43)}`],
+  ["DigitalOcean token", `dop_v1_${"d".repeat(64)}`],
   ["JSON web token", jwt],
   ["GitHub app installation token", `ghs_123456_${jwt}`],
-  ["bearer token", `Authorization: Bearer ${repeat("a1", 16)}`],
+  ["bearer token", `Authorization: Bearer ${"a1".repeat(16)}`],
   ["npm registry token", `//npm.example.test/:_authToken=${"hunter2"}`],
   ["database password", `Server=db;User Id=sa;Password=${"hunter2"};`],
-  ["Azure storage key", `AccountName=app;AccountKey=${repeat("k", 86)}==`],
+  ["Azure storage key", `AccountName=app;AccountKey=${"k".repeat(86)}==`],
   ["URL credentials", `https://deploy:${"hunter2"}@example.test/repo.git`],
 ];
 
@@ -400,7 +397,7 @@ for (const { prefix = "", unit, suffix = "" } of [
 ])
   test(`scan time grows linearly after ${JSON.stringify(prefix)} with repeated ${JSON.stringify(unit)} before ${JSON.stringify(suffix)}`, () => {
     const fastest = (length: number): number => {
-      const text = prefix + repeat(unit, length / unit.length) + suffix;
+      const text = prefix + unit.repeat(length / unit.length) + suffix;
       return Math.min(
         ...Array.from({ length: 5 }, () => {
           const start = performance.now();
@@ -419,7 +416,7 @@ for (const { prefix = "", unit, suffix = "" } of [
 
 test("the category names the kind of match, never the value", function* () {
   assert.equal(
-    likelySecretCategory(`ghp_${repeat("a", 36)}`),
+    likelySecretCategory(`ghp_${"a".repeat(36)}`),
     "a recognized credential",
   );
   assert.equal(
@@ -435,10 +432,10 @@ test("near misses and ordinary handoff prose are not credentials", function* () 
     "The token budget is 4,000 and the password field is now required.",
     "Rotate the API key in the dashboard; do not paste it here.",
     "Use AKIA-style prefixes only in docs.",
-    `AKIA${repeat("Q", 15)}`,
-    `ghp_${repeat("a", 35)}`,
-    `sk-${repeat("o", 19)}`,
-    `xoxb-${repeat("1", 9)}`,
+    `AKIA${"Q".repeat(15)}`,
+    `ghp_${"a".repeat(35)}`,
+    `sk-${"o".repeat(19)}`,
+    `xoxb-${"1".repeat(9)}`,
     "https://example.test/repo.git",
     "https://user@example.test/repo.git",
     "-----BEGIN PUBLIC KEY-----",

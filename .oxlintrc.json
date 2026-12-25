@@ -56,7 +56,6 @@
     "typescript/prefer-as-const": "error",
     "typescript/prefer-namespace-keyword": "error",
     "typescript/prefer-promise-reject-errors": "error",
-    "typescript/require-await": "off",
     "typescript/restrict-plus-operands": "error",
     "typescript/restrict-template-expressions": "error",
     "typescript/switch-exhaustiveness-check": [
@@ -75,12 +74,7 @@
     {
       "files": ["src/**/*.ts"],
       "rules": {
-        "killeros/no-comments": ["error", { "exceptions": false }]
-      }
-    },
-    {
-      "files": ["src/**/*.ts"],
-      "rules": {
+        "killeros/no-comments": ["error", { "exceptions": false }],
         "effect-v4/no-native-async": "error",
         "no-restricted-imports": [
           "error",

@@ -12,7 +12,6 @@ const timingsFile = new URL("../test/test-timings.json", import.meta.url);
 export const nodeTestFlags = [
   "--test-isolation=none",
   "--test-force-exit",
-  "--experimental-strip-types",
   "--import",
   "./test/support/TestTemp.ts",
 ] as const;
@@ -64,7 +63,7 @@ type TestUnit = {
 type LifecycleUnit = {
   kind: "lifecycle";
   name: string;
-  files: readonly string[];
+  file: string;
   pattern?: string;
   seconds: number;
 };
@@ -108,7 +107,9 @@ export const lifecycles = [
     files: ["test/runtime-restoration.e2e.test.ts"],
     seconds: 3,
   },
-] as const satisfies ReadonlyArray<Omit<LifecycleUnit, "kind">>;
+] as const satisfies ReadonlyArray<
+  Omit<LifecycleUnit, "kind" | "file"> & { files: readonly string[] }
+>;
 
 export function lifecycleUnits(
   repeats: number,
@@ -123,7 +124,7 @@ export function lifecycleUnits(
       .flatMap((file) =>
         Array.from({ length: repeats }, (_, repeat): LifecycleUnit => ({
           kind: "lifecycle",
-          files: [file],
+          file,
           pattern:
             lifecycle.name === "Pi cancellation"
               ? cancellationCases[file]
@@ -152,18 +153,25 @@ const unitName = (file: string): string =>
 const escapeRegex = (value: string) =>
   value.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&");
 
-function testTitlePatterns(source: string): RegExp[] | undefined {
+function testTitlePatterns(source: string): {
+  patterns: RegExp[];
+  opaque: boolean;
+} {
   const calls = source.matchAll(
     /(?:^|[;{}])\s*test(?:\.(?:only|skip|todo))?\s*\(\s*/gmu,
   );
   const patterns: RegExp[] = [];
+  let opaque = false;
   for (const call of calls) {
     const argument = source.slice(call.index + call[0].length);
     const title =
       /^(?:"((?:\\[\s\S]|[^"\\])*)"|'((?:\\[\s\S]|[^'\\])*)'|`((?:\\[\s\S]|[^`\\])*)`)\s*(?=[,)])/u.exec(
         argument,
       );
-    if (!title) return undefined;
+    if (!title) {
+      opaque = true;
+      continue;
+    }
     const literal = title[1] ?? title[2];
     const parts =
       literal === undefined ? title[3].split(/(?<!\\)\$\{[^}]*\}/u) : [literal];
@@ -172,7 +180,7 @@ function testTitlePatterns(source: string): RegExp[] | undefined {
       .join(".+");
     patterns.push(new RegExp(`^${pattern}$`, "su"));
   }
-  return patterns;
+  return { patterns, opaque };
 }
 
 function packTests(
@@ -202,45 +210,68 @@ export function testUnits(
   return files.flatMap((file): TestUnit[] => {
     const name = unitName(file);
     const recorded = Object.hasOwn(timings, file) ? timings[file] : undefined;
-    const patterns = recorded
+    const parsed = recorded
       ? testTitlePatterns(readFileSync(path.resolve(root, file), "utf8"))
       : undefined;
-    const tests = Object.entries(recorded ?? {}).filter(
-      ([title]) =>
-        patterns === undefined ||
-        patterns.some((pattern) => pattern.test(title)),
+    const entries = Object.entries(recorded ?? {});
+    const matched = entries.filter(([title]) =>
+      parsed?.patterns.some((pattern) => pattern.test(title)),
     );
-    if (tests.length === 0)
-      return [{ kind: "tests", name, file, seconds: unmeasuredSeconds }];
-    const groups = packTests(tests, target);
-    const seconds = (group: { seconds: number }): number =>
-      Math.max(1, Math.round(group.seconds));
-    if (groups.length < 2)
+    const opaque = parsed?.opaque
+      ? entries.filter(
+          ([title]) => !parsed.patterns.some((pattern) => pattern.test(title)),
+        )
+      : [];
+    const seconds = (total: number): number => Math.max(1, Math.round(total));
+    const opaqueSeconds = opaque.reduce((sum, [, value]) => sum + value, 0);
+    if (matched.length === 0) {
       return [
         {
           kind: "tests",
           name,
           file,
-          seconds: seconds(groups[0]),
+          seconds: opaque.length ? seconds(opaqueSeconds) : unmeasuredSeconds,
         },
       ];
-    const rest = groups.reduce((least, group) =>
+    }
+    const groups = packTests(matched, target);
+    const smallest = groups.reduce((least, group) =>
       group.seconds < least.seconds ? group : least,
     );
-    const listed = groups.filter((group) => group !== rest);
+    if (
+      groups.length === 1 &&
+      (!opaque.length || smallest.seconds + opaqueSeconds <= target)
+    ) {
+      return [
+        {
+          kind: "tests",
+          name,
+          file,
+          seconds: seconds(smallest.seconds + opaqueSeconds),
+        },
+      ];
+    }
+    const mergeOpaque =
+      !opaque.length || smallest.seconds + opaqueSeconds <= target;
+    const rest = mergeOpaque
+      ? { ...smallest, seconds: smallest.seconds + opaqueSeconds }
+      : { tests: [], seconds: opaqueSeconds };
+    const listed = mergeOpaque
+      ? groups.filter((group) => group !== smallest)
+      : groups;
     return [
       ...listed.map((group, index): TestUnit => ({
         kind: "tests",
         name: `${name}#${index + 1}`,
         file,
-        seconds: seconds(group),
+        seconds: seconds(group.seconds),
         select: { mode: "only", tests: group.tests },
       })),
       {
         kind: "tests",
         name: `${name}#rest`,
         file,
-        seconds: seconds(rest),
+        seconds: seconds(rest.seconds),
         select: { mode: "skip", tests: listed.flatMap((group) => group.tests) },
       },
     ];
@@ -310,21 +341,17 @@ export function parseShard(value: string): { index: number; total: number } {
   return { index, total };
 }
 
-const escapedNames = (tests: readonly string[]) =>
-  tests.map(escapeRegex).join("|");
-
 export function exactNames(tests: readonly string[]): string {
-  return `^(?:${escapedNames(tests)})$`;
+  return `^(?:${tests.map(escapeRegex).join("|")})$`;
 }
 
 export function unitArguments(unit: Unit): string[] {
   if (unit.kind === "lifecycle") {
     return [
       "--test",
-      "--experimental-strip-types",
       "--test-reporter=spec",
       ...(unit.pattern ? [`--test-name-pattern=${unit.pattern}`] : []),
-      ...unit.files,
+      unit.file,
     ];
   }
   const select = unit.select
@@ -340,9 +367,6 @@ export function unitArguments(unit: Unit): string[] {
     unit.file,
   ];
 }
-
-const unitFiles = (unit: Unit): readonly string[] =>
-  unit.kind === "lifecycle" ? unit.files : [unit.file];
 
 type TopLevel = { name: string; milliseconds: number };
 
@@ -376,10 +400,10 @@ function patternAlternatives(pattern: string): string[] {
 }
 
 export function unitFailed({ unit, code, topLevel }: UnitResult): boolean {
-  const files = unitFiles(unit).map((file) => path.resolve(root, file));
+  const file = path.resolve(root, unit.file);
   const ran = topLevel
     .map((test) => test.name)
-    .filter((name) => !files.includes(path.resolve(root, name)));
+    .filter((name) => path.resolve(root, name) !== file);
   if (code !== 0 || ran.length === 0) return true;
   if (unit.kind === "lifecycle" && unit.pattern) {
     return patternAlternatives(unit.pattern).some((branch) => {
@@ -436,15 +460,11 @@ export function recordTimings(
 }
 
 async function runUnit(unit: Unit): Promise<UnitResult> {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key]) => key.toUpperCase() !== "NODE_TEST_CONTEXT",
-    ),
-  );
   const child = spawn(process.execPath, unitArguments(unit), {
     cwd: root,
     env: {
-      ...env,
+      ...process.env,
+      NODE_TEST_CONTEXT: undefined,
       NODE_COMPILE_CACHE: path.join(
         root,
         "node_modules/.cache/killeros-test-compile",
@@ -530,13 +550,6 @@ export async function runSuite(
   return failed.length > 0 ? 1 : 0;
 }
 
-export function parseConcurrency(value: string): number {
-  const concurrency = Number(value);
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1)
-    throw new Error(`Expected a positive concurrency, got "${value}"`);
-  return concurrency;
-}
-
 export function parseWholeNumber(
   flag: string,
   value: string,
@@ -579,7 +592,6 @@ async function main(): Promise<number> {
       "lifecycle-repeats": { type: "string", default: "0" },
       lifecycles: { type: "string" },
       files: { type: "string" },
-      "files-from": { type: "string" },
       "target-shard-seconds": { type: "string" },
     },
   });
@@ -600,7 +612,7 @@ async function main(): Promise<number> {
   }
   if (positionals.length) throw new Error("Unexpected positional arguments");
   const { index, total } = parseShard(values.shard);
-  const concurrency = parseConcurrency(values.concurrency);
+  const concurrency = parseWholeNumber("concurrency", values.concurrency, 1);
   const repeats = parseWholeNumber(
     "lifecycle-repeats",
     values["lifecycle-repeats"],
@@ -611,12 +623,7 @@ async function main(): Promise<number> {
     lifecycles.map(({ name }) => name),
     "lifecycles",
   );
-  if (values.files !== undefined && values["files-from"] !== undefined)
-    throw new Error("Use either --files or --files-from");
-  const fileFilter =
-    values["files-from"] === undefined
-      ? values.files?.split(",")
-      : readFileSync(values["files-from"], "utf8").split(/\r?\n/u);
+  const fileFilter = values.files?.split(",");
   const files = selection(fileFilter, testFiles(), "files");
   const target =
     values["target-shard-seconds"] !== undefined

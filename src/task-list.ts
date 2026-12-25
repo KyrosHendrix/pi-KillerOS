@@ -2,6 +2,7 @@ import type {
   ContextEvent,
   ExtensionAPI,
   ExtensionContext,
+  SessionEntry,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
@@ -53,10 +54,6 @@ const TaskListParams = Type.Object({
   ),
   explanation: Type.Optional(Type.String({ maxLength: 1_000 })),
 });
-
-type SessionEntry = NonNullable<
-  ReturnType<ExtensionContext["sessionManager"]["getLeafEntry"]>
->;
 
 interface SavedTaskList {
   readonly entryId: string;
@@ -214,8 +211,7 @@ function selectTaskListRows(
   );
   let end = start + centeredRows;
   if (start === 0) end = Math.min(steps.length, MAX_TASK_LIST_ROWS - 1);
-  else if (end === steps.length)
-    start = Math.max(0, end - (MAX_TASK_LIST_ROWS - 1));
+  else if (end === steps.length) start = end - (MAX_TASK_LIST_ROWS - 1);
   const rows: TaskListRow[] = [];
   if (start > 0)
     rows.push({
@@ -250,11 +246,9 @@ const showTaskList = (
   list: Option.Option<TaskListDetails>,
 ) =>
   Effect.sync(() => {
-    const running = Option.isSome(list)
-      ? list.value.steps.find((step) => step.status === "running")
-      : undefined;
-    runningStep = running ? displayText(running.text) : undefined;
     const steps = Option.isSome(list) ? list.value.steps : [];
+    const running = steps.find((step) => step.status === "running");
+    runningStep = running ? displayText(running.text) : undefined;
     const done = steps.filter((step) => step.status === "completed").length;
     setRpcStatus(ctx, steps.length === 0 ? undefined : taskListSummary(steps));
     if (ctx.mode !== "tui") return;
@@ -277,20 +271,12 @@ const showTaskList = (
     );
   });
 
-const clearTaskList = (ctx: ExtensionContext) =>
-  Effect.sync(() => {
-    runningStep = undefined;
-    setRpcStatus(ctx, undefined);
-    if (ctx.mode === "tui") ctx.ui.setWidget(WIDGET_KEY, undefined);
-  });
-
 const restoreTaskList = Effect.fnUntraced(function* (ctx: ExtensionContext) {
   const latest = yield* latestTaskList(ctx);
-  if (Option.isSome(latest) && allStepsCompleted(latest.value.steps)) {
-    yield* clearTaskList(ctx);
-    return;
-  }
-  yield* showTaskList(ctx, latest);
+  yield* showTaskList(
+    ctx,
+    Option.filter(latest, (list) => !allStepsCompleted(list.steps)),
+  );
 });
 
 const hideCompletedTaskList = Effect.fnUntraced(function* (
@@ -298,7 +284,7 @@ const hideCompletedTaskList = Effect.fnUntraced(function* (
 ) {
   const latest = yield* latestTaskList(ctx);
   if (Option.isSome(latest) && allStepsCompleted(latest.value.steps))
-    yield* clearTaskList(ctx);
+    yield* showTaskList(ctx, Option.none());
 });
 
 function stepPositions(

@@ -63,8 +63,6 @@ async function buildBundle(packageDirectory: string): Promise<void> {
     throw new Error(
       'Import from "./effect.ts" by name only; other forms bundle all of Effect',
     );
-  const [output] = outputFiles;
-  if (output === undefined) throw new Error("esbuild produced no bundle");
   const directory = path.join(packageDirectory, "dist");
   mkdirSync(directory, { recursive: true });
   const bundle = path.join(directory, "killeros.cjs");
@@ -74,7 +72,7 @@ async function buildBundle(packageDirectory: string): Promise<void> {
   );
   writeFileSync(
     `${bundle}.tmp`,
-    `/*\nIncludes Effect (https://effect.website):\n\n${license.trim()}\n*/\nmodule.exports = (function (require, sourceUrl) {\nconst module = { exports: {} };\n${output.text}\nreturn module.exports;\n});\n`,
+    `/*\nIncludes Effect (https://effect.website):\n\n${license.trim()}\n*/\nmodule.exports = (function (require, sourceUrl) {\nconst module = { exports: {} };\n${outputFiles[0].text}\nreturn module.exports;\n});\n`,
   );
   renameSync(`${bundle}.tmp`, bundle);
 }

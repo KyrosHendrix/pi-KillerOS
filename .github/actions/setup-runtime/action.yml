@@ -158,7 +158,6 @@ runs:
           fi
         }
         extract_publishing_npm() {
-          mkdir -p "$pub_npm_target"
           tar -xzf "$download_dir/$publishing_npm_archive" --strip-components=1 -C "$pub_npm_target"
         }
         extract_node &
@@ -179,14 +178,6 @@ runs:
           wait "$publishing_npm_extract_pid"
         fi
 
-        rm -f "$download_dir/$node_archive"
-        if [[ "$INSTALL_PNPM" == true ]]; then
-          rm -f "$download_dir/$pnpm_archive"
-        fi
-        if [[ "$INSTALL_PUBLISHING_NPM" == true ]]; then
-          rm -f "$download_dir/$publishing_npm_archive"
-        fi
-
         node_bin_path="$node_bin_dir"
         if [[ "$RUNNER_OS" == Windows ]]; then
           node_bin_path=$(cygpath -w "$node_bin_dir")
@@ -194,15 +185,13 @@ runs:
         printf '%s\n' "$node_bin_path" >> "$GITHUB_PATH"
         if [[ "$INSTALL_PNPM" == true ]]; then
           pnpm_bin_path="$pnpm_dir/bin"
-          pnpm_home_path="$pnpm_dir/bin"
           store_path="$pnpm_store_dir"
           if [[ "$RUNNER_OS" == Windows ]]; then
             pnpm_bin_path=$(cygpath -w "$pnpm_dir/bin")
-            pnpm_home_path=$(cygpath -w "$pnpm_dir/bin")
             store_path=$(cygpath -w "$pnpm_store_dir")
           fi
           printf '%s\n' "$pnpm_bin_path" >> "$GITHUB_PATH"
-          printf 'PNPM_HOME=%s\n' "$pnpm_home_path" >> "$GITHUB_ENV"
+          printf 'PNPM_HOME=%s\n' "$pnpm_bin_path" >> "$GITHUB_ENV"
           printf 'pnpm_config_store_dir=%s\n' "$store_path" >> "$GITHUB_ENV"
         fi
 

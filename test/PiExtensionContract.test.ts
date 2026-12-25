@@ -13,7 +13,6 @@ import {
   type Json,
 } from "./support/JsonRecord.ts";
 import { decide, LocalProvider, say } from "./support/LocalProvider.ts";
-import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { materializePackedConsumer } from "./support/PackedPackage.ts";
 import {
   cliPath,
@@ -99,7 +98,7 @@ test("installed Pi terminal preserves drafts, transcript navigation, and session
     const { launch, provider, sessionFile, children } = installed;
     const terminal = new PiTerminalProcess({
       ...launch,
-      file: nodeExecutable(),
+      file: process.execPath,
       args: [cliPath, ...launch.args],
     });
     children.push(terminal);

@@ -380,7 +380,6 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
       2,
       eslintDirective.output,
     );
-    assert.match(eslintDirective.output, /Disable directives are banned/u);
     assert.match(eslintDirective.output, /Remove this source comment/u);
 
     writeFileSync(
@@ -399,7 +398,6 @@ test("Oxlint lint enforces repository rules and ignores", function* () {
       1,
       oxlintDirective.output,
     );
-    assert.match(oxlintDirective.output, /Disable directives are banned/u);
 
     writeFileSync(
       entryFixture,

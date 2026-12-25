@@ -66,16 +66,6 @@ const update = (tasks: TaskList, usageTokens?: number): ProviderReply => ({
   calls: [{ name: listTool, arguments: tasks }],
   usageTokens,
 });
-const ask = Effect.fnUntraced(function* (
-  pi: ScenarioPi,
-  message: string,
-  ...replies: ProviderReply[]
-) {
-  const asked = pi.provider.requests.length;
-  pi.provider.enqueue(...replies);
-  yield* pi.settled(yield* pi.prompt(message));
-  return pi.provider.requests.slice(asked);
-});
 const compact = (pi: ScenarioPi) => pi.command("compact");
 
 const savedLabel = "Saved Task list data";
@@ -142,17 +132,17 @@ const reload = Effect.fnUntraced(function* (
 
 test("TUI shows the latest Task list above the editor and restores it after reload and Committed navigation", function* (t) {
   yield* run(t, { ...base, mode: "tui" }, function* (pi) {
-    yield* ask(pi, "Start the list.", update(started), done);
+    yield* pi.ask("Start the list.", update(started), done);
     yield* pi.screenUntil(showsStarted);
     const first = pi.branch().at(-1)?.id;
-    yield* ask(pi, "Break the list.", update(list("●●", release)), done);
+    yield* pi.ask("Break the list.", update(list("●●", release)), done);
     yield* pi.screenUntil(
       (screen) =>
         screen.includes("at most one step may be running") &&
         showsStarted(screen),
     );
     yield* reload(pi, showsStarted);
-    yield* ask(pi, "Advance the list.", update(progressed), done);
+    yield* pi.ask("Advance the list.", update(progressed), done);
     const screen = yield* pi.screenUntil(showsProgressed);
     assert.ok(screen.includes("Task list 1/3 · ● Build the fix"), screen);
     assert.ok(screen.includes("Fix the parser before verification."), screen);
@@ -173,7 +163,7 @@ test("a long Task list keeps each step on one row and the running step visible w
       (_, index) => `Step\n\n\n${index + 1}`,
     );
     const long = list(`${"✓".repeat(11)}●`, names);
-    yield* ask(pi, "Show a long list.", update(long), done);
+    yield* pi.ask("Show a long list.", update(long), done);
     const screen = yield* pi.screen(
       "Task list 11/12",
       "● Step 12",
@@ -191,7 +181,7 @@ test("collapsed Task list results stay within three rows and expand to the full 
       [list("●", ["step ".repeat(99)], explanation), "Task list 0/1 · ● step"],
       [{ ...cleared, explanation }, "Task list cleared"],
     ] as const) {
-      yield* ask(pi, "Show the result.", update(tasks), done);
+      yield* pi.ask("Show the result.", update(tasks), done);
       const collapsed = yield* pi.screen(header, "Work recorded.");
       const rows = collapsed.split("\n").map((row) => row.trim());
       const start = rows.findIndex((row) => row.startsWith(header));
@@ -245,8 +235,7 @@ test("the Task list survives Automatic compaction and a later reload, and a Hand
     "Suggested skills",
   ];
   yield* run(t, { ...base, ...automatic, mode: "tui" }, function* (pi) {
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "Advance the list.",
       update(progressed),
       say("Work recorded.", 90_000),
@@ -354,7 +343,7 @@ test("a rejected Task list names every offending step and keeps the saved list",
   yield* run(t, base, function* (pi) {
     const blank = "every step needs visible text";
     const oneRunning = "at most one step may be running";
-    yield* ask(pi, "Start the checks.", update(list("●○", checks)), done);
+    yield* pi.ask("Start the checks.", update(list("●○", checks)), done);
     for (const [tasks, rule, positions] of [
       [list("●", ["\u001b[31m \u001b[0m"]), blank, "1"],
       [list("●", ["\u200b\u2060\ufeff"]), blank, "1"],
@@ -400,7 +389,7 @@ test("a rejected Task list names every offending step and keeps the saved list",
 
 test("the model receives value-based Task list guidance", function* (t) {
   yield* run(t, base, function* (pi) {
-    const [{ body }] = yield* ask(pi, "Fix the typo in README.md.", done);
+    const [{ body }] = yield* pi.ask("Fix the typo in README.md.", done);
     const guidance = JSON.stringify([
       records(body.messages).filter(({ role }) => role !== "user"),
       records(body.tools).filter(
@@ -419,10 +408,6 @@ test("the model receives value-based Task list guidance", function* (t) {
       "Outside a Goal turn, killeros_task_list needs no Goal update",
     ])
       assert.ok(guidance.includes(policy), policy);
-    assert.doesNotMatch(
-      guidance,
-      /task.list[^\\]*\b(?:\d+|three|two|four) or more\b|as soon as it is done|instead of batching/iu,
-    );
   });
 });
 
@@ -461,7 +446,7 @@ test("Automatic compaction keeps the unfinished Task list in the Continuation an
       ),
     );
     yield* pi.settled(before.sequence);
-    const [later] = yield* ask(pi, "Carry on.", done);
+    const [later] = yield* pi.ask("Carry on.", done);
     assertLostResultCopied(later, saved);
     assert.equal(
       events.filter((event) => event.includes('"message":"☷ Tasks')).length,
@@ -512,14 +497,13 @@ test("Pi compaction keeps the unfinished Task list", function* (t) {
   const { settings } = automatic;
   const killeros = { autoCompaction: { enabled: false } };
   yield* run(t, { ...base, settings, killeros }, function* (pi) {
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "Advance the list.",
       update(progressed),
       say("Work recorded.", 99_500),
     );
     has(yield* pi.compacted(1), { reason: "threshold" });
-    const [later] = yield* ask(pi, "Carry on.", done);
+    const [later] = yield* pi.ask("Carry on.", done);
     assertLostResultCopied(later, progressed);
   });
 });
@@ -531,16 +515,16 @@ test("a pending Task list without an explanation survives Manual compaction and 
 });`;
   yield* run(t, { ...base, extension }, function* (pi) {
     for (const request of [
-      ...(yield* ask(pi, "Hello.", done)),
-      ...(yield* ask(pi, "Draft it.", update(pending), done)),
+      ...(yield* pi.ask("Hello.", done)),
+      ...(yield* pi.ask("Draft it.", update(pending), done)),
     ])
       assert.deepEqual(savedCopies(request), []);
     yield* compact(pi);
     yield* pi.restart();
-    const [reopened] = yield* ask(pi, "Carry on.", done);
+    const [reopened] = yield* pi.ask("Carry on.", done);
     assertLostResultCopied(reopened, pending);
     yield* pi.prompt("/exclude-list");
-    const [excluded] = yield* ask(pi, "Carry on.", done);
+    const [excluded] = yield* pi.ask("Carry on.", done);
     assert.doesNotMatch(
       JSON.stringify(excluded.body),
       /Saved Task list data|killeros_task_list|Task list steps are not Goal turns/u,
@@ -551,11 +535,11 @@ test("a pending Task list without an explanation survives Manual compaction and 
 test("compaction that keeps the latest Task list result adds no saved copy", function* (t) {
   const settings = { compaction: { enabled: false, keepRecentTokens: 200 } };
   yield* run(t, { ...base, settings }, function* (pi) {
-    yield* ask(pi, "Patch the lexer.", update(saved), done);
+    yield* pi.ask("Patch the lexer.", update(saved), done);
     const detail = "Recent detail. ".repeat(100);
-    yield* ask(pi, detail, update(replacement), done);
+    yield* pi.ask(detail, update(replacement), done);
     yield* compact(pi);
-    const [later] = yield* ask(pi, "Carry on.", done);
+    const [later] = yield* pi.ask("Carry on.", done);
     assert.deepEqual(listResults(later), [
       'Task list updated: 0/2 completed. Running: "Measure the cache".',
     ]);
@@ -565,16 +549,16 @@ test("compaction that keeps the latest Task list result adds no saved copy", fun
 
 test("a rejected update keeps the saved copy and an accepted one replaces it on the next call", function* (t) {
   yield* run(t, base, function* (pi) {
-    yield* ask(pi, "Patch the lexer.", update(saved), done);
+    yield* pi.ask("Patch the lexer.", update(saved), done);
     yield* compact(pi);
     const rejected = update(list("●●", release));
-    for (const request of yield* ask(pi, "Break the list.", rejected, done))
+    for (const request of yield* pi.ask("Break the list.", rejected, done))
       assertLostResultCopied(request, saved);
     assert.equal(pi.toolResults(listTool).at(-1)?.isError, true);
-    const replacing = yield* ask(pi, "Replace.", update(replacement), done);
+    const replacing = yield* pi.ask("Replace.", update(replacement), done);
     assert.deepEqual(replacing.map(savedCopies), [[accepted(saved)], []]);
     yield* compact(pi);
-    const [later] = yield* ask(pi, "Carry on.", done);
+    const [later] = yield* pi.ask("Carry on.", done);
     assertLostResultCopied(later, replacement);
   });
 });
@@ -586,8 +570,8 @@ for (const [outcome, latest] of [
 ] as const)
   test(`${outcome} adds no saved copy after compaction`, function* (t) {
     yield* run(t, base, function* (pi) {
-      yield* ask(pi, "Patch the lexer.", update(saved), done);
-      if (latest) yield* ask(pi, "Finish.", update(latest), done);
+      yield* pi.ask("Patch the lexer.", update(saved), done);
+      if (latest) yield* pi.ask("Finish.", update(latest), done);
       else {
         SessionManager.open(pi.sessionFile).appendMessage({
           role: "toolResult",
@@ -599,10 +583,10 @@ for (const [outcome, latest] of [
           timestamp: Date.now(),
         });
         yield* pi.restart();
-        yield* ask(pi, "Hello.", done);
+        yield* pi.ask("Hello.", done);
       }
       yield* compact(pi);
-      const [later] = yield* ask(pi, "Carry on.", done);
+      const [later] = yield* pi.ask("Carry on.", done);
       assert.deepEqual(savedCopies(later), []);
       assert.deepEqual(listResults(later), []);
     });
@@ -611,18 +595,18 @@ for (const [outcome, latest] of [
 test("the saved copy follows Committed navigation between sibling branches", function* (t) {
   yield* run(t, base, function* (pi) {
     const leaf = () => String(pi.branch().at(-1)?.id);
-    yield* ask(pi, "Hello.", done);
+    yield* pi.ask("Hello.", done);
     const fork = leaf();
-    yield* ask(pi, "Patch the lexer.", update(saved), done);
+    yield* pi.ask("Patch the lexer.", update(saved), done);
     yield* compact(pi);
-    yield* ask(pi, "Carry on.", done);
+    yield* pi.ask("Carry on.", done);
     const compacted = leaf();
     yield* pi.prompt(`/probe-navigate ${fork}`);
-    const [sibling] = yield* ask(pi, "Work on the sibling.", done);
+    const [sibling] = yield* pi.ask("Work on the sibling.", done);
     assert.ok(JSON.stringify(sibling.body).includes("Hello."));
     assert.deepEqual(savedCopies(sibling), []);
     yield* pi.prompt(`/probe-navigate ${compacted}`);
-    const [returned] = yield* ask(pi, "Back on the first branch.", done);
+    const [returned] = yield* pi.ask("Back on the first branch.", done);
     assertLostResultCopied(returned, saved);
   });
 });

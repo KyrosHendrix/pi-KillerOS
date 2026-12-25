@@ -6,7 +6,7 @@ import {
   readSync,
   type BigIntStats,
 } from "node:fs";
-import { Effect, Schema } from "./effect.ts";
+import { Effect } from "./effect.ts";
 
 function sameFileIdentity(left: BigIntStats, right: BigIntStats): boolean {
   return left.dev === right.dev && left.ino === right.ino;
@@ -30,75 +30,33 @@ export function fileStamp(stats: BigIntStats | undefined): string | undefined {
   ].join(":");
 }
 
-class UnstableFileError extends Schema.TaggedError<UnstableFileError>()(
-  "UnstableFileError",
-  {
-    reason: Schema.Literals(["not-regular", "changed"]),
-    message: Schema.String,
-  },
-) {}
-
-class FileReadError extends Schema.TaggedError<FileReadError>()(
-  "FileReadError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
-
-function unstableMessage(reason: UnstableFileError["reason"]): string {
-  return reason === "changed"
-    ? "File changed while being opened"
-    : "File must be a regular, non-linked file";
-}
-
-function fileReadError(cause: unknown): FileReadError {
-  return new FileReadError({
-    message: cause instanceof Error ? cause.message : String(cause),
-    cause,
-  });
-}
-
 export const readUnlinkedFileEffect = Effect.fnUntraced(function* (
   filePath: string,
   limit: number,
-): Effect.fn.Return<
-  { content: Buffer; truncated: boolean },
-  UnstableFileError | FileReadError
-> {
+): Effect.fn.Return<{ content: Buffer; truncated: boolean }, unknown> {
   const linked = yield* Effect.try({
     try: () => lstatSync(filePath, { bigint: true }),
-    catch: (cause) => fileReadError(cause),
+    catch: (cause) => cause,
   });
   if (!linked.isFile() || linked.nlink !== 1n) {
-    return yield* new UnstableFileError({
-      reason: "not-regular",
-      message: unstableMessage("not-regular"),
-    });
+    return yield* Effect.fail("File must be a regular, non-linked file");
   }
-  const descriptor = yield* Effect.try({
-    try: () => openSync(filePath, "r"),
-    catch: (cause) => fileReadError(cause),
-  });
   return yield* Effect.acquireUseRelease(
-    Effect.succeed(descriptor),
+    Effect.try({
+      try: () => openSync(filePath, "r"),
+      catch: (cause) => cause,
+    }),
     (openedDescriptor) =>
       Effect.gen(function* () {
         const opened = yield* Effect.try({
           try: () => fstatSync(openedDescriptor, { bigint: true }),
-          catch: (cause) => fileReadError(cause),
+          catch: (cause) => cause,
         });
         if (!opened.isFile() || opened.nlink !== 1n) {
-          return yield* new UnstableFileError({
-            reason: "not-regular",
-            message: unstableMessage("not-regular"),
-          });
+          return yield* Effect.fail("File must be a regular, non-linked file");
         }
         if (!sameFileIdentity(opened, linked)) {
-          return yield* new UnstableFileError({
-            reason: "changed",
-            message: unstableMessage("changed"),
-          });
+          return yield* Effect.fail("File changed while being opened");
         }
         const buffer = Buffer.alloc(limit + 1);
         let bytesRead = 0;
@@ -112,7 +70,7 @@ export const readUnlinkedFileEffect = Effect.fnUntraced(function* (
                 buffer.length - bytesRead,
                 null,
               ),
-            catch: (cause) => fileReadError(cause),
+            catch: (cause) => cause,
           });
           if (count === 0) break;
           bytesRead += count;
@@ -122,10 +80,6 @@ export const readUnlinkedFileEffect = Effect.fnUntraced(function* (
           truncated: bytesRead > limit,
         };
       }),
-    (openedDescriptor) =>
-      Effect.try({
-        try: () => closeSync(openedDescriptor),
-        catch: (cause) => cause,
-      }).pipe(Effect.orDie),
+    (openedDescriptor) => Effect.sync(() => closeSync(openedDescriptor)),
   );
 });

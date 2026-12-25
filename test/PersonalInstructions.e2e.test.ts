@@ -74,21 +74,15 @@ test("Personal instruction imports remain inside Pi's agent directory and reject
     mkdirSync(inAgent("folder"));
     writeFileSync(inAgent("folder/target.md"), text);
     symlinkSync(inAgent("folder"), inAgent("junction"), "junction");
-    const rejected = [
+    symlinkSync(inAgent("folder/target.md"), inAgent("symlink.md"), "file");
+    for (const file of [
       outside,
       inAgent("oversized.md"),
       inAgent("hard-link.md"),
       inAgent("junction/target.md"),
+      inAgent("symlink.md"),
       inAgent("missing.md"),
-    ];
-    try {
-      symlinkSync(inAgent("folder/target.md"), inAgent("symlink.md"), "file");
-      rejected.push(inAgent("symlink.md"));
-    } catch (error) {
-      if (!(error instanceof Error && /EACCES|EPERM/u.test(error.message)))
-        throw error;
-    }
-    for (const file of rejected) {
+    ]) {
       writeFileSync(local, `@${file}\n`);
       assert.equal(yield* promptFor(pi), shared, file);
     }

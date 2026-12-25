@@ -21,6 +21,7 @@ import {
   Effect,
   Exit,
   Option,
+  Predicate,
   Schema,
   type Scope,
 } from "./effect.ts";
@@ -64,16 +65,6 @@ export type SettingsFailure =
   | SettingsShapeError
   | SettingsLockTimeoutError;
 
-interface KillerosSettingsStore {
-  load(): KillerosSettings;
-  loadEffect(): Effect.Effect<KillerosSettings, SettingsFailure>;
-  update(patch: KillerosSettingsUpdate): void;
-  updateEffect(
-    patch: KillerosSettingsUpdate,
-  ): Effect.Effect<void, SettingsFailure>;
-}
-
-const settingsRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
 const lockOwnerSchema = Schema.Struct({
   pid: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
   heldId: Schema.optionalKey(
@@ -114,14 +105,13 @@ const readStoredSettingsEffect = Effect.fnUntraced(function* (
     try: (): unknown => JSON.parse(text.replace(/^\uFEFF/u, "")),
     catch: (cause) => settingsOperationError(settingsPath, cause),
   });
-  const decoded = Schema.decodeUnknownOption(settingsRecordSchema)(parsed);
-  if (Option.isNone(decoded)) {
+  if (!Predicate.isObject(parsed)) {
     return yield* new SettingsShapeError({
       path: settingsPath,
       message: "KillerOS settings must contain a JSON object",
     });
   }
-  return decoded.value;
+  return parsed;
 });
 
 const LOCK_RETRY_MILLISECONDS = 10;
@@ -178,10 +168,8 @@ const readLockFileEffect = Effect.fnUntraced(function* (
   ).pipe(Effect.catch(() => Effect.succeed(undefined)));
 });
 
-const isProcessRunningEffect = Effect.fnUntraced(function* (
-  pid: number,
-): Effect.fn.Return<boolean> {
-  return yield* Effect.try({
+const isProcessRunningEffect = (pid: number): Effect.Effect<boolean> =>
+  Effect.try({
     try: () => {
       process.kill(pid, 0);
       return true;
@@ -190,14 +178,11 @@ const isProcessRunningEffect = Effect.fnUntraced(function* (
   }).pipe(
     Effect.catch((cause) => Effect.succeed(!hasErrorCode(cause, "ESRCH"))),
   );
-});
 
 const heldFilePath = (lockPath: string, pid: number, heldId: string): string =>
   `${lockPath}.${pid}.${heldId}.held`;
 
 const ownerFilePath = (heldPath: string): string => `${heldPath}.owner.tmp`;
-const newSettingsPath = (heldPath: string): string =>
-  `${heldPath}.settings.tmp`;
 
 const openHeldFileEffect = (
   heldPath: string,
@@ -285,21 +270,19 @@ const removeLeftoverFilesEffect = Effect.fnUntraced(function* (
 const moveLockAsideEffect = Effect.fnUntraced(function* (
   lockPath: string,
   heldPath: string,
-): Effect.fn.Return<boolean, SettingsOperationError> {
+): Effect.fn.Return<void, SettingsOperationError> {
   const stalePath = `${heldPath}.${randomUUID()}.stale`;
   const deadline = (yield* Clock.currentTimeMillis) + LOCK_TIMEOUT_MILLISECONDS;
-  for (;;) {
-    const outcome = yield* Effect.try({
+  let moved = false;
+  while (!moved) {
+    moved = yield* Effect.try({
       try: () => renameSync(lockPath, stalePath),
       catch: (cause) => settingsOperationError(lockPath, cause),
     }).pipe(
-      Effect.map(() => "moved" as const),
+      Effect.as(true),
       Effect.catchTag("SettingsOperationError", (failure) =>
-        Effect.gen(function* (): Effect.fn.Return<
-          "missing" | "retry",
-          SettingsOperationError
-        > {
-          if (hasErrorCode(failure.cause, "ENOENT")) return "missing";
+        Effect.gen(function* () {
+          if (hasErrorCode(failure.cause, "ENOENT")) return true;
           const now = yield* Clock.currentTimeMillis;
           if (
             now >= deadline ||
@@ -309,25 +292,22 @@ const moveLockAsideEffect = Effect.fnUntraced(function* (
           )
             return yield* Effect.fail(failure);
           yield* lockRetryWaitEffect;
-          return "retry";
+          return false;
         }),
       ),
     );
-    if (outcome === "moved") break;
-    if (outcome === "missing") return false;
   }
   yield* Effect.try({
     try: () => rmSync(stalePath, { force: true }),
     catch: (cause) => settingsOperationError(stalePath, cause),
   });
-  return true;
 });
 
-const linkLockEffect = Effect.fnUntraced(function* (
+const linkLockEffect = (
   ownerPath: string,
   lockPath: string,
-): Effect.fn.Return<boolean, SettingsOperationError> {
-  return yield* Effect.try({
+): Effect.Effect<boolean, SettingsOperationError> =>
+  Effect.try({
     try: () => linkSync(ownerPath, lockPath),
     catch: (cause) => settingsOperationError(lockPath, cause),
   }).pipe(
@@ -338,7 +318,6 @@ const linkLockEffect = Effect.fnUntraced(function* (
         : Effect.fail(failure),
     ),
   );
-});
 
 const claimDeadLockEffect = Effect.fnUntraced(function* (
   lockPath: string,
@@ -402,7 +381,7 @@ const removeLegacyRecoveryDirectoryEffect = (
 const acquireSettingsLockEffect = Effect.fnUntraced(function* (
   lockPath: string,
   heldId: string,
-): Effect.fn.Return<string, SettingsFailure> {
+): Effect.fn.Return<void, SettingsFailure> {
   const heldPath = heldFilePath(lockPath, process.pid, heldId);
   const ownerPath = ownerFilePath(heldPath);
   const deadline = (yield* Clock.currentTimeMillis) + LOCK_TIMEOUT_MILLISECONDS;
@@ -448,16 +427,15 @@ const acquireSettingsLockEffect = Effect.fnUntraced(function* (
   if (Exit.isFailure(cleanupExit))
     return yield* Effect.failCause(cleanupExit.cause);
   if (Exit.isFailure(loopExit)) return yield* Effect.failCause(loopExit.cause);
-  return lockPath;
 });
 
 const updateStoredSettingsEffect = Effect.fnUntraced(function* (
   settingsPath: string,
   patch: KillerosSettingsUpdate,
-): Effect.fn.Return<void, SettingsFailure> {
-  yield* Effect.scoped(
+): Effect.fn.Return<KillerosSettings, SettingsFailure> {
+  return yield* Effect.scoped(
     Effect.gen(function* (): Effect.fn.Return<
-      void,
+      KillerosSettings,
       SettingsFailure,
       Scope.Scope
     > {
@@ -475,9 +453,8 @@ const updateStoredSettingsEffect = Effect.fnUntraced(function* (
       );
       yield* Effect.acquireRelease(
         acquireSettingsLockEffect(lockPath, heldId),
-        (acquiredLockPath) =>
-          moveLockAsideEffect(acquiredLockPath, heldPath).pipe(
-            Effect.asVoid,
+        () =>
+          moveLockAsideEffect(lockPath, heldPath).pipe(
             Effect.catchCause((cause) => {
               const squashed: unknown = Cause.squash(cause);
               return Effect.die(
@@ -489,7 +466,7 @@ const updateStoredSettingsEffect = Effect.fnUntraced(function* (
           ),
       );
       yield* removeLeftoverFilesEffect(lockPath);
-      const temporaryPath = newSettingsPath(heldPath);
+      const temporaryPath = `${heldPath}.settings.tmp`;
       yield* Effect.addFinalizer(() =>
         Effect.try({
           try: () => rmSync(temporaryPath, { force: true }),
@@ -505,48 +482,35 @@ const updateStoredSettingsEffect = Effect.fnUntraced(function* (
         try: () => (typeof patch === "function" ? patch(current) : patch),
         catch: (cause) => settingsOperationError(settingsPath, cause),
       });
+      const next: KillerosSettings = { ...current, ...changes };
       yield* Effect.try({
         try: () =>
-          writeFileSync(
-            temporaryPath,
-            `${JSON.stringify({ ...current, ...changes }, null, 2)}\n`,
-            { encoding: "utf8", mode: 0o600 },
-          ),
+          writeFileSync(temporaryPath, `${JSON.stringify(next, null, 2)}\n`, {
+            encoding: "utf8",
+            mode: 0o600,
+          }),
         catch: (cause) => settingsOperationError(temporaryPath, cause),
       });
       yield* Effect.try({
         try: () => renameSync(temporaryPath, settingsPath),
         catch: (cause) => settingsOperationError(temporaryPath, cause),
       });
+      return next;
     }),
   );
 });
 
-function runSettingsSync<A>(effect: Effect.Effect<A, SettingsFailure>): A {
-  return Effect.runSync(
-    effect.pipe(
-      Effect.catchTags({
-        SettingsOperationError: (error) => Effect.die(error.cause),
-        SettingsShapeError: (error) => Effect.die(new Error(error.message)),
-        SettingsLockTimeoutError: (error) =>
-          Effect.die(new Error(error.message)),
-      }),
-    ),
-  );
-}
-
-export function createKillerosSettingsStore(): KillerosSettingsStore {
+export function createKillerosSettingsStore() {
   const settingsPath = join(getAgentDir(), "killeros.json");
-  const loadEffect = (): Effect.Effect<KillerosSettings, SettingsFailure> =>
-    readStoredSettingsEffect(settingsPath);
-  const updateEffect = (
-    patch: KillerosSettingsUpdate,
-  ): Effect.Effect<void, SettingsFailure> =>
+  const loadEffect = () => readStoredSettingsEffect(settingsPath);
+  const updateEffect = (patch: KillerosSettingsUpdate) =>
     updateStoredSettingsEffect(settingsPath, patch);
   return {
-    load: () => runSettingsSync(loadEffect()),
+    load: () => Effect.runSync(loadEffect()),
     loadEffect,
-    update: (patch) => runSettingsSync(updateEffect(patch)),
+    update: (patch: KillerosSettingsUpdate) => {
+      Effect.runSync(updateEffect(patch));
+    },
     updateEffect,
   };
 }

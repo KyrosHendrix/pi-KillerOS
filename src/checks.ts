@@ -1,4 +1,3 @@
-import path from "node:path";
 import { Predicate } from "./effect.ts";
 
 export type CheckAttempt = { label: CheckLabel; outcome: "passed" | "failed" };
@@ -73,27 +72,6 @@ const CHECK_LABELS = [
 ] as const;
 
 const FOCUSED_CHECK_LABEL = "node --test (focused)";
-const FOCUSED_TEST_UNSAFE_CHARACTERS = [
-  '"',
-  "'",
-  "`",
-  "$",
-  ";",
-  "&",
-  "|",
-  "<",
-  ">",
-  "*",
-  "?",
-  "[",
-  "]",
-  "{",
-  "}",
-  "(",
-  ")",
-  "#",
-  "!",
-] as const;
 
 type CheckLabel = (typeof CHECK_LABELS)[number] | typeof FOCUSED_CHECK_LABEL;
 
@@ -110,13 +88,9 @@ function isFocusedTestFile(value: string): boolean {
   if (
     value.startsWith("-") ||
     value.startsWith("~") ||
-    path.posix.isAbsolute(value) ||
-    path.win32.isAbsolute(value) ||
     /^[A-Za-z][A-Za-z\d+.-]*:/u.test(value) ||
     /[\s\p{Cc}]/u.test(value) ||
-    FOCUSED_TEST_UNSAFE_CHARACTERS.some((character) =>
-      value.includes(character),
-    )
+    /["'`$;&|<>*?[\]{}()#!]/u.test(value)
   )
     return false;
   const segments = value.split(/[\\/]/u);

@@ -7,7 +7,6 @@ import type { TestContext } from "node:test";
 import { isDeepStrictEqual, promisify } from "node:util";
 import * as Effect from "effect/Effect";
 import { wait } from "./EffectTest.ts";
-import { savedGoalEntries } from "./GoalFixtures.ts";
 import { shareLaunchCaches } from "./LaunchCaches.ts";
 import {
   errorText,
@@ -23,7 +22,6 @@ import {
   say,
   type ProviderRequest,
 } from "./LocalProvider.ts";
-import { nodeExecutable } from "./NodeRuntime.ts";
 import {
   cliPath,
   isolatedArguments,
@@ -58,11 +56,24 @@ type ToolResult = { isError: boolean; text: string; details: Json };
 type Notice = { message: string; type: unknown };
 
 export const fixtureProvider = "compaction";
-const probePath = fileURLToPath(new URL("./ScenarioProbe.ts", import.meta.url));
+export const probePath = fileURLToPath(
+  new URL("./ScenarioProbe.ts", import.meta.url),
+);
 const pickMatches = (value: Json, expected: Json): boolean =>
   Object.keys(expected).every((key) =>
     isDeepStrictEqual(value[key], expected[key]),
   );
+
+export function tokenUsage(tokens: number, total = 0) {
+  return {
+    input: tokens,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: tokens,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total },
+  };
+}
 
 export function seedMessages(
   session: SessionManager,
@@ -83,14 +94,7 @@ export function seedMessages(
     model: "local",
     stopReason: "stop",
     timestamp: Date.now() - 1_000,
-    usage: {
-      input: tokens - 1,
-      output: 1,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: tokens,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
+    usage: tokenUsage(tokens),
   });
   return first;
 }
@@ -293,6 +297,28 @@ export class ScenarioPi {
     });
   }
 
+  ask(
+    message: string,
+    ...replies: Parameters<LocalProvider["enqueue"]>
+  ): Effect.Effect<ProviderRequest[]> {
+    return Effect.gen({ self: this }, function* () {
+      const asked = this.provider.requests.length;
+      this.provider.enqueue(...replies);
+      yield* this.settled(yield* this.prompt(message));
+      return this.provider.requests.slice(asked);
+    });
+  }
+
+  goalStatus(): Effect.Effect<string> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.notices();
+      yield* this.prompt("/goal");
+      const notices = yield* this.notices();
+      assert.equal(notices.length, 1);
+      return notices[0].message;
+    });
+  }
+
   confirm(
     message: string,
     meanwhile: Effect.Effect<unknown> = Effect.void,
@@ -453,7 +479,7 @@ export class ScenarioPi {
       trusted,
     });
     const invocation = promisify(execFile)(
-      nodeExecutable(),
+      process.execPath,
       [cliPath, "--print", ...args, message],
       {
         cwd: this.project,
@@ -489,14 +515,19 @@ export class ScenarioPi {
     return SessionManager.open(this.sessionFile).getBranch().map(record);
   }
 
-  goals(file?: string): (Json | null)[] {
+  private goalRecords(file?: string): Json[] {
     return (file === undefined ? this.branch() : savedEntries(file))
       .filter(
         (entry) =>
           entry.type === "custom" && entry.customType === "killeros-goal",
       )
-      .map((entry) => record(entry.data).state)
-      .map((state) => (state === null ? null : record(state)));
+      .map((entry) => record(entry.data));
+  }
+
+  goals(file?: string): (Json | null)[] {
+    return this.goalRecords(file).map(({ state }) =>
+      state === null ? null : record(state),
+    );
   }
 
   goal(file?: string): Json {
@@ -504,7 +535,7 @@ export class ScenarioPi {
   }
 
   goalEvents(): string[] {
-    return savedGoalEntries(this.branch()).map(({ event }) => event);
+    return this.goalRecords().map((data) => stringField(data, "event"));
   }
 
   toolResults(toolName = goalTool): ToolResult[] {
@@ -622,8 +653,7 @@ export function scenarioRunner(prefix: string) {
         ...options.settings,
       },
     });
-    const plan: ScenarioPlan = options;
-    writeFileSync(path.join(directory, "plan.json"), JSON.stringify(plan));
+    writeFileSync(path.join(directory, "plan.json"), JSON.stringify(options));
     writeFileSync(path.join(directory, "probe.jsonl"), "");
     writeFileSync(path.join(agent, "probe-directory"), directory);
     writeFileSync(
@@ -673,7 +703,7 @@ export function scenarioRunner(prefix: string) {
                 )
             : new PiTerminalProcess({
                 ...launch,
-                file: nodeExecutable(),
+                file: process.execPath,
                 args: [cliPath, ...args],
                 cols: 110,
                 rows: 34,

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { nodeDirectory } from "./NodeRuntime.ts";
 
 export const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 export const cliPath = path.join(
@@ -11,12 +10,6 @@ export const cliPath = path.join(
 );
 
 const credentialName = /(?:api.?key|token|secret|credential|mcp)/iu;
-
-function inheritedVariable(name: string): string | undefined {
-  return Object.entries(process.env).find(
-    ([key]) => key.toLowerCase() === name.toLowerCase(),
-  )?.[1];
-}
 
 export function isolatedEnvironment(
   home: string,
@@ -38,7 +31,7 @@ export function isolatedEnvironment(
     LOCALAPPDATA: folder("localappdata"),
     TEMP: temporary,
     TMP: temporary,
-    PATH: nodeDirectory(),
+    PATH: path.dirname(process.execPath),
     GIT_CEILING_DIRECTORIES: home,
     GIT_CONFIG_GLOBAL: gitConfig,
     GIT_CONFIG_SYSTEM: gitConfig,
@@ -52,7 +45,7 @@ export function isolatedEnvironment(
     ...extra,
   };
   for (const key of ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
-    const value = inheritedVariable(key);
+    const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
   assert.deepEqual(
@@ -69,7 +62,6 @@ export function isolatedArguments(options: {
   tools?: string;
   sessions?: string;
   trusted?: boolean;
-  thinking?: string;
   extensions?: readonly string[];
 }): string[] {
   return [
@@ -78,7 +70,7 @@ export function isolatedArguments(options: {
       : ["--mode", options.mode]),
     ...(options.model === undefined ? [] : ["--model", options.model]),
     "--thinking",
-    options.thinking ?? "off",
+    "off",
     ...(options.tools === undefined ? [] : ["--tools", options.tools]),
     ...(options.session === ""
       ? ["--no-session"]

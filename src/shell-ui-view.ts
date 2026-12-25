@@ -86,11 +86,7 @@ function shuffledDeck(values: readonly string[]): string[] {
   const deck = [...values];
   for (let index = deck.length - 1; index > 0; index -= 1) {
     const swapIndex = Math.floor(Math.random() * (index + 1));
-    const current = deck[index];
-    const swap = deck[swapIndex];
-    if (current === undefined || swap === undefined) continue;
-    deck[index] = swap;
-    deck[swapIndex] = current;
+    [deck[index], deck[swapIndex]] = [deck[swapIndex], deck[index]];
   }
   return deck;
 }
@@ -180,16 +176,7 @@ function stripAnsi(text: string): string {
 
 function isBorderLine(line: string): boolean {
   const unstyled = stripAnsi(line);
-  return (
-    /^[─━═]+$/.test(unstyled) ||
-    /^───\s*[↓↑]/.test(unstyled) ||
-    /^─{3,}/.test(unstyled)
-  );
-}
-
-function isScrolledTopBorder(line: string): boolean {
-  const unstyled = stripAnsi(line);
-  return unstyled.includes("↑");
+  return /^[─━═]+$/.test(unstyled) || /^─{3,}/.test(unstyled);
 }
 
 interface RenderChunk {
@@ -329,9 +316,6 @@ class PiCodeEditor extends CustomEditor {
 
   override handleInput(data: string): void {
     const isShiftEnter =
-      data === "\x1B[13;2u" ||
-      data === "\x1B[13;2~" ||
-      data === "\x1B[27;2;13~" ||
       data === "\x1B\n" ||
       this.appKeybindings.matches(data, "tui.input.newLine");
     if (isShiftEnter) {
@@ -366,7 +350,7 @@ class PiCodeEditor extends CustomEditor {
       (catalog ??= this.commandResolver.getCommandCatalog()).has(name);
     const rendered: string[] = [];
     const top = stripAnsi(lines[0] ?? "");
-    const isScrolledHeader = isScrolledTopBorder(lines[0] ?? "");
+    const isScrolledHeader = top.includes("↑");
     if (isScrolledHeader) {
       const count = top.match(/↑\s*(\d+)/)?.[1] ?? "";
       rendered.push(truncateToWidth(dim(`  ↑ ${count} more`), width, ""));

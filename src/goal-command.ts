@@ -411,14 +411,9 @@ const resumeGoalCommandEffect = Effect.fnUntraced(function* (
   }
   const options: GoalTransitionOptions = {
     resetBlockedAudit: true,
-    ...(exhausted
-      ? {
-          maxTurns: Math.min(
-            runtime.state.turns + DEFAULT_GOAL_MAX_TURNS,
-            GOAL_MAX_TURNS,
-          ),
-        }
-      : {}),
+    maxTurns: exhausted
+      ? Math.min(runtime.state.turns + DEFAULT_GOAL_MAX_TURNS, GOAL_MAX_TURNS)
+      : undefined,
   };
   const resumed = yield* Effect.result(
     Effect.gen(function* () {
@@ -458,7 +453,7 @@ const prepareGoalEditEffect = Effect.fnUntraced(function* (
 
 const saveEditedGoalEffect = Effect.fnUntraced(function* (
   { pi, runtime, ctx }: GoalCommandScope,
-  state: GoalState,
+  state: Extract<GoalState, { status: "active" | "paused" }>,
   objective: string,
   keepsManualRecovery: boolean,
 ): Effect.fn.Return<
@@ -546,9 +541,7 @@ const saveNewGoalEffect = Effect.fnUntraced(function* (
   hold: ContinuationHold,
 ): Effect.fn.Return<void, GoalPersistenceError | GoalTransitionError> {
   const now = yield* Clock.currentTimeMillis;
-  const state = createNewGoalState(objective, sumBranchTokens(ctx), now, {
-    maxTurns: DEFAULT_GOAL_MAX_TURNS,
-  });
+  const state = createNewGoalState(objective, sumBranchTokens(ctx), now);
   const replaced =
     runtime.state !== undefined && runtime.state.status !== "complete";
   yield* persistGoalStateEffect(

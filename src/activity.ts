@@ -4,7 +4,6 @@ import type {
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { Effect } from "./effect.ts";
 import { modelDisplayName } from "./display.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { runningTaskListStep } from "./task-list.ts";
@@ -68,10 +67,6 @@ function formatActivityMessage(
           detail = `using ${safeToolName(message.toolName)}`;
       }
       break;
-    default: {
-      const exhaustive: never = message;
-      return exhaustive;
-    }
   }
 
   if (taskListStep && !(message.kind === "tool-result" && message.failed))
@@ -85,19 +80,15 @@ export function registerRequestActivity(pi: ExtensionAPI): void {
   let active = false;
   let activeModel: string | undefined;
 
-  const renderEffect = (message: ActivityMessage, ctx: ExtensionContext) =>
-    Effect.sync(() =>
-      ctx.ui.setWorkingMessage(
-        formatActivityMessage(
-          message,
-          ctx.ui.theme,
-          activeModel,
-          runningTaskListStep(),
-        ),
+  const render = (message: ActivityMessage, ctx: ExtensionContext): void =>
+    ctx.ui.setWorkingMessage(
+      formatActivityMessage(
+        message,
+        ctx.ui.theme,
+        activeModel,
+        runningTaskListStep(),
       ),
     );
-  const render = (message: ActivityMessage, ctx: ExtensionContext): void =>
-    Effect.runSync(renderEffect(message, ctx));
 
   const clear = (ctx?: ExtensionContext): void => {
     active = false;

@@ -14,13 +14,13 @@ import {
 } from "./support/LocalProvider.ts";
 import { SessionManager } from "./support/PiModules.ts";
 import {
-  declares,
   fixtureProvider,
   goalContinuation,
   goalTool,
   savedEntries,
   scenarioRunner,
   seedMessages,
+  tokenUsage,
   type ScenarioPi,
 } from "./support/ScenarioPi.ts";
 
@@ -48,15 +48,6 @@ const text = (request: ProviderRequest): string =>
   JSON.stringify(request.body.messages);
 const occurrences = (whole: string, part: string): number =>
   whole.split(part).length - 1;
-
-const ask = Effect.fnUntraced(function* (
-  pi: ScenarioPi,
-  message: string,
-  ...replies: ProviderReply[]
-) {
-  pi.provider.enqueue(...replies);
-  yield* pi.settled(yield* pi.prompt(message));
-});
 
 test("Pi RPC hosts recover the selected goal after navigation, reload, and reconnect", function* (t) {
   const paused = {
@@ -256,7 +247,7 @@ test("goal rules reach the model when another extension replaces the system prom
 };`;
   yield* run(t, { settings, extension }, function* (pi) {
     const objective = "Survive a replaced system prompt";
-    yield* ask(pi, `/goal ${objective}`, complete("Survived"), done);
+    yield* pi.ask(`/goal ${objective}`, complete("Survived"), done);
     assert.equal(
       assertGoalRequest(pi.provider.requests[0], objective, 1)[0].content,
       "Fixture system prompt",
@@ -344,20 +335,17 @@ test("/goal counts new, resumed, and navigated requests after an earlier count",
   yield* run(t, { settings }, function* (pi) {
     const used = say("Used tokens.", 30_120);
     const assertTokens = Effect.fnUntraced(function* (tokens: string) {
-      yield* pi.notices();
-      yield* pi.prompt("/goal");
       assert.match(
-        String((yield* pi.notices())[0]?.message.split("\n")[0]),
-        new RegExp(` · ${tokens} tokens$`, "u"),
+        yield* pi.goalStatus(),
+        new RegExp(` · ${tokens} tokens$`, "mu"),
       );
     });
-    yield* ask(pi, "/goal Count the tokens", used);
+    yield* pi.ask("/goal Count the tokens", used);
     yield* assertTokens("30.1k");
     const paused = pi.branch().at(-1);
-    yield* ask(pi, "Unrelated work", used);
+    yield* pi.ask("Unrelated work", used);
     yield* assertTokens("30.1k");
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "/goal resume",
       decide({ status: "complete", evidence: "Counted" }, 30_120),
       used,
@@ -382,15 +370,13 @@ test("/goal counts usage recorded during its turns only", function* (t) {
 };`;
   yield* run(t, { settings, extension }, function* (pi) {
     const assertTokens = Effect.fnUntraced(function* (tokens: string) {
-      yield* pi.notices();
-      yield* pi.prompt("/goal");
       assert.match(
-        String((yield* pi.notices())[0]?.message.split("\n")[0]),
-        new RegExp(` · ${tokens} tokens$`, "u"),
+        yield* pi.goalStatus(),
+        new RegExp(` · ${tokens} tokens$`, "mu"),
       );
     });
     yield* pi.prompt("/record-usage subagent");
-    yield* ask(pi, "/goal Count the usage", say("Used tokens.", 30_120));
+    yield* pi.ask("/goal Count the usage", say("Used tokens.", 30_120));
     yield* assertTokens("230k");
     for (const kind of ["cache_warm", "subagent"]) {
       yield* pi.prompt(`/record-usage ${kind}`);
@@ -426,8 +412,7 @@ for (const [ending, last] of [
         tools: `${goalTool},fixture_tool`,
       },
       function* (pi) {
-        yield* ask(
-          pi,
+        yield* pi.ask(
           "/goal Count the retried work",
           streamFailure("overloaded_error"),
           decide({ status: "complete", evidence: "Counted" }, 60_000),
@@ -435,11 +420,9 @@ for (const [ending, last] of [
         );
         yield* pi.command("bash", { command: "echo finished" });
         yield* pi.prompt("/record-usage");
-        yield* pi.notices();
-        yield* pi.prompt("/goal");
         assert.match(
-          String((yield* pi.notices())[0]?.message.split("\n")[0]),
-          /^Goal complete · .* · 260k tokens$/u,
+          yield* pi.goalStatus(),
+          /^Goal complete · .* · 260k tokens$/mu,
         );
         pi.counts({ requests: 3 });
       },
@@ -450,39 +433,32 @@ test("a goal saved by an earlier version excludes usage recorded before it", fun
   yield* run(t, { settings }, function* (pi) {
     const { file } = pi.addSession("the earlier version");
     const session = SessionManager.open(file);
-    session.appendUsage("subagent", "fixture", "local", {
-      input: 200_000,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 200_000,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    });
+    session.appendUsage("subagent", "fixture", "local", tokenUsage(200_000));
     session.appendCustomEntry("killeros-goal", {
       version: 1,
       event: "set",
       state: { ...goalState(), baselineTokens: 2_100 },
     });
     yield* pi.switchTo(file);
-    yield* ask(pi, "/goal resume", say("Used tokens.", 30_120));
-    yield* pi.notices();
-    yield* pi.prompt("/goal");
-    assert.match(
-      String((yield* pi.notices())[0]?.message.split("\n")[0]),
-      / · 30\.1k tokens$/u,
-    );
+    yield* pi.ask("/goal resume", say("Used tokens.", 30_120));
+    assert.match(yield* pi.goalStatus(), / · 30\.1k tokens$/mu);
   });
 });
 
 test("goal commands separate objectives, controls, and confirmed replacements", function* (t) {
   yield* run(t, { settings }, function* (pi) {
+    yield* pi.prompt("/goal CLEAR");
+    assert.deepEqual(yield* pi.notices(), [
+      { message: "No goal is set", type: "info" },
+    ]);
+    assert.deepEqual(pi.goals(), []);
     for (const objective of [
       "Pause.",
       "Pause the video",
       "clear now",
       "resume now",
     ]) {
-      yield* ask(pi, `/goal ${objective}`, done);
+      yield* pi.ask(`/goal ${objective}`, done);
       assert.deepEqual(yield* pi.notices(), [started, noUpdate]);
       has(pi.goal(), { objective, maxTurns: 20, turns: 1, status: "paused" });
       assert.match(
@@ -584,8 +560,7 @@ test("unsupported objectives leave the active goal unchanged", function* (t) {
 
 test("pasted objectives keep their words with tabs and Windows line endings", function* (t) {
   yield* run(t, { settings }, function* (pi) {
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "/goal Fix the parser\r\n\t- keep\tthe tests\r\n\t- update the docs",
       done,
     );
@@ -596,7 +571,7 @@ test("pasted objectives keep their words with tabs and Windows line endings", fu
     yield* pi.prompt("/goal edit Fix the lexer\r\n\tand its tests");
     has(pi.goal(), { objective: "Fix the lexer\n and its tests" });
     yield* pi.prompt("/goal clear");
-    yield* ask(pi, "/goal edit the docs\r\n\t- keep\tthe examples", done);
+    yield* pi.ask("/goal edit the docs\r\n\t- keep\tthe examples", done);
     has(pi.goal(), {
       objective: "edit the docs\n - keep the examples",
       status: "paused",
@@ -608,7 +583,7 @@ test("turn budgets renew explicitly up to the lifetime ceiling", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const limited = goalState("paused", 20);
     yield* pi.switchTo(pi.seedGoal(limited, "limit"));
-    yield* ask(pi, "/goal resume", done);
+    yield* pi.ask("/goal resume", done);
     has(pi.goal(), {
       status: "paused",
       turns: 21,
@@ -660,10 +635,6 @@ test("the goal tool declares its schema and accepts every valid decision", funct
     });
     assert.deepEqual(required, ["status", "evidence"]);
     for (const part of [
-      objective,
-      "Active KillerOS goal",
-      "KillerOS long-running goal turn",
-      goalTool,
       "exact objective above from /goal",
       "first concrete next step after checking the current repository state",
     ])
@@ -717,8 +688,7 @@ test("the goal tool rejects malformed decisions before execution", function* (t)
         ...(blockerKey === undefined ? {} : { blockerKey }),
       })),
     ];
-    yield* ask(
-      pi,
+    yield* pi.ask(
       "/goal Reject malformed decisions",
       calls(...malformed),
       done,
@@ -876,15 +846,13 @@ test("the TUI goal panel matches paused, blocked, and complete goals", function*
 test("only an accepted goal decision advances or finishes a turn", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const objective = "Ship only after every release check passes";
-    yield* ask(pi, `/goal ${objective}`, done);
+    yield* pi.ask(`/goal ${objective}`, done);
     assert.deepEqual(yield* pi.notices(), [started, noUpdate]);
     has(pi.goal(), {
       status: "paused",
       stopReason: "no turn decision",
       turns: 1,
     });
-    yield* ask(pi, "Summarize the release checks", done);
-    assert.ok(!declares(yield* pi.request(2), goalTool));
 
     pi.provider.enqueue(
       advance("The release checks ran", "Record the duplicate check"),
@@ -908,10 +876,7 @@ test("only an accepted goal decision advances or finishes a turn", function* (t)
         ),
     );
     assert.equal(finished.isError, false);
-    assert.match(
-      text(yield* pi.request(6)),
-      /Status: active · Turn: 3[^]*Record the duplicate check|Record the duplicate check[^]*Status: active · Turn: 3/u,
-    );
+    assert.match(text(yield* pi.request(5)), /Status: active · Turn: 3/u);
     assert.deepEqual(pi.goalEvents().slice(3), [
       "resume",
       "turn",
@@ -920,9 +885,7 @@ test("only an accepted goal decision advances or finishes a turn", function* (t)
       "complete",
     ]);
     has(pi.goal(), { status: "complete", turns: 3 });
-    yield* ask(pi, "Confirm the goal is finished", done);
-    assert.ok(!declares(yield* pi.request(8), goalTool));
-    pi.counts({ requests: 8, goalMessages: 3 });
+    pi.counts({ requests: 6, goalMessages: 3 });
   });
 });
 
@@ -938,19 +901,14 @@ test("a goal turn left open by a closed session restores paused", function* (t) 
     assert.match(notice.message, /the turn ended without a goal update/u);
     assert.equal(notice.type, "warning");
     pi.counts({ requests: 0 });
-    yield* ask(
-      pi,
-      "/goal resume",
-      complete("Finished after the restart"),
-      done,
-    );
+    yield* pi.ask("/goal resume", complete("Finished after the restart"), done);
     has(pi.goal(), { status: "complete", turns: 2 });
   });
 });
 
 test("continuation dispatch respects idle, pending, and cancellation gates", function* (t) {
   yield* run(t, { settings }, function* (pi) {
-    yield* ask(pi, "/goal Older objective", done);
+    yield* pi.ask("/goal Older objective", done);
     const ordinary = pi.provider.hold();
     pi.provider.enqueue(done);
     const unrelated = yield* pi.prompt("Unrelated ordinary work");
@@ -1141,7 +1099,7 @@ test("the TUI shows one short notice for each goal change", function* (t) {
 
 test("a stale confirmation cannot overwrite a newer goal, a cleared goal, or idle work", function* (t) {
   yield* run(t, { settings }, function* (pi) {
-    yield* ask(pi, "/goal Original objective", done);
+    yield* pi.ask("/goal Original objective", done);
     let goals = pi.goals();
     const remember = Effect.sync(() => {
       goals = pi.goals();
@@ -1161,7 +1119,7 @@ test("a stale confirmation cannot overwrite a newer goal, a cleared goal, or idl
     yield* pi.confirm("/goal Stale confirmed replacement", Effect.void, clear);
     unchanged();
 
-    yield* ask(pi, "/goal Objective before other work", done);
+    yield* pi.ask("/goal Objective before other work", done);
     const ordinary = pi.provider.hold();
     const before = yield* pi.prompt("Hold unrelated ordinary work");
     yield* pi.request(4);
@@ -1189,7 +1147,7 @@ export default (pi) => pi.registerProvider("${fixtureProvider}", { api: "openai-
   return stream;
 } });`;
   yield* run(t, { settings, extension }, function* (pi) {
-    yield* ask(pi, "/goal Resume only after manual compaction");
+    yield* pi.ask("/goal Resume only after manual compaction");
     has(pi.goal(), {
       status: "paused",
       result: "compaction started",

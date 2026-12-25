@@ -89,15 +89,6 @@ const calls = (...list: ProviderCall[]): ProviderReply => ({
   calls: list,
 });
 
-const ask = Effect.fnUntraced(function* (
-  pi: ScenarioPi,
-  message: string,
-  ...replies: ProviderReply[]
-) {
-  pi.provider.enqueue(...replies);
-  yield* pi.settled(yield* pi.prompt(message));
-});
-
 const reload = Effect.fnUntraced(function* (pi: ScenarioPi) {
   const { requestCount } = pi.provider;
   const before = pi.cursor();
@@ -211,12 +202,11 @@ for (const [mode, codemode] of [
       const probe = plain("exposure_probe");
       const nested = codemode === "disabled" ? [] : [nestedDecision];
 
-      yield* ask(pi, "Inspect the project", done);
+      yield* pi.ask("Inspect the project", done);
       declares(declared, false, false);
 
       const parallel = plain("parallel_probe");
-      yield* ask(
-        pi,
+      yield* pi.ask(
         "/goal Verify native tool exposure",
         calls(probe, probe, ...nested),
         calls(parallel, complete("The decision ran alone"), parallel),
@@ -237,7 +227,7 @@ for (const [mode, codemode] of [
       has(first, { status: "complete", turns: 1 });
 
       yield* reload(pi);
-      yield* ask(pi, "Inspect the completed goal", done);
+      yield* pi.ask("Inspect the completed goal", done);
       declares(declared, false, false);
 
       const blocked = yield* pi.block(
@@ -261,8 +251,7 @@ for (const [mode, codemode] of [
               calls(plain("write", report)),
               calls(plain("read", { path: "report.md" })),
             ];
-      yield* ask(
-        pi,
+      yield* pi.ask(
         "The prerequisite is resolved. Finish the report.",
         calls(probe, ...nested),
         ...work,
@@ -294,10 +283,10 @@ for (const [mode, codemode] of [
       yield* pi.prompt("/goal clear");
       yield* reload(pi);
       assert.equal(pi.goals().at(-1), null);
-      yield* ask(pi, "Inspect the cleared goal", done);
+      yield* pi.ask("Inspect the cleared goal", done);
       declares(declared, false, false);
 
-      yield* ask(pi, "/goal Pause before a turn decision", done);
+      yield* pi.ask("/goal Pause before a turn decision", done);
       declares(declared, true, true);
       yield* reload(pi);
       has(pi.goal(), {
@@ -305,15 +294,15 @@ for (const [mode, codemode] of [
         turns: 1,
         stopReason: "no turn decision",
       });
-      yield* ask(pi, "Inspect the paused goal", done);
+      yield* pi.ask("Inspect the paused goal", done);
       declares(declared, false, false);
       const decision = calls(probe, ...nested, complete("The goal is resumed"));
-      yield* ask(pi, "/goal resume", decision, done);
+      yield* pi.ask("/goal resume", decision, done);
       declares(declared, true, true, false);
       rejects();
       has(pi.goal(), { status: "complete", turns: 2 });
 
-      yield* ask(pi, "/restore-goal", decision, done);
+      yield* pi.ask("/restore-goal", decision, done);
       declares(declared, true, true, false);
       rejects();
       has(pi.goal(), {
@@ -338,7 +327,7 @@ test(`real Pi enforces tool exclusions in TUI (${goalTool})`, function* (t) {
     yield* pi.prompt("/goal Verify the excluded tool");
     yield* pi.screen(stopReason, "/goal paused");
     pi.counts({ requests: 0 });
-    yield* ask(pi, "Inspect the tools", calls(nestedDecision), done);
+    yield* pi.ask("Inspect the tools", calls(nestedDecision), done);
     declares(declared, false, false, false);
     rejects(0);
     has(pi.goal(), {
@@ -357,7 +346,7 @@ test(`real Pi enforces tool exclusions in TUI (${goalTool})`, function* (t) {
     );
     yield* pi.prompt(`/restore-goal ${path.join(pi.directory, "goal.json")}`);
     yield* pi.event("session_start", { reason: "reload" });
-    yield* ask(pi, "Work without the goal", calls(nestedDecision), done);
+    yield* pi.ask("Work without the goal", calls(nestedDecision), done);
     declares(declared, false, false, false);
     rejects(0);
     for (const { body } of pi.provider.requests.slice(2))

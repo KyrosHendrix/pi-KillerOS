@@ -6,15 +6,9 @@ import {
   goalTool,
   seedMessages,
   type ScenarioPi,
-  type ProbeEvent,
 } from "./support/ScenarioPi.ts";
 import { test, wait } from "./support/EffectTest.ts";
-import {
-  has,
-  numberField,
-  stringField,
-  type Json,
-} from "./support/JsonRecord.ts";
+import { has, numberField, stringField } from "./support/JsonRecord.ts";
 import {
   decide,
   fail,
@@ -110,7 +104,7 @@ const cancelManualCompact = Effect.fnUntraced(function* (
   const goal = pi.goal();
   pi.release(index);
   assert.match(String(yield* wait(answer)), /cancel/iu);
-  const failed: ProbeEvent = yield* pi.event(
+  const failed = yield* pi.event(
     "session_compact_failed",
     { reason: "manual" },
     preparing.sequence,
@@ -131,7 +125,7 @@ test("Manual compaction resumes only the exact marked goal after the interrupted
       say("The interrupted goal turn resumed once. ".repeat(8), 500),
     );
     const { answer } = yield* interruptWithCompact(pi, 1, before);
-    const paused: Json = pi.goal();
+    const paused = pi.goal();
     assert.match(stringField(paused, "result"), /abort|compact/iu);
     assert.equal(paused.turns, 1);
     assert.deepEqual(yield* pi.notices(), [started, abortedByCompaction]);

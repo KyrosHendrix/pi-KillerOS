@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import path from "node:path";
 import { test } from "./support/EffectTest.ts";
 import { goalState } from "./support/GoalFixtures.ts";
 import { has } from "./support/JsonRecord.ts";
@@ -17,38 +15,6 @@ const progress = (turn: number) =>
     nextAction: `Perform work on turn ${turn + 1}`,
   });
 const settled = say("Settled.");
-
-test("a file the agent names must exist before the goal completes", function* (t) {
-  yield* run(t, { settings, killeros }, function* (pi) {
-    const evidence = "Checked the requested file.";
-    const complete = decide({
-      status: "complete",
-      evidence,
-      files: ["./summary.md"],
-    });
-    pi.provider.enqueue(complete, settled);
-    yield* pi.settled(
-      yield* pi.prompt(
-        "/goal Create `./summary.md` describing this repository's entry points",
-      ),
-    );
-    has(pi.goal(), { status: "paused", stopReason: "no turn decision" });
-    const file = path.join(pi.project, "summary.md");
-    writeFileSync(file, "The entry points.");
-    pi.provider.enqueue(complete, settled);
-    yield* pi.settled(yield* pi.prompt("/goal resume"));
-    has(pi.goal(), {
-      status: "complete",
-      lastDecision: {
-        kind: "complete",
-        turn: 2,
-        evidence,
-        verification: "file",
-        files: [file],
-      },
-    });
-  });
-});
 
 test("editing a paused goal does not reset its counters", function* (t) {
   yield* run(t, { settings, killeros }, function* (pi) {

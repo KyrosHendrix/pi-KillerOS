@@ -20,7 +20,6 @@ import {
   fullSuiteFiles,
   hostFiles,
   hostTests,
-  isFullSuiteChange,
   moduleTests,
   parseNameStatus,
   selectLifecycles,
@@ -31,7 +30,6 @@ import {
   estimateShardWallSeconds,
   selectedUnits,
 } from "../scripts/test-suite.ts";
-import * as Effect from "effect/Effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const modules = readdirSync(new URL("../src/", import.meta.url))
@@ -131,12 +129,7 @@ test("test:changed dry run prints the selection without running it", function* (
 test("KillerOS changes reach direct test importers and tests that use support files", function* () {
   assert.ok(
     selectTests(["src/goal-model.ts"]).includes(
-      "test/runtime-fast.e2e.test.ts",
-    ),
-  );
-  assert.ok(
-    selectTests(["test/support/PackedPackage.ts"]).includes(
-      "test/runtime-package.e2e.test.ts",
+      "test/runtime-native-provider.e2e.test.ts",
     ),
   );
 });
@@ -243,12 +236,15 @@ test("CI uses concurrency to reduce shard wall time and the shards needed", func
 });
 
 test("global CI inputs and the full override select the entire runnable suite", function* () {
-  for (const file of [
-    ...fullSuiteFiles,
-    ".github\\actions\\tested-tree\\action.yml",
-  ])
-    assert.ok(isFullSuiteChange([file]), file);
-  assert.ok(!isFullSuiteChange(["README.md", "test/Theme.test.ts"]));
+  assert.equal(
+    ciPlan([".github\\actions\\tested-tree\\action.yml"], planOptions)
+      .fullSuite,
+    true,
+  );
+  assert.equal(
+    ciPlan(["README.md", "test/Theme.test.ts"], planOptions).fullSuite,
+    false,
+  );
   for (const file of [
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
@@ -276,7 +272,7 @@ test("global CI inputs and the full override select the entire runnable suite", 
 test("CI packs reachable tests by recorded time and caps its shard matrix", function* () {
   const changed = ["src/codex-fast.ts"];
   const small = ciPlan(changed, planOptions);
-  has(small, { shards: [1], lifecycles: [], changedCount: 1 });
+  has(small, { shards: [1], lifecycles: [] });
   const contracts = "test/RepositoryContracts.test.ts";
   const contract = "Oxlint lint enforces repository rules and ignores";
   const timings = {
@@ -341,32 +337,26 @@ test("a CI shard plans its own share and rejects an invalid selector", function*
   assert.notEqual(run("4/3").status, 0);
 });
 
-test("a CI shard dry run lists units without executing them", () =>
-  Effect.runSync(
-    Effect.sync(() => {
-      const output = execFileSync(
-        process.execPath,
-        [...cli, "--ci-shard", "1/1", "--dry-run", "test/Theme.test.ts"],
-        { cwd: root, encoding: "utf8" },
-      );
-      assert.match(output, /^  Theme ~\d+s\r?$/mu);
-      assert.doesNotMatch(output, /top-level tests/u);
-    }),
-  ));
+test("a CI shard dry run lists units without executing them", () => {
+  const output = execFileSync(
+    process.execPath,
+    [...cli, "--ci-shard", "1/1", "--dry-run", "test/Theme.test.ts"],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.match(output, /^  Theme ~\d+s\r?$/mu);
+  assert.doesNotMatch(output, /top-level tests/u);
+});
 
-test("CI plan and shard execution are mutually exclusive", () =>
-  Effect.runSync(
-    Effect.sync(() => {
-      const result = spawnSync(
-        process.execPath,
-        [...cli, "--ci-plan", "--ci-shard", "2/3", "README.md"],
-        { cwd: root, encoding: "utf8" },
-      );
-      assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /Use either --ci-plan or --ci-shard/u);
-      assert.equal(result.stdout, "");
-    }),
-  ));
+test("CI plan and shard execution are mutually exclusive", () => {
+  const result = spawnSync(
+    process.execPath,
+    [...cli, "--ci-plan", "--ci-shard", "2/3", "README.md"],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Use either --ci-plan or --ci-shard/u);
+  assert.equal(result.stdout, "");
+});
 
 test("CI plan CLI emits only JSON and accepts explicit diff endpoints and overrides", function* () {
   const run = (...args: string[]) =>

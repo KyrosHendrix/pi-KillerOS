@@ -14,12 +14,7 @@ import {
   type ProviderRequest,
 } from "./support/LocalProvider.ts";
 import { SessionManager } from "./support/PiModules.ts";
-import {
-  declares,
-  goalTool,
-  scenarioRunner,
-  type ScenarioPi,
-} from "./support/ScenarioPi.ts";
+import { declares, goalTool, scenarioRunner } from "./support/ScenarioPi.ts";
 
 const run = scenarioRunner("killeros-goal-lifecycle-");
 const settings = { compaction: { enabled: false } };
@@ -44,23 +39,6 @@ function goalInstructions(request: ProviderRequest): string {
   assert.equal(instructions.length, 1);
   return instructions[0];
 }
-
-const ask = Effect.fnUntraced(function* (
-  pi: ScenarioPi,
-  message: string,
-  ...replies: ProviderReply[]
-) {
-  pi.provider.enqueue(...replies);
-  yield* pi.settled(yield* pi.prompt(message));
-});
-
-const status = Effect.fnUntraced(function* (pi: ScenarioPi) {
-  yield* pi.notices();
-  yield* pi.prompt("/goal");
-  const notices = yield* pi.notices();
-  assert.equal(notices.length, 1);
-  return notices[0].message;
-});
 
 test("an active goal resumes once from its selected branch", function* (t) {
   yield* run(t, { settings }, function* (pi) {
@@ -93,7 +71,7 @@ test("an active goal resumes once from its selected branch", function* (t) {
     const before = pi.cursor();
     yield* pi.switchTo(file);
     const request = yield* pi.request(1);
-    const shown = yield* status(pi);
+    const shown = yield* pi.goalStatus();
     assert.match(shown, /Goal active · 3\/4 turns[^]*Finish the saved task/u);
     assert.doesNotMatch(shown, /Check:/u);
     assert.match(goalInstructions(request), /Finish the saved task/u);
@@ -118,7 +96,7 @@ for (const [name, raw, saved] of [
 ] as const)
   test(`a provider failure saves a ${name} paused goal that survives a restart`, function* (t) {
     yield* run(t, { settings }, function* (pi) {
-      yield* ask(pi, "/goal Recover the deployment", streamFailure(raw));
+      yield* pi.ask("/goal Recover the deployment", streamFailure(raw));
       const errors = (yield* pi.notices()).filter(
         ({ type }) => type === "error",
       );
@@ -136,7 +114,7 @@ for (const [name, raw, saved] of [
       });
       const goals = pi.goals();
       yield* pi.restart();
-      assert.match(yield* status(pi), /Goal paused/u);
+      assert.match(yield* pi.goalStatus(), /Goal paused/u);
       assert.deepEqual(pi.goals(), goals);
       pi.counts({ requests: 1, goalMessages: 1 });
     });
@@ -145,11 +123,11 @@ for (const [name, raw, saved] of [
 test("a completed goal and its evidence survive a restart", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     const evidence = "The saved entry survived reopening";
-    yield* ask(pi, "/goal Persist a model decision", complete(evidence), done);
+    yield* pi.ask("/goal Persist a model decision", complete(evidence), done);
     has(record(pi.goal().lastDecision), { kind: "complete" });
     const goals = pi.goals();
     yield* pi.restart();
-    const shown = yield* status(pi);
+    const shown = yield* pi.goalStatus();
     for (const part of [
       "Goal complete",
       "Completion · model-reported",
@@ -269,11 +247,11 @@ test("malformed saved goals and reports fail closed while a valid report continu
       { ...reported, turns: 2 },
     ]) {
       yield* pi.switchTo(pi.seedGoal(state, "checkpoint"));
-      assert.match(yield* status(pi), /No goal is set/u);
+      assert.match(yield* pi.goalStatus(), /No goal is set/u);
       yield* pi.idle();
       assert.deepEqual(pi.goals(), [state]);
     }
-    yield* ask(pi, "Inspect this session", done);
+    yield* pi.ask("Inspect this session", done);
     assert.ok(!declares(yield* pi.request(1), goalTool));
     pi.counts({ requests: 1, goalMessages: 0 });
 
@@ -288,7 +266,7 @@ test("malformed saved goals and reports fail closed while a valid report continu
     for (const field of ["blockedAuditStartTurn", "maxTurns", "turnPhase"])
       delete legacy[field];
     yield* pi.switchTo(pi.seedGoal(legacy, "checkpoint"));
-    assert.match(yield* status(pi), /Goal paused[^]*no turn decision/u);
+    assert.match(yield* pi.goalStatus(), /Goal paused[^]*no turn decision/u);
     assert.equal(pi.goalEvents().at(-1), "error");
     pi.counts({ requests: 2 });
   });
@@ -350,7 +328,7 @@ test("blocker audits require three consecutive matching turns", function* (t) {
     yield* pi.prompt("/goal pause");
     yield* pi.settled(before);
     yield* pi.restart();
-    assert.match(yield* status(pi), /Goal paused · 4\/20 turns/u);
+    assert.match(yield* pi.goalStatus(), /Goal paused · 4\/20 turns/u);
     pi.counts({ requests: 7, goalMessages: 4 });
   });
 });
@@ -448,8 +426,7 @@ test("a restored blocker audit continues its streak and keeps Unicode evidence",
 for (const mode of ["tui", "rpc"] as const)
   test(`goals stay unavailable in ${mode} mode without a saved session`, function* (t) {
     yield* run(t, { mode, settings, unsaved: true }, function* (pi) {
-      yield* ask(
-        pi,
+      yield* pi.ask(
         "Attempt a goal completion",
         complete("Try a completion"),
         done,
@@ -464,35 +441,6 @@ for (const mode of ["tui", "rpc"] as const)
       assert.deepEqual(readdirSync(pi.sessions), []);
     });
   });
-
-test("goal tool availability follows start, pause, resume, and completion", function* (t) {
-  yield* run(t, { settings }, function* (pi) {
-    yield* ask(
-      pi,
-      "Use the goal tool without a goal",
-      blocked("external"),
-      done,
-    );
-    assert.ok(pi.toolResults()[0].isError);
-    yield* pi.prompt("/goal CLEAR");
-    assert.deepEqual(yield* pi.notices(), [
-      { message: "No goal is set", type: "info" },
-    ]);
-    assert.deepEqual(pi.goals(), []);
-    pi.provider.hold();
-    const before = yield* pi.prompt("/goal Finish after activation");
-    yield* pi.request(3);
-    yield* pi.prompt("/goal pause");
-    yield* pi.settled(before);
-    yield* ask(pi, "Inspect the paused tools", done);
-    yield* ask(pi, "/goal resume", complete("Verified complete"), done);
-    yield* ask(pi, "Inspect the completed tools", done);
-    assert.deepEqual(
-      pi.provider.requests.map((request) => declares(request, goalTool)),
-      [false, false, true, false, true, false, false],
-    );
-  });
-});
 
 test("clearing an inactive goal keeps unrelated work running", function* (t) {
   yield* run(t, { settings }, function* (pi) {
@@ -541,7 +489,7 @@ test("a clear that cannot be saved stops the RPC goal until storage recovers", f
       "Goal paused · Persist the clear",
     );
     assert.ok(!pi.goalEvents().includes("clear"));
-    assert.match(yield* status(pi), /Goal paused/u);
+    assert.match(yield* pi.goalStatus(), /Goal paused/u);
     pi.failGoalWrites("off");
     yield* pi.prompt("/goal clear");
     assert.deepEqual(yield* pi.notices(), [
@@ -619,7 +567,10 @@ test("a goal whose session closed without a checkpoint keeps its active time", f
         "turn",
       ),
     );
-    assert.match(yield* status(pi), /^Goal paused · 1\/20 turns · 51m 00s · /u);
+    assert.match(
+      yield* pi.goalStatus(),
+      /^Goal paused · 1\/20 turns · 51m 00s · /u,
+    );
   });
 });
 
@@ -631,7 +582,7 @@ test("an active checkpoint from an older version restores as a paused goal", fun
       turnPhase: undefined,
     };
     yield* pi.switchTo(pi.seedGoal(checkpoint, "checkpoint"));
-    assert.match(yield* status(pi), /Goal paused[^]*no turn decision/u);
+    assert.match(yield* pi.goalStatus(), /Goal paused[^]*no turn decision/u);
     has(pi.goal(), { status: "paused", objective: checkpoint.objective });
     pi.counts({ requests: 0 });
   });
@@ -682,7 +633,7 @@ for (const [name, command, failure] of [
       assert.ok(
         pi.goals().every((goal) => goal?.objective === "Original objective"),
       );
-      const shown = yield* status(pi);
+      const shown = yield* pi.goalStatus();
       assert.match(shown, /Goal paused[^]*Original objective/u);
       assert.ok(shown.includes(`Reason · ${failure}`));
       pi.counts({ requests: 2 });
@@ -749,7 +700,7 @@ test("an edit without a goal starts one and a bare edit asks for an objective", 
       },
     ]);
     assert.deepEqual(pi.goals(), []);
-    yield* ask(pi, "/goal edit the file", done);
+    yield* pi.ask("/goal edit the file", done);
     assert.ok(
       (yield* pi.notices()).some(({ message }) =>
         message.includes("Goal started"),

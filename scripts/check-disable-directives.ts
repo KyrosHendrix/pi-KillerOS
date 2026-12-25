@@ -20,8 +20,7 @@ const hits: string[] = [];
 for (const path of listed.stdout.split("\0")) {
   if (!linted.test(path) || !existsSync(path)) continue;
   const lines = readFileSync(path, "utf8").split("\n");
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index] ?? "";
+  for (const [index, line] of lines.entries()) {
     if (directive.test(line)) {
       hits.push(`${path}:${index + 1}: ${line.trim().slice(0, 120)}`);
     }

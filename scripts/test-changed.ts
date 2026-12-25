@@ -8,7 +8,6 @@ import {
   estimateShardWallSeconds,
   lifecycles,
   localConcurrency,
-  parseConcurrency,
   parseShard,
   parseWholeNumber,
   runSuite,
@@ -26,7 +25,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const contracts = "test/RepositoryContracts.test.ts";
 const entryFile = "src/index.ts";
 
-export const moduleTests = {
+export const moduleTests: Readonly<Record<string, readonly string[]>> = {
   "activity.ts": [
     "test/Activity.e2e.test.ts",
     "test/runtime-receipts.e2e.test.ts",
@@ -100,10 +99,7 @@ export const moduleTests = {
   "shell-ui.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
   "task-list.ts": ["test/TaskList.e2e.test.ts"],
   "worked-for.ts": ["test/runtime-receipts.e2e.test.ts"],
-} as const satisfies Record<string, readonly string[]>;
-
-const owners: Readonly<Partial<Record<string, readonly string[]>>> =
-  moduleTests;
+};
 
 export const hostFiles = [
   "start.ts",
@@ -129,7 +125,6 @@ export const fullSuiteFiles = new Set([
   "test/test-timings.json",
   "test/support/TestTemp.ts",
   "test/support/PiModules.ts",
-  "test/support/NodeRuntime.ts",
   "test/support/LaunchCaches.ts",
   "test/support/TimerResolution.ts",
   "test/support/TimerResolutionPreload.mjs",
@@ -151,10 +146,6 @@ const read = (file: string): string =>
   readFileSync(path.join(root, file), "utf8");
 const isFullSuiteFile = (file: string) =>
   fullSuiteFiles.has(file) || file.startsWith(".github/actions/");
-
-export function isFullSuiteChange(changed: readonly string[]): boolean {
-  return changed.some((file) => isFullSuiteFile(posix(file)));
-}
 
 function filesIn(directory: string): string[] {
   const entries = readdirSync(path.join(root, directory), {
@@ -201,7 +192,7 @@ export function createTestSelector() {
         for (const test of hostTests) selected.add(test);
       } else if (file.startsWith("src/")) {
         for (const module of closure(file, moduleImporters)) {
-          for (const test of owners[path.basename(module)] ?? [])
+          for (const test of moduleTests[path.basename(module)] ?? [])
             selected.add(test);
           for (const dependent of closure(module, testImporters))
             if (tests.has(dependent)) selected.add(dependent);
@@ -257,7 +248,7 @@ export function ciPlan(
 ) {
   const paths = [...new Set(changed.map(posix))];
   const global = paths.find(isFullSuiteFile);
-  const fullSuite = options.full || isFullSuiteChange(paths);
+  const fullSuite = options.full || global !== undefined;
   const reason = options.full
     ? "full override"
     : global
@@ -281,7 +272,6 @@ export function ciPlan(
   return {
     fullSuite,
     reason,
-    changedCount: paths.length,
     files,
     lifecycles: names,
     shardCount,
@@ -297,7 +287,6 @@ function git(directory: string, ...args: string[]) {
 }
 
 export function parseNameStatus(output: string): string[] {
-  if (!output) return [];
   const fields = output.split("\0");
   if (fields.pop() !== "")
     throw new Error("Expected NUL-terminated Git diff output");
@@ -409,8 +398,10 @@ async function main(): Promise<number> {
         ? positionals
         : changedFiles(values.base ?? "origin/main");
   const ci = values["ci-plan"] || values["ci-shard"] !== undefined;
-  const concurrency = parseConcurrency(
+  const concurrency = parseWholeNumber(
+    "concurrency",
     values.concurrency ?? (ci ? "2" : String(localConcurrency())),
+    1,
   );
   if (ci) {
     const options: PlanOptions = {

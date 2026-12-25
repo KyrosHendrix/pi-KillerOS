@@ -13,7 +13,6 @@ import { test, wait } from "./support/EffectTest.ts";
 import { removeDirectoryEventually } from "./support/FileCleanup.ts";
 import { has, record } from "./support/JsonRecord.ts";
 import { shareLaunchCaches } from "./support/LaunchCaches.ts";
-import { nodeExecutable } from "./support/NodeRuntime.ts";
 import { materializePackedConsumer } from "./support/PackedPackage.ts";
 import {
   cliPath,
@@ -96,7 +95,7 @@ export default function (pi) {
     if (mode === "tui") {
       const terminal = new PiTerminalProcess({
         ...launch,
-        file: nodeExecutable(),
+        file: process.execPath,
         args: [cliPath, ...args],
       });
       const shows = (text: string, after = 0) =>
@@ -127,7 +126,7 @@ export default function (pi) {
     } else {
       for (let index = 0; index < 2; index += 1) {
         const child = promisify(execFile)(
-          nodeExecutable(),
+          process.execPath,
           [cliPath, "--print", ...args, "/package-exit"],
           { ...launch, env: shareLaunchCaches(launch.env), signal: t.signal },
         );

@@ -103,14 +103,11 @@ const GoalFilesSchema = Schema.Array(GoalFileSchema).check(
 );
 const isGoalFiles = Schema.is(GoalFilesSchema);
 const ObjectiveSchema = Schema.String.check(
-  Schema.makeFilter<string>((value) => {
-    const objective = value.trim();
-    return (
-      objective !== "" &&
-      fitsCodePoints(objective, GOAL_OBJECTIVE_LIMIT) &&
-      safeTerminalText(value) === value
-    );
-  }),
+  Schema.makeFilter<string>(
+    (value) =>
+      validateGoalObjective(value) !== undefined &&
+      safeTerminalText(value) === value,
+  ),
 );
 
 export function normalizeGoalText(
@@ -394,7 +391,6 @@ export function createNewGoalState(
   objective: string,
   baselineTokens: number,
   now: number,
-  controls: { maxTurns?: number } = {},
 ): GoalState {
   return omitUndefined({
     version: GOAL_VERSION,
@@ -409,7 +405,7 @@ export function createNewGoalState(
     blockedAuditStartTurn: 0,
     baselineTokens,
     turnPhase: "ready",
-    maxTurns: controls.maxTurns,
+    maxTurns: DEFAULT_GOAL_MAX_TURNS,
   });
 }
 
@@ -479,8 +475,6 @@ export function recordGoalDecision(
   decision: GoalPendingDecision,
   now: number,
 ): Extract<GoalState, { status: "active" }> {
-  if (decision.turn !== state.turns)
-    throw new Error("Goal decision does not match the active turn");
   return {
     ...state,
     revision: nextRevision(state),
@@ -501,14 +495,11 @@ export function recordGoalDecision(
 }
 
 export function editGoalState(
-  current: GoalState,
+  current: Extract<GoalState, { status: "active" | "paused" }>,
   objective: string,
   now: number,
   keepManualRecovery = false,
 ): GoalState {
-  if (current.status !== "active" && current.status !== "paused") {
-    throw new Error("Only an active or paused goal can be edited");
-  }
   const common = {
     version: current.version,
     revision: nextRevision(current),

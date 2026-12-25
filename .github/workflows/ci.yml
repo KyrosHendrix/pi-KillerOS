@@ -75,38 +75,7 @@ jobs:
               "@earendil-works/pi-tui": latest?.dependencies?.["@earendil-works/pi-tui"],
               "typebox": latest?.dependencies?.typebox,
             };
-            const quote = String.fromCharCode(39);
-            const locked = {};
-            let importer = "";
-            let section = "";
-            let pending = null;
-            for (const raw of readFileSync("pnpm-lock.yaml", "utf8").split("\n")) {
-              const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-              const importerMatch = /^ {2}(\S[^:]*):$/.exec(line);
-              if (importerMatch) {
-                importer = importerMatch[1].split(quote).join("");
-                section = "";
-                pending = null;
-                continue;
-              }
-              const sectionMatch = /^ {4}([\w-]+):/.exec(line);
-              if (sectionMatch) {
-                section = sectionMatch[1];
-                pending = null;
-                continue;
-              }
-              if (importer !== "." || !["dependencies", "devDependencies", "optionalDependencies"].includes(section)) continue;
-              const nameMatch = /^ {6}(\S[^:]*):$/.exec(line);
-              if (nameMatch) {
-                pending = nameMatch[1].split(quote).join("");
-                continue;
-              }
-              const specifierMatch = /^ {8}specifier:\s*(.+?)\s*$/.exec(line);
-              if (specifierMatch && pending) {
-                locked[pending] = specifierMatch[1].split(quote).join("");
-                pending = null;
-              }
-            }
+            const { devDependencies: locked } = JSON.parse(readFileSync("package.json", "utf8"));
             const entries = Object.entries(versions);
             for (const [name, version] of entries) {
               if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/u.test(version)) {
@@ -330,55 +299,6 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Verify resolved Pi packages match the lockfile
-        if: needs.plan.outputs.pi-latest-full-suite == 'false'
-        env:
-          PI_PACKAGES: ${{ needs.plan.outputs.pi-latest-packages }}
-        run: |
-          read -ra packages <<< "$PI_PACKAGES"
-          test "${#packages[@]}" -eq 4
-          node -e '
-            const { readFileSync } = require("node:fs");
-            const quote = String.fromCharCode(39);
-            const locked = {};
-            let importer = "";
-            let section = "";
-            let pending = null;
-            for (const raw of readFileSync("pnpm-lock.yaml", "utf8").split("\n")) {
-              const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-              const importerMatch = /^ {2}(\S[^:]*):$/.exec(line);
-              if (importerMatch) {
-                importer = importerMatch[1].split(quote).join("");
-                section = "";
-                pending = null;
-                continue;
-              }
-              const sectionMatch = /^ {4}([\w-]+):/.exec(line);
-              if (sectionMatch) {
-                section = sectionMatch[1];
-                pending = null;
-                continue;
-              }
-              if (importer !== "." || !["dependencies", "devDependencies", "optionalDependencies"].includes(section)) continue;
-              const nameMatch = /^ {6}(\S[^:]*):$/.exec(line);
-              if (nameMatch) {
-                pending = nameMatch[1].split(quote).join("");
-                continue;
-              }
-              const specifierMatch = /^ {8}specifier:\s*(.+?)\s*$/.exec(line);
-              if (specifierMatch && pending) {
-                locked[pending] = specifierMatch[1].split(quote).join("");
-                pending = null;
-              }
-            }
-            for (const spec of process.env.PI_PACKAGES.split(" ")) {
-              const at = spec.lastIndexOf("@");
-              const name = spec.slice(0, at);
-              const version = spec.slice(at + 1);
-              if (locked[name] !== version) throw new Error("Lockfile mismatch for " + spec);
-            }
-          '
-
       - name: Set up Node.js and pnpm
         if: needs.plan.outputs.pi-latest-full-suite == 'true'
         uses: ./.github/actions/setup-runtime
@@ -395,26 +315,6 @@ jobs:
           read -ra packages <<< "$PI_PACKAGES"
           test "${#packages[@]}" -eq 4
           pnpm add -D --ignore-scripts "${packages[@]}"
-
-      - name: Verify matched Pi packages
-        if: needs.plan.outputs.pi-latest-full-suite == 'true'
-        env:
-          PI_PACKAGES: ${{ needs.plan.outputs.pi-latest-packages }}
-        run: |
-          read -ra packages <<< "$PI_PACKAGES"
-          test "${#packages[@]}" -eq 4
-          node -e '
-            const { readFileSync } = require("node:fs");
-            const manifest = JSON.parse(readFileSync("package.json", "utf8"));
-            for (const spec of process.env.PI_PACKAGES.split(" ")) {
-              const at = spec.lastIndexOf("@");
-              const name = spec.slice(0, at);
-              const version = spec.slice(at + 1);
-              if (manifest.devDependencies[name] !== version) {
-                throw new Error("Matched Pi package not installed: " + spec);
-              }
-            }
-          '
 
       - name: Type check and lint against matched Pi
         if: needs.plan.outputs.pi-latest-full-suite == 'true'

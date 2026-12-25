@@ -7,11 +7,8 @@ docs/
 *.log
 /.audit/
 
-/design/
-/welcome-redesigns.html
 .env
 .env.*
-!.env.example
 
 /CONTEXT.md
 /PRODUCT.md

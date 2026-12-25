@@ -256,7 +256,7 @@ Start with [AGENTS.md](AGENTS.md) for project rules and [GLOSSARY.md](GLOSSARY.m
 ```powershell
 pnpm run check         # TypeScript, lint, and formatting
 pnpm run test:changed  # Tests covering changes since origin/main
-node --test --test-force-exit --experimental-strip-types test/RepositoryContracts.test.ts
+node --test --test-force-exit test/RepositoryContracts.test.ts
 ```
 
 GitHub installs use npm, so the repository has two lockfiles. `package-lock.json` saves npm from looking up developer tools it won't install. After changing dependencies or overrides, update both:

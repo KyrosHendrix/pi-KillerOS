@@ -6,9 +6,8 @@ import {
 } from "node:http";
 import * as Effect from "effect/Effect";
 import { makeBarrier, type Barrier } from "./Barrier.ts";
-import { record } from "./JsonRecord.ts";
+import { record, type Json } from "./JsonRecord.ts";
 
-type Json = Record<string, unknown>;
 export type ProviderCall = { name: string; arguments: Json };
 export type ProviderReply = { beforeResponse?: () => void } & (
   | { kind: "stream-error"; message: string }
@@ -39,6 +38,10 @@ export type ProviderRequest = {
 
 export function say(content: string, usageTokens?: number): ProviderReply {
   return { kind: "text", content, usageTokens };
+}
+
+export function working(content: string, usageTokens = 90_000): ProviderReply {
+  return { kind: "text", content, usageTokens, callsTool: true };
 }
 
 export function decide(decision: Json, usageTokens?: number): ProviderReply {
@@ -100,11 +103,7 @@ export class LocalProvider {
       .finally(() => this.handlers.delete(handling));
     this.handlers.add(handling);
   });
-  private readonly options: {
-    apiKey?: string;
-    unplanned?: "settle" | "reject";
-    usageTokens?: number;
-  };
+  private readonly options: { apiKey?: string };
 
   constructor(options: LocalProvider["options"] = {}) {
     this.options = options;
@@ -221,7 +220,6 @@ export class LocalProvider {
       }
       await Promise.all(this.handlers);
       assert.deepEqual(this.faults, []);
-      if (this.options.unplanned === "settle") assert.deepEqual(this.plans, []);
     });
   }
 
@@ -251,9 +249,7 @@ export class LocalProvider {
         resolve(response.writableFinished ? "finished" : "closed"),
       );
     });
-    const plan =
-      this.plans.shift() ??
-      (this.options.unplanned === "settle" ? settled : undefined);
+    const plan = this.plans.shift();
     assert.ok(plan, `Unplanned provider request ${this.requests.length + 1}`);
     const index = this.requests.length + 1;
     this.requests.push({ index, body, completion });
@@ -295,9 +291,7 @@ export class LocalProvider {
       return;
     }
     const calls = toolCalls(reply);
-    const tokens =
-      ("usageTokens" in reply ? reply.usageTokens : undefined) ??
-      this.options.usageTokens;
+    const tokens = "usageTokens" in reply ? reply.usageTokens : undefined;
     const chunk = {
       id: `local-provider-${index}`,
       model: "local",

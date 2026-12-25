@@ -7,15 +7,11 @@ import {
   type ExtensionCommandContext,
   type SessionManager,
   serializeConversation,
-  sessionEntryToContextMessages,
 } from "@earendil-works/pi-coding-agent";
 import { errorMessage, reportError } from "./errors.ts";
 import { readContextUsage } from "./pi-context.ts";
 import type { GoalRuntime, GoalState } from "./goal-model.ts";
-import {
-  createKillerosSettingsStore,
-  type KillerosSettings,
-} from "./settings.ts";
+import { createKillerosSettingsStore } from "./settings.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import {
   likelySecretCategory,
@@ -75,11 +71,10 @@ type HandoffGenerationResult =
 
 class HandoffError extends Schema.TaggedError<HandoffError>()("HandoffError", {
   message: Schema.String,
-  cause: Schema.Defect(),
 }) {}
 
-function handoffError(message: string): HandoffError {
-  return new HandoffError({ message, cause: new Error(message) });
+function handoffError(cause: unknown): HandoffError {
+  return new HandoffError({ message: errorMessage(cause) });
 }
 
 function createHandoffRequest(
@@ -167,20 +162,6 @@ function decodePositiveInt(value: unknown): Option.Option<number> {
   return Schema.decodeUnknownOption(positiveIntSchema)(value);
 }
 
-function positiveIntOr(value: unknown, fallback: number): number {
-  return Option.getOrElse(decodePositiveInt(value), () => fallback);
-}
-
-function resolveHandoffMaxTokens(
-  settings: Readonly<KillerosSettings>,
-  override?: number,
-): number {
-  return positiveIntOr(
-    override,
-    positiveIntOr(settings.handoffMaxTokens, DEFAULT_HANDOFF_MAX_TOKENS),
-  );
-}
-
 type TextRange = { start: number; end: number };
 
 function fencedCodeRanges(document: string): TextRange[] {
@@ -209,8 +190,6 @@ function fencedCodeRanges(document: string): TextRange[] {
     ) {
       ranges.push({ start: fenceStart, end: lineEnd });
       fenceStart = null;
-      fenceChar = "";
-      fenceLength = 0;
     }
   }
   if (fenceStart !== null)
@@ -389,51 +368,43 @@ function handoffAvailable(
   );
 }
 
-const sourceHandoffAvailableEffect = Effect.fnUntraced(function* (
+const sourceHandoffAvailableEffect = (
   ctx: ExtensionCommandContext,
   goalRuntime: GoalRuntime,
   sourceSession: string,
   sourceLeaf: string | undefined,
   sourceGoal: GoalState | undefined,
   sourceGeneration: number,
-): Effect.fn.Return<boolean> {
-  const checkExit = yield* Effect.exit(
-    Effect.sync(
-      () =>
-        goalRuntime.lifecycleGeneration === sourceGeneration &&
-        goalRuntime.state === sourceGoal &&
-        ctx.sessionManager.getSessionFile() === sourceSession &&
-        handoffAvailable(ctx, goalRuntime) &&
-        ctx.sessionManager.buildContextEntries().at(-1)?.id === sourceLeaf,
-    ),
-  );
-  return Exit.isSuccess(checkExit) ? checkExit.value : false;
-});
+): Effect.Effect<boolean> =>
+  Effect.sync(
+    () =>
+      goalRuntime.lifecycleGeneration === sourceGeneration &&
+      goalRuntime.state === sourceGoal &&
+      ctx.sessionManager.getSessionFile() === sourceSession &&
+      handoffAvailable(ctx, goalRuntime) &&
+      ctx.sessionManager.buildContextEntries().at(-1)?.id === sourceLeaf,
+  ).pipe(Effect.catchCause(() => Effect.succeed(false)));
 
-const notifyHandoffUnavailableEffect = Effect.fnUntraced(function* (
+const notifyHandoffUnavailableEffect = (
   ctx: ExtensionCommandContext,
-): Effect.fn.Return<void> {
-  yield* Effect.sync(() => ctx.ui.notify(HANDOFF_UNAVAILABLE, "error")).pipe(
+): Effect.Effect<void> =>
+  Effect.sync(() => ctx.ui.notify(HANDOFF_UNAVAILABLE, "error")).pipe(
     Effect.catchCause(() => Effect.void),
   );
-});
 
 function contextReserveProblem(
   ctx: ExtensionCommandContext,
   maxTokens: number,
 ): string | undefined {
   const usage = readContextUsage(ctx);
-  const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow;
   if (
     !usage ||
     usage.tokens === null ||
     !Number.isFinite(usage.tokens) ||
-    typeof contextWindow !== "number" ||
-    !Number.isFinite(contextWindow) ||
-    contextWindow <= 0
+    !Number.isFinite(usage.contextWindow)
   )
     return undefined;
-  const remaining = contextWindow - Math.max(0, usage.tokens);
+  const remaining = usage.contextWindow - Math.max(0, usage.tokens);
   if (remaining < maxTokens + HANDOFF_REQUEST_RESERVE_TOKENS) {
     return "The session does not have enough context space for this handoff. Run /compact or lower handoffMaxTokens.";
   }
@@ -453,17 +424,13 @@ const generateHandoffSummaryEffect = Effect.fnUntraced(function* (
   const model = ctx.model;
   if (!model) return yield* handoffError("No current model is available");
 
-  yield* Effect.try({
-    try: () => options.signal?.throwIfAborted(),
-    catch: (cause) => new HandoffError({ message: errorMessage(cause), cause }),
-  });
   const reserveProblem = contextReserveProblem(ctx, options.maxTokens);
   if (reserveProblem) return yield* handoffError(reserveProblem);
 
   const timestamp = yield* Clock.currentTimeMillis;
   const skills = yield* Effect.try({
     try: () => ctx.getSystemPromptOptions().skills ?? [],
-    catch: (cause) => new HandoffError({ message: errorMessage(cause), cause }),
+    catch: handoffError,
   });
   const response = yield* Effect.tryPromise({
     try: (signal) =>
@@ -489,7 +456,7 @@ const generateHandoffSummaryEffect = Effect.fnUntraced(function* (
           signal: options.signal ?? signal,
         },
       ),
-    catch: (cause) => new HandoffError({ message: errorMessage(cause), cause }),
+    catch: handoffError,
   });
   if (response.stopReason === "error")
     return yield* handoffError(
@@ -540,22 +507,14 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
     return yield* handoffError(
       `The saved goal contains unsafe content: ${goalSecret}. Remove the credential with /goal edit, or run /goal clear, then try again`,
     );
-  const sessionManager = ctx.sessionManager as typeof ctx.sessionManager & {
-    buildSessionProjection?: () => {
-      messages: ReturnType<typeof sessionEntryToContextMessages>;
-    };
-  };
-  const messages =
-    typeof sessionManager.buildSessionProjection === "function"
-      ? sessionManager.buildSessionProjection().messages
-      : entries.flatMap(sessionEntryToContextMessages);
+  const { messages } = ctx.sessionManager.buildSessionProjection();
   const conversation = serializeConversation(convertToLlm(messages));
   if (!conversation.trim())
     return yield* Effect.die(
       new Error("No usable session context is available"),
     );
   const focus = safeTerminalText(args).trim();
-  let maxTokens: number;
+  let maxTokens = DEFAULT_HANDOFF_MAX_TOKENS;
   const decodedOverride = decodePositiveInt(handoffMaxTokens);
   if (Option.isSome(decodedOverride)) {
     maxTokens = decodedOverride.value;
@@ -563,16 +522,17 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
     const settingsExit = yield* Effect.exit(
       createKillerosSettingsStore().loadEffect(),
     );
-    let settings: KillerosSettings = {};
     if (Exit.isFailure(settingsExit)) {
       ctx.ui.notify(
         `killeros.json could not be read; using the default handoff budget: ${errorMessage(Cause.squash(settingsExit.cause))}`,
         "warning",
       );
     } else {
-      settings = settingsExit.value;
+      maxTokens = Option.getOrElse(
+        decodePositiveInt(settingsExit.value.handoffMaxTokens),
+        () => DEFAULT_HANDOFF_MAX_TOKENS,
+      );
     }
-    maxTokens = resolveHandoffMaxTokens(settings);
   }
   const generation: HandoffGenerationResult =
     ctx.mode === "tui"
@@ -585,13 +545,7 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
                   theme,
                   "Generating handoff...",
                 );
-                let settled = false;
-                const finish = (result: HandoffGenerationResult): void => {
-                  if (settled) return;
-                  settled = true;
-                  done(result);
-                };
-                loader.onAbort = () => finish({ kind: "cancelled" });
+                loader.onAbort = () => done({ kind: "cancelled" });
                 Effect.runFork(
                   generateHandoffSummaryEffect(ctx, conversation, focus, {
                     maxTokens,
@@ -599,11 +553,11 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
                     sourceGoal,
                   }).pipe(
                     Effect.tap((summary) =>
-                      Effect.sync(() => finish({ kind: "summary", summary })),
+                      Effect.sync(() => done({ kind: "summary", summary })),
                     ),
                     Effect.catchCause((cause) =>
                       Effect.sync(() =>
-                        finish({
+                        done({
                           kind: "error",
                           error: Cause.squash(cause),
                         }),
@@ -614,8 +568,7 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
                 return loader;
               },
             ),
-          catch: (cause) =>
-            new HandoffError({ message: errorMessage(cause), cause }),
+          catch: handoffError,
         })
       : {
           kind: "summary",

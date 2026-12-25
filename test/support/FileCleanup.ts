@@ -1,21 +1,9 @@
-import { rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 
-export async function removeDirectoryEventually(
-  directory: string,
-): Promise<void> {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    try {
-      rmSync(directory, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        !("code" in error) ||
-        !["EPERM", "EBUSY"].includes(String(error.code))
-      )
-        throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-  rmSync(directory, { recursive: true, force: true });
-}
+export const removeDirectoryEventually = (directory: string): Promise<void> =>
+  rm(directory, {
+    recursive: true,
+    force: true,
+    maxRetries: 20,
+    retryDelay: 10,
+  });

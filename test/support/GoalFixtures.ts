@@ -1,30 +1,7 @@
-import { record, stringField } from "./JsonRecord.ts";
 import type { GoalState } from "../../src/goal-model.ts";
+import type { Json } from "./JsonRecord.ts";
 
-type RecordValue = Record<string, unknown>;
-type SavedGoalEntry = {
-  id: string;
-  event: string;
-  state: RecordValue | null;
-};
-
-export function savedGoalEntries(entries: RecordValue[]): SavedGoalEntry[] {
-  return entries.flatMap((entry) => {
-    if (entry.type !== "custom" || entry.customType !== "killeros-goal")
-      return [];
-    const data = record(entry.data);
-    const state = data.state === null ? null : record(data.state);
-    return [
-      {
-        id: stringField(entry, "id"),
-        event: stringField(data, "event"),
-        state,
-      },
-    ];
-  });
-}
-
-export function providerBodyIncludes(body: RecordValue, text: string): boolean {
+export function providerBodyIncludes(body: Json, text: string): boolean {
   const raw = JSON.stringify(body);
   return raw.includes(text) || raw.includes(JSON.stringify(text).slice(1, -1));
 }

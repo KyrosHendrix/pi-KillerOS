@@ -1,14 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import { Effect, Schema } from "./effect.ts";
+import { Effect } from "./effect.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
-
-class SlashSuggestionsError extends Schema.TaggedError<SlashSuggestionsError>()(
-  "SlashSuggestionsError",
-  {
-    cause: Schema.Defect(),
-  },
-) {}
 
 export function registerAliases(pi: ExtensionAPI): void {
   pi.registerCommand("exit", {
@@ -37,11 +30,8 @@ interface SlashCommandToken {
 }
 
 export interface SlashCommandResolver {
-  clearFallbackCommands(): void;
   updateFallbackCommands(items: readonly AutocompleteItem[]): void;
-  getCommandCatalog(
-    baseSuggestions?: readonly AutocompleteItem[],
-  ): ReadonlyMap<string, CommandInfo>;
+  getCommandCatalog(): ReadonlyMap<string, CommandInfo>;
 }
 
 const BUILTIN_COMMANDS: ReadonlyArray<{ name: string; description: string }> = [
@@ -114,7 +104,6 @@ export function findSlashCommandTokens(line: string): SlashCommandToken[] {
   const tokens: SlashCommandToken[] = [];
   for (const match of line.matchAll(SLASH_COMMAND_TOKEN_PATTERN)) {
     const name = match[1];
-    if (name === undefined || match.index === undefined) continue;
     const start = match.index + (match[0].startsWith("/") ? 0 : 1);
     tokens.push({ name, start, end: start + name.length + 1 });
   }
@@ -137,9 +126,7 @@ export function createSlashCommandResolver(
   );
   let fallbackCommands = new Map<string, string | undefined>();
 
-  const getCommandCatalog = (
-    baseSuggestions: readonly AutocompleteItem[] = [],
-  ): ReadonlyMap<string, CommandInfo> => {
+  const getCommandCatalog = (): ReadonlyMap<string, CommandInfo> => {
     const commands = new Map<string, CommandInfo>();
     BUILTIN_COMMANDS.forEach((command) =>
       commands.set(command.name, {
@@ -169,20 +156,8 @@ export function createSlashCommandResolver(
       });
     }
 
-    const baseCommands =
-      baseSuggestions.length > 0
-        ? new Map(
-            baseSuggestions.map(
-              (item) =>
-                [
-                  commandNameFromAutocompleteItem(item),
-                  item.description,
-                ] as const,
-            ),
-          )
-        : fallbackCommands;
-    for (const [name, description] of baseCommands) {
-      if (name && !commands.has(name)) {
+    for (const [name, description] of fallbackCommands) {
+      if (!commands.has(name)) {
         commands.set(name, {
           name,
           description:
@@ -197,9 +172,6 @@ export function createSlashCommandResolver(
   };
 
   return {
-    clearFallbackCommands() {
-      fallbackCommands = new Map<string, string | undefined>();
-    },
     updateFallbackCommands(items) {
       fallbackCommands = new Map(
         items
@@ -239,7 +211,7 @@ export function registerSlashAutocomplete(
   const usage = new Map<string, number>();
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    resolver.clearFallbackCommands();
+    resolver.updateFallbackCommands([]);
     ctx.ui.addAutocompleteProvider((current) => ({
       triggerCharacters: ["/"],
       getSuggestions(lines, cursorLine, cursorCol, options) {
@@ -248,23 +220,14 @@ export function registerSlashAutocomplete(
             const line = lines[cursorLine] ?? "";
             const beforeCursor = line.slice(0, cursorCol);
             const prefixMatch = getSlashCommandPrefix(beforeCursor);
-            if (!prefixMatch)
-              return yield* Effect.tryPromise({
-                try: () =>
-                  current.getSuggestions(lines, cursorLine, cursorCol, options),
-                catch: (cause) => new SlashSuggestionsError({ cause }),
-              });
+            const baseSuggestions = yield* Effect.promise(() =>
+              current.getSuggestions(lines, cursorLine, cursorCol, options),
+            );
+            if (!prefixMatch) return baseSuggestions;
 
             const prefix = prefixMatch.prefix.toLowerCase();
-            const baseSuggestions = yield* Effect.tryPromise({
-              try: () =>
-                current.getSuggestions(lines, cursorLine, cursorCol, options),
-              catch: (cause) => new SlashSuggestionsError({ cause }),
-            });
             resolver.updateFallbackCommands(baseSuggestions?.items ?? []);
-            const commands = resolver.getCommandCatalog(
-              baseSuggestions?.items ?? [],
-            );
+            const commands = resolver.getCommandCatalog();
 
             const ranked = [...commands.values()]
               .map((command) => ({
@@ -298,11 +261,7 @@ export function registerSlashAutocomplete(
                 };
               }),
             };
-          }).pipe(
-            Effect.catchTag("SlashSuggestionsError", (error) =>
-              Effect.die(error.cause),
-            ),
-          ),
+          }),
         );
       },
       applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
@@ -310,7 +269,10 @@ export function registerSlashAutocomplete(
           "killerosCommand" in item && typeof item.killerosCommand === "string"
             ? item.killerosCommand
             : undefined;
-        if (!commandName)
+        const line = lines[cursorLine] ?? "";
+        const beforeCursor = line.slice(0, cursorCol);
+        const prefixMatch = getSlashCommandPrefix(beforeCursor);
+        if (!commandName || !prefixMatch)
           return current.applyCompletion(
             lines,
             cursorLine,
@@ -319,20 +281,9 @@ export function registerSlashAutocomplete(
             prefix,
           );
         usage.set(commandName, (usage.get(commandName) ?? 0) + 1);
-        const line = lines[cursorLine] ?? "";
-        const beforeCursor = line.slice(0, cursorCol);
         const afterCursor = line.slice(cursorCol);
-        const prefixMatch = getSlashCommandPrefix(beforeCursor);
-        if (!prefixMatch)
-          return current.applyCompletion(
-            lines,
-            cursorLine,
-            cursorCol,
-            item,
-            prefix,
-          );
-        const slashIndex = prefixMatch.slashIndex;
-        const newBefore = beforeCursor.slice(0, slashIndex) + item.value;
+        const newBefore =
+          beforeCursor.slice(0, prefixMatch.slashIndex) + item.value;
         const nextLines = [...lines];
         nextLines[cursorLine] = newBefore + afterCursor;
         return { lines: nextLines, cursorLine, cursorCol: newBefore.length };

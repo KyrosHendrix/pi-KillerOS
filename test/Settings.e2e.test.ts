@@ -206,6 +206,11 @@ const withWriters = (
       }),
   );
 
+const withThreshold = (enabled: boolean) => ({
+  ...saved,
+  autoCompaction: { enabled, percentRemaining: 70 },
+});
+
 test("Settings that start with a byte order mark can be read and saved", function* (t) {
   yield* run(t, { killeros }, function* (pi) {
     const file = path.join(pi.agent, "killeros.json");
@@ -215,10 +220,7 @@ test("Settings that start with a byte order mark can be read and saved", functio
         yield* wait(writer.save("70")),
         "Automatic compaction threshold: 70% remaining (on)",
       );
-      assert.deepEqual(settings(pi), {
-        ...saved,
-        autoCompaction: { enabled: true, percentRemaining: 70 },
-      });
+      assert.deepEqual(settings(pi), withThreshold(true));
     });
   });
 });
@@ -237,10 +239,7 @@ test("An exited settings writer does not leave the settings lock stuck", functio
         yield* wait(survivor.save("70")),
         "Automatic compaction threshold: 70% remaining (on)",
       );
-      assert.deepEqual(settings(pi), {
-        ...saved,
-        autoCompaction: { enabled: true, percentRemaining: 70 },
-      });
+      assert.deepEqual(settings(pi), withThreshold(true));
       assert.deepEqual(sidecars(pi), []);
     });
   });
@@ -264,10 +263,7 @@ test("A settings lock left by a crash does not block saving when another process
         JSON.stringify({ ...lock, pid: process.pid }),
       );
       yield* wait(survivor.save("70"));
-      assert.deepEqual(settings(pi), {
-        ...saved,
-        autoCompaction: { enabled: true, percentRemaining: 70 },
-      });
+      assert.deepEqual(settings(pi), withThreshold(true));
       assert.deepEqual(sidecars(pi), []);
     });
   });
@@ -299,10 +295,7 @@ for (const { name, content, age } of leftoverLocks)
       utimesSync(lockFile(pi), writtenAt, writtenAt);
       yield* withWriters(pi, [undefined], function* (writer) {
         yield* wait(writer.save("70"));
-        assert.deepEqual(settings(pi), {
-          ...saved,
-          autoCompaction: { enabled: true, percentRemaining: 70 },
-        });
+        assert.deepEqual(settings(pi), withThreshold(true));
         assert.deepEqual(sidecars(pi), []);
       });
     });
@@ -335,10 +328,7 @@ test("Settings writers recover after another process exits while recovering a de
         yield* crashing.kill();
         yield* wait(abandoned);
         yield* wait(Promise.all([first.save("off"), second.save("70")]));
-        assert.deepEqual(settings(pi), {
-          ...saved,
-          autoCompaction: { enabled: false, percentRemaining: 70 },
-        });
+        assert.deepEqual(settings(pi), withThreshold(false));
         assert.deepEqual(sidecars(pi), []);
       },
     );
@@ -404,10 +394,7 @@ test("Stale observers cannot remove a new settings lock", function* (t) {
           "Automatic compaction: off (threshold 70%)",
           "Automatic compaction threshold: 70% remaining (on)",
         ]);
-        assert.deepEqual(settings(pi), {
-          ...saved,
-          autoCompaction: { enabled: false, percentRemaining: 70 },
-        });
+        assert.deepEqual(settings(pi), withThreshold(false));
         assert.deepEqual(sidecars(pi), []);
       },
     );

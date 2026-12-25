@@ -4,9 +4,9 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Effect, Schema } from "./effect.ts";
+import { Effect } from "./effect.ts";
 import { errorMessage } from "./errors.ts";
-import { lastAssistantMessage, wasAborted } from "./pi-context.ts";
+import { lastAssistantMessage } from "./pi-context.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { createKillerosSettingsStore } from "./settings.ts";
 
@@ -19,34 +19,6 @@ export interface CompletionNotificationDependencies {
   store: NotificationPreferenceStore;
   ring(): void;
 }
-
-class CompletionSoundSelectError extends Schema.TaggedError<CompletionSoundSelectError>()(
-  "CompletionSoundSelectError",
-  {
-    cause: Schema.Defect(),
-  },
-) {}
-
-class CompletionSoundSaveError extends Schema.TaggedError<CompletionSoundSaveError>()(
-  "CompletionSoundSaveError",
-  {
-    cause: Schema.Defect(),
-  },
-) {}
-
-class CompletionSoundLoadError extends Schema.TaggedError<CompletionSoundLoadError>()(
-  "CompletionSoundLoadError",
-  {
-    cause: Schema.Defect(),
-  },
-) {}
-
-class CompletionSoundRingError extends Schema.TaggedError<CompletionSoundRingError>()(
-  "CompletionSoundRingError",
-  {
-    cause: Schema.Defect(),
-  },
-) {}
 
 const COMPLETION_BELL_GLYPH = "󰂚";
 
@@ -100,85 +72,44 @@ export function createCompletionNotifications(
     );
   };
 
-  const saveCompletionSound = Effect.fnUntraced(function* (
-    nextEnabled: boolean,
+  const attempt = <A>(
     ctx: ExtensionContext,
-  ): Effect.fn.Return<boolean> {
-    return yield* Effect.try({
-      try: () => {
-        runtime.store.save(nextEnabled);
-      },
-      catch: (cause) => new CompletionSoundSaveError({ cause }),
-    }).pipe(
-      Effect.as(true),
-      Effect.catchTag("CompletionSoundSaveError", (error) =>
+    failure: string,
+    fallback: A,
+    run: () => A,
+  ): Effect.Effect<A> =>
+    Effect.try({ try: run, catch: errorMessage }).pipe(
+      Effect.catch((message) =>
         Effect.sync(() => {
-          ctx.ui.notify(
-            `Completion sound setting could not be saved: ${errorMessage(error.cause)}`,
-            "error",
-          );
-        }).pipe(Effect.as(false)),
-      ),
-    );
-  });
-
-  const loadCompletionSound = Effect.fnUntraced(function* (
-    ctx: ExtensionContext,
-  ): Effect.fn.Return<boolean> {
-    return yield* Effect.try({
-      try: () => runtime.store.load(),
-      catch: (cause) => new CompletionSoundLoadError({ cause }),
-    }).pipe(
-      Effect.catchTag("CompletionSoundLoadError", (error) =>
-        Effect.sync(() => {
-          ctx.ui.notify(
-            `Completion sound settings could not be read: ${errorMessage(error.cause)}`,
-            "error",
-          );
-        }).pipe(Effect.as(false)),
-      ),
-    );
-  });
-
-  const ringCompletionSound = Effect.fnUntraced(function* (
-    ctx: ExtensionContext,
-  ): Effect.fn.Return<void> {
-    yield* Effect.try({
-      try: () => {
-        runtime.ring();
-      },
-      catch: (cause) => new CompletionSoundRingError({ cause }),
-    }).pipe(
-      Effect.catchTag("CompletionSoundRingError", (error) =>
-        Effect.sync(() => {
-          ctx.ui.notify(
-            `Completion sound failed: ${errorMessage(error.cause)}`,
-            "error",
-          );
+          ctx.ui.notify(`${failure}: ${message}`, "error");
+          return fallback;
         }),
       ),
     );
-  });
 
   const notificationCommand = Effect.fn("notifications.notificationCommand")(
-    function* (
-      ctx: ExtensionContext,
-    ): Effect.fn.Return<void, CompletionSoundSelectError> {
+    function* (ctx: ExtensionContext): Effect.fn.Return<void> {
       if (ctx.mode !== "tui") {
         ctx.ui.notify("/notification requires TUI mode", "error");
         return;
       }
-      const selected = yield* Effect.tryPromise({
-        try: () =>
-          ctx.ui.select("Completion sound", [
-            enabled ? "On ← current" : "On",
-            enabled ? "Off" : "Off ← current",
-          ]),
-        catch: (cause) => new CompletionSoundSelectError({ cause }),
-      });
+      const selected = yield* Effect.promise(() =>
+        ctx.ui.select("Completion sound", [
+          enabled ? "On ← current" : "On",
+          enabled ? "Off" : "Off ← current",
+        ]),
+      );
       if (!selected) return;
       const nextEnabled = selected.startsWith("On");
-      const saved = yield* saveCompletionSound(nextEnabled, ctx);
+      const saved = yield* attempt(
+        ctx,
+        "Completion sound setting could not be saved",
+        false,
+        () => {
+          runtime.store.save(nextEnabled);
+          return true;
+        },
+      );
       if (!saved) return;
       enabled = nextEnabled;
       applyTitle(ctx);
@@ -192,21 +123,19 @@ export function createCompletionNotifications(
     requestPending = false;
     lastStopReason = undefined;
     if (ctx.mode !== "tui") return;
-    enabled = yield* loadCompletionSound(ctx);
+    enabled = yield* attempt(
+      ctx,
+      "Completion sound settings could not be read",
+      false,
+      () => runtime.store.load(),
+    );
     applyTitle(ctx);
   });
 
   const register = (): void => {
     pi.registerCommand("notification", {
       description: "Configure the completion sound",
-      handler: (_args, ctx) =>
-        Effect.runPromise(
-          notificationCommand(ctx).pipe(
-            Effect.catchTag("CompletionSoundSelectError", (error) =>
-              Effect.die(error.cause),
-            ),
-          ),
-        ),
+      handler: (_args, ctx) => Effect.runPromise(notificationCommand(ctx)),
     });
 
     pi.on("session_start", (_event, ctx) => {
@@ -232,9 +161,10 @@ export function createCompletionNotifications(
           if (!requestPending || ctx.mode !== "tui") return;
           if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
           requestPending = false;
-          if (!enabled || wasAborted(event) || lastStopReason === "aborted")
-            return;
-          yield* ringCompletionSound(ctx);
+          if (!enabled || event.aborted || lastStopReason === "aborted") return;
+          yield* attempt(ctx, "Completion sound failed", undefined, () =>
+            runtime.ring(),
+          );
         }),
       );
     });
