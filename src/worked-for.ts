@@ -172,10 +172,13 @@ function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
     let total = 0;
     for (const entry of ctx.sessionManager.getEntries()) {
       const tokens = entryUsage(entry)?.totalTokens;
-      if (Predicate.isNumber(tokens) && Number.isFinite(tokens) && tokens > 0)
-        total += tokens;
+      if (Predicate.isNumber(tokens) && Number.isFinite(tokens) && tokens > 0) {
+        const whole = Math.floor(tokens);
+        if (!Number.isSafeInteger(whole)) continue;
+        total += whole;
+      }
     }
-    return total;
+    return Number.isSafeInteger(total) ? total : undefined;
   });
 }
 
@@ -510,7 +513,7 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
           return;
         const data: WorkedForEntryDataV4 = {
           version: 4,
-          milliseconds: Math.max(0, settledAt - settled.startedAt),
+          milliseconds: Math.max(0, Math.round(settledAt - settled.startedAt)),
           outcome,
           tokens:
             settled.startedTokens === undefined || settledTokens === undefined
