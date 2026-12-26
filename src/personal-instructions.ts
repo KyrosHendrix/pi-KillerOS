@@ -18,12 +18,22 @@ const PERSONAL_INSTRUCTIONS_LIMIT = 32 * 1024;
 interface UnlinkedFileContent {
   readonly text: string;
   readonly truncated: boolean;
+  readonly utf16: boolean;
 }
 
 type InstructionsCache = Map<
   string,
   { readonly stamp: string; readonly content: UnlinkedFileContent }
 >;
+
+function isUtf16Bytes(bytes: Buffer): boolean {
+  return (
+    (bytes.length >= 2 &&
+      ((bytes[0] === 0xff && bytes[1] === 0xfe) ||
+        (bytes[0] === 0xfe && bytes[1] === 0xff))) ||
+    bytes.includes(0)
+  );
+}
 
 const readContentEffect = Effect.fnUntraced(function* (
   cache: InstructionsCache,
@@ -45,19 +55,24 @@ const readContentEffect = Effect.fnUntraced(function* (
   const content: UnlinkedFileContent = {
     text: new StringDecoder("utf8").write(file.content),
     truncated: file.truncated,
+    utf16: isUtf16Bytes(file.content),
   };
   if (stamp !== undefined && (yield* readStamp) === stamp)
     cache.set(filePath, { stamp, content });
   return content;
 });
 
-const readLocalTextEffect = Effect.fnUntraced(
+const readLocalFileEffect = Effect.fnUntraced(
   function* (cache: InstructionsCache, filePath: string) {
-    const { text, truncated } = yield* readContentEffect(cache, filePath);
-    if (!text.trim()) return undefined;
-    return truncated
-      ? `${text}\n\n[Personal instructions truncated by KillerOS]`
-      : text;
+    const file = yield* readContentEffect(cache, filePath);
+    if (file.utf16) return { utf16: true as const };
+    if (!file.text.trim()) return undefined;
+    return {
+      utf16: false as const,
+      text: file.truncated
+        ? `${file.text}\n\n[Personal instructions truncated by KillerOS]`
+        : file.text,
+    };
   },
   Effect.catchCause(() => Effect.succeed(undefined)),
 );
@@ -103,9 +118,9 @@ const readImportedTextEffect = Effect.fnUntraced(
 
     const file = yield* readContentEffect(cache, requestedPath);
     const text = file.text.replace(/^\uFEFF/u, "");
-    return !file.truncated &&
+    return !file.utf16 &&
+      !file.truncated &&
       text.trim() &&
-      !text.includes("\0") &&
       !containsLikelySecret(text)
       ? text
       : undefined;
@@ -117,18 +132,18 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
   cache: InstructionsCache,
   cwd: string,
 ): Effect.fn.Return<{ prompt?: string; warning?: string }> {
-  const local = yield* readLocalTextEffect(
+  const local = yield* readLocalFileEffect(
     cache,
     path.join(cwd, PERSONAL_INSTRUCTIONS_FILE),
   );
   if (!local) return {};
-  if (local.includes("\0"))
+  if (local.utf16)
     return {
       warning: `Personal instructions were not loaded from ${PERSONAL_INSTRUCTIONS_FILE}. Save it as UTF-8 text.`,
     };
 
-  const importMatch = local.trim().match(/^@(.+)$/u);
-  let content = local;
+  const importMatch = local.text.trim().match(/^@(.+)$/u);
+  let content = local.text;
   if (importMatch) {
     const requestedPath = (importMatch[1] ?? "").trim();
     const importedPath =

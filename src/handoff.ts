@@ -401,7 +401,8 @@ function contextReserveProblem(
     !usage ||
     usage.tokens === null ||
     !Number.isFinite(usage.tokens) ||
-    !Number.isFinite(usage.contextWindow)
+    !Number.isFinite(usage.contextWindow) ||
+    usage.contextWindow <= 0
   )
     return undefined;
   const remaining = usage.contextWindow - Math.max(0, usage.tokens);
@@ -540,12 +541,18 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
           try: () =>
             ctx.ui.custom<HandoffGenerationResult>(
               (tui, theme, _keybindings, done) => {
+                let settled = false;
+                const finish = (result: HandoffGenerationResult): void => {
+                  if (settled) return;
+                  settled = true;
+                  done(result);
+                };
                 const loader = new BorderedLoader(
                   tui,
                   theme,
                   "Generating handoff...",
                 );
-                loader.onAbort = () => done({ kind: "cancelled" });
+                loader.onAbort = () => finish({ kind: "cancelled" });
                 Effect.runFork(
                   generateHandoffSummaryEffect(ctx, conversation, focus, {
                     maxTokens,
@@ -553,11 +560,11 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
                     sourceGoal,
                   }).pipe(
                     Effect.tap((summary) =>
-                      Effect.sync(() => done({ kind: "summary", summary })),
+                      Effect.sync(() => finish({ kind: "summary", summary })),
                     ),
                     Effect.catchCause((cause) =>
                       Effect.sync(() =>
-                        done({
+                        finish({
                           kind: "error",
                           error: Cause.squash(cause),
                         }),

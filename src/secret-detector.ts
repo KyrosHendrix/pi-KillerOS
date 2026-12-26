@@ -1,3 +1,5 @@
+const MASKED_TOKEN_VALUE = String.raw`(?:["'\x60]{0,2}(?:$|[\s;,)])|["'\x60]?(?:\*+|•+|\.{3,}|…+|[[(]?redacted[\])]?|%\w+%|\$\{\w+\}|<[^<>\s"'\x60;]+>|\{[^{}\s"'\x60;]+\})["'\x60]{0,2}(?:$|[\s;,)]))`;
+
 const TOKEN_PATTERNS = [
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/u,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/u,
@@ -17,8 +19,14 @@ const TOKEN_PATTERNS = [
   /\bxapp-\d-[A-Z0-9]+-\d+-[A-Za-z0-9]{24}/u,
   /(?<![A-Za-z0-9_-])(?:ghs_\d+_)?eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16}/u,
   /\bBearer[\t ]+(?![A-Z][A-Z\d]*_[A-Z\d_]*(?!\w))(?=[A-Za-z_~+-]*\d)[A-Za-z0-9_~+-]{20}/u,
-  /:_(?:authToken|auth|password)[\t ]*=[\t ]*(?!["'\x60]*(?:$|[\s;,)]|\$|\*|<|\{|%\w+%|[[(]?redacted|\.{3}|…|•))["']?[^\s"'\x60;]/imu,
-  /;[\t ]?(?:password|pwd|accountkey|sharedaccesskey)=(?!["'\x60]*(?:$|[\s;,)]|\$|\*|<|\{|%\w+%|[[(]?redacted|\.{3}|…|•))["']?[^\s"'\x60;]/imu,
+  new RegExp(
+    String.raw`:_(?:authToken|auth|password)[\t ]*=[\t ]*(?!${MASKED_TOKEN_VALUE})["']?[^\s"'\x60;]`,
+    "imu",
+  ),
+  new RegExp(
+    String.raw`;[\t ]?(?:password|pwd|accountkey|sharedaccesskey)=(?!${MASKED_TOKEN_VALUE})["']?[^\s"'\x60;]`,
+    "imu",
+  ),
   /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:(?!(?:\*+|\[?redacted\]?|%\w+%|\$\{\w+\}|<[^<>\s@]+>)@)[^/\s@]+@/iu,
 ] as const;
 
@@ -33,12 +41,16 @@ const SET_ENVIRONMENT_PATTERN =
   /SetEnvironmentVariable\([\t ]*\\*["'](?<key>\w+)\\*["'][\t ]*,[\t ]*(?:(?<escape>\\*)"(?!\k<escape>"|\$[\w:{}]+\\*")(?<double>[^"\r\n]+)|'(?<single>(?:''|[^'\r\n])+)')/gu;
 const COMMAND_START = String.raw`(?:^|[\x60"'&|(;>]|\/[ck][\t ])[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?\x60?(?:@|call[\t ]+)?`;
 const REFERENCE_VALUE = String.raw`(?!(?:%[^%\s]+%|%~?\w|![^!\s]+!|\$[\w:{}]+|<[^<>\r\n]+>|true|false)(?:$|[\s"'\x60&|\\]))`;
+const CMD_QUOTED_SET_PATTERN = new RegExp(
+  String.raw`\bset(?<=${COMMAND_START}set)[\t ]+(?<escape>\\*)"(?<key>\w+)=(?!\k<escape>")${REFERENCE_VALUE}(?<double>[^"\r\n]+)`,
+  "gimu",
+);
 const CMD_SET_PATTERN = new RegExp(
-  String.raw`\bset(?<=${COMMAND_START}set)[\t ]+\\*"?(?<key>\w+)=\\*"?${REFERENCE_VALUE}(?<bare>[^\s"\x60&|]+)`,
+  String.raw`\bset(?<=${COMMAND_START}set)[\t ]+(?<key>\w+)=(?:(?<escape>\\*)"(?!\k<escape>"|[\s,}\])]|$)${REFERENCE_VALUE}(?<double>[^"\r\n]+)|(?!\\*")${REFERENCE_VALUE}(?<bare>[^\s"\x60&|]+))`,
   "gimu",
 );
 const CMD_SETX_PATTERN = new RegExp(
-  String.raw`\bsetx(?<=${COMMAND_START}setx)(?:\.exe)?[\t ]+(?:\/m[\t ]+)?\\*"?(?<key>\w+)\\*"?[\t ]+(?:(?<escape>\\*)"${REFERENCE_VALUE}(?<double>[^"\r\n]+)|'${REFERENCE_VALUE}(?<single>[^'\r\n]+)'|${REFERENCE_VALUE}(?<bare>[^\s"'\x60&|<>]+)(?=["\x60&|]|[\t ]*(?:$|[\r&|;<>#]|\d>|\/m\b)))`,
+  String.raw`\bsetx(?<=${COMMAND_START}setx)(?:\.exe)?[\t ]+(?:\/m[\t ]+)?\\*"?(?<key>\w+)\\*"?[\t ]+(?:(?<escape>\\*)"(?!\k<escape>")${REFERENCE_VALUE}(?<double>[^"\r\n]+)|'${REFERENCE_VALUE}(?<single>[^'\r\n]+)'|(?!\\*")${REFERENCE_VALUE}(?<bare>[^\s"'\x60&|<>]+)(?=["\x60&|]|[\t ]*(?:$|[\r&|;<>#]|\d>|\/m\b)))`,
   "gimu",
 );
 const ASSIGNMENT_PATTERNS = [
@@ -46,6 +58,7 @@ const ASSIGNMENT_PATTERNS = [
   JSON_FIELD_PATTERN,
   POWERSHELL_ASSIGNMENT_PATTERN,
   SET_ENVIRONMENT_PATTERN,
+  CMD_QUOTED_SET_PATTERN,
   CMD_SET_PATTERN,
   CMD_SETX_PATTERN,
 ] as const;

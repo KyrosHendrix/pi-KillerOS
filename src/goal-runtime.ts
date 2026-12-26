@@ -954,6 +954,7 @@ const beforeAgentStartEffect = Effect.fnUntraced(function* (
     return;
   }
   if (current.status === "blocked") {
+    if (startsFromContinuation(event)) return;
     runtime.blockedCompletion ??= {
       kind: "eligible",
       state: current,

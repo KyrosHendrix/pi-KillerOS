@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import * as Effect from "effect/Effect";
-import { parseGoalState } from "../src/goal-state.ts";
+import {
+  checkpointWithoutManualRecovery,
+  parseGoalState,
+  pauseGoalState,
+} from "../src/goal-state.ts";
 import { test, wait } from "./support/EffectTest.ts";
 import { goalState } from "./support/GoalFixtures.ts";
 import { has, record, records, type Json } from "./support/JsonRecord.ts";
@@ -750,3 +754,42 @@ test("an edit during a turn completes the new objective with the file it names",
     });
   });
 }, 120_000);
+
+test("pauseGoalState refreshes updatedAt and checkpointWithoutManualRecovery resets held turn state", () => {
+  const decision = {
+    turn: 1,
+    kind: "continue" as const,
+    evidence: "First turn checked",
+    nextAction: "Run the second turn",
+  };
+  const active = parseGoalState({
+    ...goalState("active", 1),
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    activeStartedAt: 1_000,
+    turnPhase: "authorized",
+    turnDecision: decision,
+    lastDecision: decision,
+  });
+  assert.ok(active);
+  const paused = pauseGoalState(
+    active,
+    "paused for compaction",
+    5_000,
+    "manual-compaction",
+  );
+  if (paused.status !== "paused") assert.fail("Expected paused goal state");
+  assert.equal(paused.updatedAt, 5_000);
+  assert.equal(paused.resumeAfterManualCompaction, true);
+  assert.equal(paused.turnPhase, "authorized");
+  assert.deepEqual(paused.turnDecision, decision);
+
+  const cleared = checkpointWithoutManualRecovery(paused, 9_000);
+  if (cleared.status !== "paused") assert.fail("Expected paused goal state");
+  assert.equal(cleared.updatedAt, 9_000);
+  assert.equal(cleared.turnPhase, "ready");
+  assert.equal(cleared.turnDecision, undefined);
+  assert.equal(cleared.resumeAfterManualCompaction, undefined);
+  assert.deepEqual(cleared.lastDecision, decision);
+  assert.deepEqual(parseGoalState(cleared), cleared);
+});
