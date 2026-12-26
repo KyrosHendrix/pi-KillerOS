@@ -338,6 +338,7 @@ const pauseGoalCommandEffect = Effect.fnUntraced(function* (
       persistGoalStateEffect(pi, runtime, "pause", checkpoint),
     );
     if (Result.isSuccess(persisted)) {
+      runtime.automaticCompaction = undefined;
       ctx.ui.notify(
         "Goal pause saved. Goal remains paused. Automatic compaction recovery is off.",
         "info",
