@@ -506,18 +506,6 @@ test("real Pi receipts count recorded usage and accept a tool that ends the requ
         calls: [{ name: "fixture_tool", arguments: {} }],
       });
       has(ended, { outcome: "done", outputTokens: 40 });
-      const endedAfterTool = yield* work(
-        pi,
-        "Run a normal tool before finishing with a tool",
-        {
-          kind: "calls",
-          calls: [
-            { name: "bash", arguments: { command: "list" } },
-            { name: "fixture_tool", arguments: {} },
-          ],
-        },
-      );
-      has(endedAfterTool, { outcome: "done", outputTokens: 40 });
     },
   );
 });

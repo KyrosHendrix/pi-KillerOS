@@ -452,13 +452,11 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     if (ctx.mode !== "tui" || !active || event.parentToolCallId !== undefined)
       return;
     const result: unknown = event.result;
-    if (event.isError) active.endedByTool = false;
-    else if (
+    const terminates =
+      !event.isError &&
       Predicate.hasProperty(result, "terminate") &&
-      result.terminate === true &&
-      active.endedByTool !== false
-    )
-      active.endedByTool = true;
+      result.terminate === true;
+    active.endedByTool = terminates && active.endedByTool !== false;
   });
 
   pi.on("tool_result", (event: ToolResultEvent, ctx) => {
