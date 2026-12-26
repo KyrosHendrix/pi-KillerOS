@@ -48,7 +48,7 @@ export const moduleTests: Readonly<Record<string, readonly string[]>> = {
   "display.ts": ["test/Display.test.ts"],
   "effect.ts": ["test/runtime-startup.e2e.test.ts"],
   "errors.ts": [],
-  "file-identity.ts": [],
+  "file-identity.ts": ["test/FileIdentity.test.ts"],
   "footer.ts": ["test/Footer.e2e.test.ts"],
   "goal-command.ts": [
     "test/Goals.e2e.test.ts",
