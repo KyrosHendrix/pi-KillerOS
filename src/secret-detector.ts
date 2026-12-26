@@ -4,6 +4,7 @@ const TOKEN_PATTERNS = [
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/u,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/u,
   /\bAIza[0-9A-Za-z_-]{35}\b/u,
+  /\bya29\.[A-Za-z0-9_-]{20}/u,
   /\bGOCSPX-[A-Za-z0-9_-]{28}/u,
   /\bgh[opurs]_[A-Za-z0-9]{36}/u,
   /\bgithub_pat_[A-Za-z0-9_]{20}/u,
@@ -17,6 +18,8 @@ const TOKEN_PATTERNS = [
   /\bdo[oprs]_v1_[a-f0-9]{64}/u,
   /\bxox[baprs]-[A-Za-z0-9-]{10}/u,
   /\bxapp-\d-[A-Z0-9]+-\d+-[A-Za-z0-9]{24}/u,
+  /\bhttps:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{8,}\/B[A-Z0-9]{8,}\/[A-Za-z0-9]{20,}\b/u,
+  /\bhttps:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d{17,20}\/[A-Za-z0-9_-]{60,}\b/u,
   /(?<![A-Za-z0-9_-])(?:ghs_\d+_)?eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16}/u,
   /\bBearer[\t ]+(?![A-Z][A-Z\d]*_[A-Z\d_]*(?!\w))(?=[A-Za-z_~+-]*\d)[A-Za-z0-9_~+-]{20}/u,
   new RegExp(
