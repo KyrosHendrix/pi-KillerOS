@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Predicate } from "./effect.ts";
+import { Effect, Option, Predicate } from "./effect.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export function hasErrorCode(error: unknown, code: string): boolean {
@@ -9,8 +9,19 @@ export function hasErrorCode(error: unknown, code: string): boolean {
 }
 
 export function errorMessage(error: unknown): string {
-  return safeTerminalText(
-    error instanceof Error ? error.message : String(error),
+  return Option.getOrElse(
+    Effect.runSync(
+      Effect.option(
+        Effect.try({
+          try: () =>
+            safeTerminalText(
+              error instanceof Error ? error.message : String(error),
+            ),
+          catch: () => undefined,
+        }),
+      ),
+    ),
+    () => "Unknown error",
   );
 }
 
