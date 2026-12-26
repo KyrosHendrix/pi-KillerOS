@@ -755,6 +755,32 @@ test("an edit during a turn completes the new objective with the file it names",
   });
 }, 120_000);
 
+test("a pause and resume while an edit waits drop the stale edit and release its hold", function* (t) {
+  yield* run(t, { settings, holdAtAgentEnd: true }, function* (pi) {
+    pi.provider.enqueue(advance("First step passed"), done);
+    const before = yield* pi.prompt("/goal Original objective");
+    yield* pi.event("held", { token: "agent-end" });
+    const editing = pi.background("prompt", {
+      message: "/goal edit Stale objective",
+    });
+    has(yield* pi.command("get_state"), { isStreaming: true });
+    const pausing = pi.background("prompt", { message: "/goal pause" });
+    yield* pi.command("get_state");
+    pi.provider.enqueue(complete("Finished original objective"), done);
+    yield* pi.prompt("/goal resume");
+    pi.release("agent-end");
+    assert.equal(yield* wait(editing), undefined);
+    assert.equal(yield* wait(pausing), undefined);
+    yield* pi.settled(before, 2);
+    assert.ok(!pi.goalEvents().includes("edit"));
+    has(pi.goal(), {
+      status: "complete",
+      objective: "Original objective",
+      turns: 2,
+    });
+  });
+});
+
 test("pauseGoalState refreshes updatedAt and checkpointWithoutManualRecovery resets held turn state", () => {
   const decision = {
     turn: 1,
