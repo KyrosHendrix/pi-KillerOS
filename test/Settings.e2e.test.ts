@@ -25,7 +25,7 @@ import {
   type ScenarioPi,
 } from "./support/ScenarioPi.ts";
 
-type Gate = "link" | "read" | "recover" | "observe";
+type Gate = "link" | "read" | "recover" | "observe" | "rename-busy";
 const run = scenarioRunner("killeros-settings-");
 const saved = { futureSetting: { retained: true }, completionSound: false };
 const autoCompaction = { enabled: true, percentRemaining: 40 };
@@ -80,6 +80,17 @@ const gates = {
       }
     };
   },
+  "rename-busy": () => {
+    let failures = 0;
+    fs.renameSync = (from, to) => {
+      if (typeof to === "string" && same(to, settings) && failures < 2) {
+        failures += 1;
+        if (failures === 2) publish("retried", { count: failures });
+        throw Object.assign(new Error("busy"), { code: "EPERM" });
+      }
+      return renameSync(from, to);
+    };
+  },
 };
 gates[${JSON.stringify(gate)}]();
 syncBuiltinESMExports();
@@ -127,7 +138,7 @@ class Writer {
     writeFileSync(path.join(this.folder, "release"), "");
   }
 
-  report(name: "held" | "probed"): Effect.Effect<Json> {
+  report(name: "held" | "probed" | "retried"): Effect.Effect<Json> {
     const file = path.join(this.folder, name);
     return Effect.gen({ self: this }, function* () {
       const deadline = Date.now() + 60_000;
@@ -398,5 +409,23 @@ test("Stale observers cannot remove a new settings lock", function* (t) {
         assert.deepEqual(sidecars(pi), []);
       },
     );
+  });
+});
+
+test("Settings save retries transient Windows rename busy errors", function* (t) {
+  yield* run(t, { killeros }, function* (pi) {
+    yield* withWriters(pi, ["rename-busy"], function* (writer) {
+      const saving = writer.save("70");
+      has(yield* writer.report("retried"), { count: 2 });
+      assert.equal(
+        yield* wait(saving),
+        "Automatic compaction threshold: 70% remaining (on)",
+      );
+      assert.deepEqual(settings(pi), {
+        ...saved,
+        autoCompaction: { enabled: true, percentRemaining: 70 },
+      });
+      assert.deepEqual(sidecars(pi), []);
+    });
   });
 });
