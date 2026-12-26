@@ -106,8 +106,11 @@ export function formatContextProgress(
 
 function sumSessionCost(ctx: ExtensionContext): number {
   let total = 0;
-  for (const entry of ctx.sessionManager.getEntries())
-    total += entryUsage(entry)?.cost.total ?? 0;
+  for (const entry of ctx.sessionManager.getEntries()) {
+    const cost = entryUsage(entry)?.cost?.total;
+    if (typeof cost === "number" && Number.isFinite(cost) && cost > 0)
+      total += cost;
+  }
   return total;
 }
 
@@ -153,7 +156,7 @@ function formatModel(
 
 function compactDirectory(cwd: string): string {
   if (cwd === "~" || cwd === "/" || /^[A-Za-z]:[\\/]?$/u.test(cwd)) return cwd;
-  const normalized = cwd.replace(/\\/gu, "/").replace(/\/$/u, "");
+  const normalized = cwd.replace(/\\/gu, "/").replace(/\/+$/u, "");
   const finalSegment = normalized.split("/").at(-1);
   return finalSegment ? `…/${finalSegment}` : cwd;
 }

@@ -152,6 +152,19 @@ test("Footer preserves cost, context, goal, and priority information across widt
         session.appendCompaction("Seeded", firstUser, 1, {}, false, usage(3));
         session.branchWithSummary(firstUser, "Seeded", {}, false, usage(4));
         session.appendUsage("subagent", "compaction", "local", usage(5));
+        session.appendUsage(
+          "subagent",
+          "compaction",
+          "local",
+          usage(Number.NaN),
+        );
+        session.appendUsage(
+          "subagent",
+          "compaction",
+          "local",
+          usage(Number.POSITIVE_INFINITY),
+        );
+        session.appendUsage("subagent", "compaction", "local", usage(-5));
         session.appendCustomEntry("killeros-goal", {
           version: 1,
           event: "set",
