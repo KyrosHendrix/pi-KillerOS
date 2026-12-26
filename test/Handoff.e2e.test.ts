@@ -287,6 +287,7 @@ test("handoff derives short safe names and strips terminal controls", function* 
         "Continue the release verification work after the new session",
       ],
       [Objective, "", Objective],
+      [Objective, "Fix login\n\nCheck tests", "Fix login Check tests"],
       ["Recover \x1b[31mrelease\x1b[0m\u0001 verification", "", Objective],
     ] as const) {
       yield* pi.switchTo(pi.addSession("naming").file);
