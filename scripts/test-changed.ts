@@ -87,7 +87,7 @@ export const moduleTests: Readonly<Record<string, readonly string[]>> = {
   "index.ts": [],
   "notifications.ts": ["test/Notifications.e2e.test.ts"],
   "personal-instructions.ts": ["test/PersonalInstructions.e2e.test.ts"],
-  "pi-context.ts": [],
+  "pi-context.ts": ["test/PiContext.test.ts"],
   "safe-terminal-text.ts": ["test/SafeTerminalText.test.ts"],
   "secret-detector.ts": [
     "test/Handoff.e2e.test.ts",
