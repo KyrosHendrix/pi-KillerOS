@@ -4,9 +4,11 @@ import path from "node:path";
 import * as Effect from "effect/Effect";
 import {
   checkpointWithoutManualRecovery,
+  createNewGoalState,
   parseGoalState,
   pauseGoalState,
 } from "../src/goal-state.ts";
+import { goalTokensUsed, sumBranchTokens } from "../src/goal-runtime.ts";
 import { test, wait } from "./support/EffectTest.ts";
 import { goalState } from "./support/GoalFixtures.ts";
 import { has, record, records, type Json } from "./support/JsonRecord.ts";
@@ -792,4 +794,86 @@ test("pauseGoalState refreshes updatedAt and checkpointWithoutManualRecovery res
   assert.equal(cleared.resumeAfterManualCompaction, undefined);
   assert.deepEqual(cleared.lastDecision, decision);
   assert.deepEqual(parseGoalState(cleared), cleared);
+});
+
+test("goal baseline and usage counters ignore malformed totalTokens values", () => {
+  const mkUsage = (totalTokens: number) => ({
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  });
+  const baseEntries = [
+    {
+      type: "usage" as const,
+      id: "u-bad-nan",
+      parentId: null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      usage: mkUsage(Number.NaN),
+    },
+    {
+      type: "compaction" as const,
+      id: "c-bad-neg",
+      parentId: "u-bad-nan",
+      timestamp: "2026-01-01T00:00:01.000Z",
+      summary: "sum",
+      firstKeptEntryId: "u-bad-nan",
+      tokensBefore: 100,
+      usage: mkUsage(-50),
+    },
+    {
+      type: "compaction" as const,
+      id: "c-bad-inf",
+      parentId: "c-bad-neg",
+      timestamp: "2026-01-01T00:00:02.000Z",
+      summary: "sum",
+      firstKeptEntryId: "c-bad-neg",
+      tokensBefore: 100,
+      usage: mkUsage(Number.POSITIVE_INFINITY),
+    },
+    {
+      type: "compaction" as const,
+      id: "c-bad-unsafe",
+      parentId: "c-bad-inf",
+      timestamp: "2026-01-01T00:00:03.000Z",
+      summary: "sum",
+      firstKeptEntryId: "c-bad-inf",
+      tokensBefore: 100,
+      usage: mkUsage(1e30),
+    },
+    {
+      type: "compaction" as const,
+      id: "c-frac",
+      parentId: "c-bad-unsafe",
+      timestamp: "2026-01-01T00:00:04.000Z",
+      summary: "sum",
+      firstKeptEntryId: "c-bad-unsafe",
+      tokensBefore: 100,
+      usage: mkUsage(12.9),
+    },
+    {
+      type: "compaction" as const,
+      id: "c-ok",
+      parentId: "c-frac",
+      timestamp: "2026-01-01T00:00:05.000Z",
+      summary: "sum",
+      firstKeptEntryId: "c-frac",
+      tokensBefore: 100,
+      usage: mkUsage(100),
+    },
+  ];
+  const ctx = {
+    sessionManager: {
+      getBranch: () => baseEntries,
+      getLeafEntry: () => baseEntries.at(-1),
+      getEntry: (id: string) => baseEntries.find((entry) => entry.id === id),
+    },
+  } as Parameters<typeof sumBranchTokens>[0];
+  const baseline = sumBranchTokens(ctx);
+  assert.equal(baseline, 112);
+  const created = createNewGoalState("Safe tokens", baseline, 1_000);
+  assert.deepEqual(parseGoalState(created), created);
+  assert.equal(goalTokensUsed(ctx, created), 0);
 });

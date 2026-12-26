@@ -186,8 +186,16 @@ interface GoalTokenCount {
 
 const tokenCounts = new WeakMap<SessionEntry, GoalTokenCount>();
 
+function validEntryTokens(entry: SessionEntry): number {
+  const tokens = entryUsage(entry)?.totalTokens;
+  if (!Predicate.isNumber(tokens) || !Number.isFinite(tokens) || tokens <= 0)
+    return 0;
+  const whole = Math.floor(tokens);
+  return Number.isSafeInteger(whole) ? whole : 0;
+}
+
 function branchEntryTokens(entry: SessionEntry): number {
-  return entry.type === "usage" ? 0 : (entryUsage(entry)?.totalTokens ?? 0);
+  return entry.type === "usage" ? 0 : validEntryTokens(entry);
 }
 
 function isGoalUsage(
@@ -228,7 +236,7 @@ function countEntryTokens(
   const goalOwned = startsRequest
     ? saved !== undefined && isGoalTurnOpen(saved)
     : count.goalOwned;
-  const tokens = entryUsage(entry)?.totalTokens ?? 0;
+  const tokens = validEntryTokens(entry);
   return {
     ...count,
     goalOwned,
