@@ -457,6 +457,7 @@ export function pauseGoalState(
 ): GoalState {
   return omitUndefined({
     ...stoppedGoalFields(current, now),
+    updatedAt: now,
     ...pausedGoalFields(current, result, hold),
     blockerAudit: current.blockerAudit,
   });
@@ -466,8 +467,17 @@ export function checkpointWithoutManualRecovery(
   current: Extract<GoalState, { status: "paused" }>,
   now: number,
 ): GoalState {
-  const { resumeAfterManualCompaction: _resume, ...paused } = current;
-  return { ...paused, revision: nextRevision(current), updatedAt: now };
+  const {
+    resumeAfterManualCompaction: _resume,
+    turnDecision: _decision,
+    ...paused
+  } = current;
+  return {
+    ...paused,
+    turnPhase: "ready",
+    revision: nextRevision(current),
+    updatedAt: now,
+  };
 }
 
 export function recordGoalDecision(

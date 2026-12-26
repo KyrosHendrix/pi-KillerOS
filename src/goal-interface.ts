@@ -457,8 +457,9 @@ export function registerGoalInterface(
       );
     },
     renderCall(args, theme) {
+      const status = typeof args.status === "string" ? args.status : "";
       return new Text(
-        `${theme.fg("toolTitle", theme.bold("goal "))}${theme.fg("muted", safeTerminalText(args.status))}`,
+        `${theme.fg("toolTitle", theme.bold("goal "))}${theme.fg("muted", safeTerminalText(status))}`,
         0,
         0,
       );
