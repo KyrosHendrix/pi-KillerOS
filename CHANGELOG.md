@@ -41,8 +41,10 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS shows a warning and skips the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
 - Security: `/handoff` now also stops when the summary sets a password or key with PowerShell, `set` or `setx`, or contains a connection URL with a password but no username.
 - Security: `/handoff` and imported personal instructions now also recognize the new GitHub app tokens, sign-in tokens sent as `Bearer`, npm registry logins, database and Azure connection strings, and keys from Google, Hugging Face, PyPI, SendGrid, DigitalOcean, Slack apps and Stripe. Keys longer than 255 characters no longer slip through.
+- Secret detection for `/handoff` and imported personal instructions now also catches Google OAuth access tokens (`ya29.…`), Slack incoming webhook URLs, and Discord webhook URLs.
 - `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.
 - `/handoff` no longer names the new session "``` · handoff" when the summary puts the objective in a code block, and no longer fails when that code block names a language.
+- Multi-line `/handoff` focus text or session names no longer put line breaks into the new linked session's name.
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
 - KillerOS now warns you when `AGENTS.local.md` is saved as UTF-16, which `>` does in Windows PowerShell 5.1, and leaves it out. Before, it sent unreadable text to the model. Save the file as UTF-8.
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.
