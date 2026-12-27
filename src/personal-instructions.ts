@@ -53,7 +53,7 @@ const readContentEffect = Effect.fnUntraced(function* (
     PERSONAL_INSTRUCTIONS_LIMIT,
   );
   const content: UnlinkedFileContent = {
-    text: new StringDecoder("utf8").write(file.content),
+    text: new StringDecoder("utf8").write(file.content).replace(/^\uFEFF/u, ""),
     truncated: file.truncated,
     utf16: isUtf16Bytes(file.content),
   };
@@ -117,7 +117,7 @@ const readImportedTextEffect = Effect.fnUntraced(
     }
 
     const file = yield* readContentEffect(cache, requestedPath);
-    const text = file.text.replace(/^\uFEFF/u, "");
+    const { text } = file;
     return !file.utf16 &&
       !file.truncated &&
       text.trim() &&
