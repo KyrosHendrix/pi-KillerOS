@@ -488,7 +488,7 @@ const editGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
   objective: string,
 ): Effect.fn.Return<void, GoalCommandFailure> {
-  const { pi, runtime, ctx, generation } = scope;
+  const { pi, runtime, ctx, generation, ownsCommand } = scope;
   const hold: ContinuationHold = {
     keepsManualRecovery:
       runtime.state?.status === "active" ||
@@ -496,11 +496,15 @@ const editGoalEffect = Effect.fnUntraced(function* (
   };
   runtime.continuationHeld = hold;
   const ownsEdit = (): boolean =>
-    runtime.lifecycleGeneration === generation &&
-    runtime.continuationHeld === hold;
+    ownsCommand() && runtime.continuationHeld === hold;
   const prepared = yield* Effect.exit(prepareGoalEditEffect(scope, ownsEdit));
-  if (!ownsEdit()) return;
-  releaseContinuationHold(pi, runtime, ctx, hold);
+  const released = releaseContinuationHold(pi, runtime, ctx, hold);
+  if (!ownsCommand()) {
+    if (released && runtime.lifecycleGeneration === generation)
+      yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
+    return;
+  }
+  if (!released) return;
   if (Exit.isFailure(prepared)) {
     reportError(
       ctx,

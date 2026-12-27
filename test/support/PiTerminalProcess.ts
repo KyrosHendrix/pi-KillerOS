@@ -311,6 +311,7 @@ export class PiTerminalProcess {
           this.changed.add(check);
           options.signal.addEventListener("abort", abort, { once: true });
           check();
+          return Effect.sync(clean);
         });
       }.bind(this),
     );
@@ -397,6 +398,10 @@ export class PiTerminalProcess {
           this.changed.add(check);
           setImmediate(() => setImmediate(check));
           check();
+          return Effect.sync(() => {
+            clearTimeout(timer);
+            this.changed.delete(check);
+          });
         });
         const failures = [writeFailure, killFailure, ...closeFailures].filter(
           (error) => error !== undefined,

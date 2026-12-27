@@ -229,21 +229,21 @@ export function registerSlashAutocomplete(
             resolver.updateFallbackCommands(baseSuggestions?.items ?? []);
             const commands = resolver.getCommandCatalog();
 
-            const ranked = [...commands.values()]
-              .map((command) => ({
+            const ranked: Array<{ command: CommandInfo; score: number }> = [];
+            for (const command of commands.values()) {
+              const matchScore = scoreCommandMatch(command.name, prefix);
+              if (matchScore <= 0) continue;
+              ranked.push({
                 command,
                 score:
-                  scoreCommandMatch(command.name, prefix) +
-                  Math.min((usage.get(command.name) ?? 0) * 2, 15),
-              }))
-              .filter(
-                ({ command }) => scoreCommandMatch(command.name, prefix) > 0,
-              )
-              .sort(
-                (left, right) =>
-                  right.score - left.score ||
-                  left.command.name.localeCompare(right.command.name),
-              );
+                  matchScore + Math.min((usage.get(command.name) ?? 0) * 2, 15),
+              });
+            }
+            ranked.sort(
+              (left, right) =>
+                right.score - left.score ||
+                left.command.name.localeCompare(right.command.name),
+            );
             if (!ranked.length) return baseSuggestions;
 
             return {
