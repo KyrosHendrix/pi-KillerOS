@@ -379,6 +379,11 @@ export function registerTaskList(pi: ExtensionAPI): void {
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
   pi.on("session_compact", restore);
+  pi.on("session_shutdown", () => {
+    lastRead = undefined;
+    runningStep = undefined;
+    lastRpcStatus = null;
+  });
   pi.on("context", (event, ctx) =>
     pi.getActiveTools().includes(TASK_LIST_TOOL)
       ? Effect.runSync(restoreTaskListToContext(event.messages, ctx))

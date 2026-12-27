@@ -28,7 +28,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - `/goal` now accepts a pasted objective that contains tabs or Windows line endings. Before, an app that sends such text to Pi unchanged got "unsupported content".
 - A goal no longer stays paused after `/compact` when another extension sent a message between goal turns. The interrupted goal turn now resumes, as the notice says.
 - `/goal edit` no longer loses your new objective when the running turn pauses the goal or compacts the conversation. If you run `/compact` while an edit waits, the goal continues with the new objective after the compaction. If you send two edits, the newest one applies. If a second edit arrives right as `/compact` pauses the goal, the goal still continues after compaction. A waiting edit also blocks a queued request from continuing the old objective first. If the goal finishes or becomes blocked first, KillerOS now tells you the edit was not made.
-- Secret detection for `/handoff` and imported personal instructions now also catches Google OAuth access tokens (`ya29.…`), Slack incoming webhook URLs, and Discord webhook URLs.
+- Pausing or resuming a goal while `/goal edit` is waiting for the current turn now cancels the waiting edit instead of overwriting your objective later.
 - A goal no longer stays active with nothing running when a message is still waiting in Pi's queue, for example after a compaction or after you stop a request. The next goal turn starts and Pi delivers the message in it.
 - `/goal resume` during another request no longer ends with the goal paused if KillerOS compacts the conversation before that request finishes. Your request and the goal both continue.
 - `/goal resume` right after `/goal pause` no longer pauses the goal again while the stopped turn is still ending.
@@ -40,6 +40,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Security: a project's `AGENTS.local.md` can no longer import Pi's saved sign-in files and send them to your model provider. An `@path` import must now name a `.md` file, and KillerOS shows a warning and skips the import if it detects a credential in that file. If you import another file type, rename it to `.md`.
 - Security: `/handoff` now also stops when the summary sets a password or key with PowerShell, `set` or `setx`, or contains a connection URL with a password but no username.
 - Security: `/handoff` and imported personal instructions now also recognize the new GitHub app tokens, sign-in tokens sent as `Bearer`, npm registry logins, database and Azure connection strings, and keys from Google, Hugging Face, PyPI, SendGrid, DigitalOcean, Slack apps and Stripe. Keys longer than 255 characters no longer slip through.
+- Secret detection for `/handoff` and imported personal instructions now also catches Google OAuth access tokens (`ya29.…`), Slack incoming webhook URLs, and Discord webhook URLs.
 - `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.
 - `/handoff` no longer names the new session "``` · handoff" when the summary puts the objective in a code block, and no longer fails when that code block names a language.
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.

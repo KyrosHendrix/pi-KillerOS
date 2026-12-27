@@ -177,6 +177,17 @@ test("Personal instruction truncation preserves valid UTF-8", function* (t) {
   });
 });
 
+test("Personal instructions saved as UTF-8 with BOM strip the BOM", function* (t) {
+  yield* run(t, options, function* (pi) {
+    const shared = yield* promptFor(pi);
+    writeFileSync(filesOf(pi).local, `\uFEFF${personalMarker}\n`);
+    assert.equal(
+      yield* promptFor(pi),
+      withInstructions(shared, `${personalMarker}\n`),
+    );
+  });
+});
+
 const waitUntilOld = Effect.fnUntraced(function* (...files: string[]) {
   for (const file of files)
     while (Date.now() - statSync(file).ctimeMs < 2_200) yield* Effect.sleep(50);
