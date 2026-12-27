@@ -267,22 +267,23 @@ const removeLeftoverFilesEffect = Effect.fnUntraced(function* (
   }
 });
 
-const moveLockAsideEffect = Effect.fnUntraced(function* (
-  lockPath: string,
-  heldPath: string,
+const renameWithRetryEffect = Effect.fnUntraced(function* (
+  sourcePath: string,
+  destinationPath: string,
+  allowMissing: boolean,
 ): Effect.fn.Return<void, SettingsOperationError> {
-  const stalePath = `${heldPath}.${randomUUID()}.stale`;
   const deadline = (yield* Clock.currentTimeMillis) + LOCK_TIMEOUT_MILLISECONDS;
   let moved = false;
   while (!moved) {
     moved = yield* Effect.try({
-      try: () => renameSync(lockPath, stalePath),
-      catch: (cause) => settingsOperationError(lockPath, cause),
+      try: () => renameSync(sourcePath, destinationPath),
+      catch: (cause) => settingsOperationError(sourcePath, cause),
     }).pipe(
       Effect.as(true),
       Effect.catchTag("SettingsOperationError", (failure) =>
         Effect.gen(function* () {
-          if (hasErrorCode(failure.cause, "ENOENT")) return true;
+          if (allowMissing && hasErrorCode(failure.cause, "ENOENT"))
+            return true;
           const now = yield* Clock.currentTimeMillis;
           if (
             now >= deadline ||
@@ -297,6 +298,14 @@ const moveLockAsideEffect = Effect.fnUntraced(function* (
       ),
     );
   }
+});
+
+const moveLockAsideEffect = Effect.fnUntraced(function* (
+  lockPath: string,
+  heldPath: string,
+): Effect.fn.Return<void, SettingsOperationError> {
+  const stalePath = `${heldPath}.${randomUUID()}.stale`;
+  yield* renameWithRetryEffect(lockPath, stalePath, true);
   yield* Effect.try({
     try: () => rmSync(stalePath, { force: true }),
     catch: (cause) => settingsOperationError(stalePath, cause),
@@ -491,10 +500,7 @@ const updateStoredSettingsEffect = Effect.fnUntraced(function* (
           }),
         catch: (cause) => settingsOperationError(temporaryPath, cause),
       });
-      yield* Effect.try({
-        try: () => renameSync(temporaryPath, settingsPath),
-        catch: (cause) => settingsOperationError(temporaryPath, cause),
-      });
+      yield* renameWithRetryEffect(temporaryPath, settingsPath, false);
       return next;
     }),
   );
