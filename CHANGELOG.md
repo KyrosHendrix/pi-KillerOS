@@ -43,6 +43,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Secret detection for `/handoff` and imported personal instructions now also catches Google OAuth access tokens (`ya29.…`), Slack incoming webhook URLs, and Discord webhook URLs.
 - `/handoff` no longer hangs on a Markdown table row with a long run of spaces, and no longer stops for a connection URL whose password is already hidden.
 - `/handoff` no longer names the new session "``` · handoff" when the summary puts the objective in a code block, and no longer fails when that code block names a language.
+- Multi-line `/handoff` focus text or session names no longer put line breaks into the new linked session's name.
 - KillerOS now reads `killeros.json` when an editor saves it as UTF-8 with a byte order mark.
 - KillerOS now warns you when `AGENTS.local.md` is saved as UTF-16, which `>` does in Windows PowerShell 5.1, and leaves it out. Before, it sent unreadable text to the model. Save the file as UTF-8.
 - A request that a tool ends successfully now shows a Done receipt instead of Failed.
