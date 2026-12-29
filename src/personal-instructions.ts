@@ -1,13 +1,12 @@
 import { lstatSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import {
   getAgentDir,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { Effect } from "./effect.ts";
+import { Effect, Option } from "./effect.ts";
 import { fileStamp, readUnlinkedFileEffect } from "./file-identity.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { containsLikelySecret } from "./secret-detector.ts";
@@ -18,7 +17,7 @@ const PERSONAL_INSTRUCTIONS_LIMIT = 32 * 1024;
 interface UnlinkedFileContent {
   readonly text: string;
   readonly truncated: boolean;
-  readonly utf16: boolean;
+  readonly notUtf8: boolean;
 }
 
 type InstructionsCache = Map<
@@ -26,14 +25,18 @@ type InstructionsCache = Map<
   { readonly stamp: string; readonly content: UnlinkedFileContent }
 >;
 
-function isUtf16Bytes(bytes: Buffer): boolean {
-  return (
-    (bytes.length >= 2 &&
-      ((bytes[0] === 0xff && bytes[1] === 0xfe) ||
-        (bytes[0] === 0xfe && bytes[1] === 0xff))) ||
-    bytes.includes(0)
-  );
-}
+const decodeUtf8Effect = (bytes: Buffer, truncated: boolean) =>
+  bytes.includes(0)
+    ? Effect.succeedNone
+    : Effect.option(
+        Effect.try({
+          try: () =>
+            new TextDecoder("utf-8", { fatal: true }).decode(bytes, {
+              stream: truncated,
+            }),
+          catch: (cause) => cause,
+        }),
+      );
 
 const readContentEffect = Effect.fnUntraced(function* (
   cache: InstructionsCache,
@@ -52,10 +55,11 @@ const readContentEffect = Effect.fnUntraced(function* (
     filePath,
     PERSONAL_INSTRUCTIONS_LIMIT,
   );
+  const decoded = yield* decodeUtf8Effect(file.content, file.truncated);
   const content: UnlinkedFileContent = {
-    text: new StringDecoder("utf8").write(file.content).replace(/^\uFEFF/u, ""),
+    text: Option.getOrElse(decoded, () => ""),
     truncated: file.truncated,
-    utf16: isUtf16Bytes(file.content),
+    notUtf8: Option.isNone(decoded),
   };
   if (stamp !== undefined && (yield* readStamp) === stamp)
     cache.set(filePath, { stamp, content });
@@ -65,10 +69,10 @@ const readContentEffect = Effect.fnUntraced(function* (
 const readLocalFileEffect = Effect.fnUntraced(
   function* (cache: InstructionsCache, filePath: string) {
     const file = yield* readContentEffect(cache, filePath);
-    if (file.utf16) return { utf16: true as const };
+    if (file.notUtf8) return { notUtf8: true as const };
     if (!file.text.trim()) return undefined;
     return {
-      utf16: false as const,
+      notUtf8: false as const,
       text: file.truncated
         ? `${file.text}\n\n[Personal instructions truncated by KillerOS]`
         : file.text,
@@ -118,7 +122,7 @@ const readImportedTextEffect = Effect.fnUntraced(
 
     const file = yield* readContentEffect(cache, requestedPath);
     const { text } = file;
-    return !file.utf16 &&
+    return !file.notUtf8 &&
       !file.truncated &&
       text.trim() &&
       !containsLikelySecret(text)
@@ -137,7 +141,7 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
     path.join(cwd, PERSONAL_INSTRUCTIONS_FILE),
   );
   if (!local) return {};
-  if (local.utf16)
+  if (local.notUtf8)
     return {
       warning: `Personal instructions were not loaded from ${PERSONAL_INSTRUCTIONS_FILE}. Save it as UTF-8 text.`,
     };

@@ -111,6 +111,7 @@ test("Personal instruction imports reject credential files and credential text",
       `\uFEFFpassword: ${"hunter2"}\n`,
       Buffer.from(`\uFEFFpassword: ${"hunter2"}\n`, "utf16le"),
       Buffer.from("\uFEFF你好", "utf16le"),
+      Buffer.from(`${personalMarker} caf\xe9\n`, "latin1"),
     ]) {
       writeFileSync(personal, content);
       assert.equal(yield* promptFor(pi), shared);
@@ -151,8 +152,14 @@ test("Personal instructions saved as UTF-16 warn once instead of reaching the mo
         type: "warning",
       },
     ]);
-    writeFileSync(local, Buffer.from("\uFEFF你好", "utf16le"));
-    assert.equal(yield* promptFor(pi), shared);
+    for (const content of [
+      Buffer.from("\uFEFF你好", "utf16le"),
+      Buffer.from(`${personalMarker} caf\xe9\n`, "latin1"),
+      Buffer.from(`${personalMarker} caf\xe9`, "latin1"),
+    ]) {
+      writeFileSync(local, content);
+      assert.equal(yield* promptFor(pi), shared);
+    }
     writeFileSync(local, `${personalMarker}\n`);
     assert.equal(
       yield* promptFor(pi),

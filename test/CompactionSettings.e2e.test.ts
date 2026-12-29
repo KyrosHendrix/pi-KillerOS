@@ -64,6 +64,34 @@ test("RPC /auto-compact reports the saved setting and repairs invalid values", f
   });
 });
 
+test("RPC /auto-compact warns that it cannot run while Pi's own compaction is off", function* (t) {
+  const off = { compaction: { enabled: false } };
+  yield* run(t, { settings: off }, function* (pi) {
+    seed(pi, { enabled: true, percentRemaining: 40 });
+    const blocked =
+      "It won't run while Pi's own automatic compaction is off. Turn on Auto-compact in Pi's /settings, or compaction.enabled in this project's .pi/settings.json if it is set there.";
+    for (const [argument, notice] of [
+      ["status", ": on at 40% remaining"],
+      ["on", ": on at 40% remaining"],
+      ["30", " threshold: 30% remaining (on)"],
+    ] as const)
+      assert.deepEqual(yield* command(pi, argument), {
+        message: `Automatic compaction${notice}. ${blocked}`,
+        type: "warning",
+      });
+    assert.deepEqual(
+      yield* command(pi, "off"),
+      info("Automatic compaction: off (threshold 30%)"),
+    );
+    yield* command(pi, "on");
+    yield* pi.command("set_auto_compaction", { enabled: true });
+    assert.deepEqual(
+      yield* command(pi, "status"),
+      info("Automatic compaction: on at 30% remaining"),
+    );
+  });
+});
+
 test("RPC /auto-compact updates keep unknown settings and reject invalid arguments", function* (t) {
   yield* run(t, {}, function* (pi) {
     const future = { other: 42, nested: { kept: true } };
