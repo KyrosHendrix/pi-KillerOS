@@ -30,6 +30,8 @@ const MIN_FREED_RATIO = 0.1;
 export const AUTO_COMPACT_COMMAND_SYNTAX =
   "/auto-compact [status|on|off|default|<percent>]";
 const AUTO_COMPACT_DESCRIPTION = "Inspect or change automatic compaction";
+const PI_COMPACTION_OFF_NOTICE =
+  "It won't run while Pi's own automatic compaction is off. Turn on Auto-compact in Pi's /settings.";
 const COMPACT_SETTLED_ARGUMENT = "settled";
 const AUTO_COMPACTION_MESSAGE_TYPE = "killeros-auto-compaction";
 const AUTO_COMPACTION_MESSAGE =
@@ -292,6 +294,23 @@ export function registerAutoCompaction(
     checkAfterSettlement = undefined;
   };
 
+  const notifyPreferenceEffect = Effect.fnUntraced(function* (
+    ctx: ExtensionContext,
+    message: string,
+    preference: AutoCompactionPreference,
+  ): Effect.fn.Return<void> {
+    const piSettings = yield* Effect.exit(
+      Effect.sync(() => compactionSettings.read(ctx)),
+    );
+    if (
+      preference.enabled &&
+      Exit.isSuccess(piSettings) &&
+      !piSettings.value.enabled
+    )
+      ctx.ui.notify(`${message}. ${PI_COMPACTION_OFF_NOTICE}`, "warning");
+    else ctx.ui.notify(message, "info");
+  });
+
   const autoCompactCommandEffect = Effect.fnUntraced(function* (
     args: string,
     ctx: ExtensionContext,
@@ -300,7 +319,11 @@ export function registerAutoCompaction(
     if (!argument || argument === "status") {
       const statusExit = yield* Effect.exit(loadAndPublishPreferenceEffect());
       if (Exit.isSuccess(statusExit))
-        ctx.ui.notify(describePreference(statusExit.value), "info");
+        yield* notifyPreferenceEffect(
+          ctx,
+          describePreference(statusExit.value),
+          statusExit.value,
+        );
       else
         ctx.ui.notify(
           `Automatic compaction setting could not be read: ${errorMessage(Cause.squash(statusExit.cause))}`,
@@ -349,11 +372,12 @@ export function registerAutoCompaction(
     }
     const updatedPreference = readAutoCompactionPreference(updateExit.value);
     onPreferenceChange(updatedPreference);
-    ctx.ui.notify(
+    yield* notifyPreferenceEffect(
+      ctx,
       argument === "on" || argument === "off"
         ? describePreference(updatedPreference)
         : `Automatic compaction threshold: ${percent === undefined ? DEFAULT_THRESHOLD_LABEL : `${percent}% remaining`} (${updatedPreference.enabled ? "on" : "off"})`,
-      "info",
+      updatedPreference,
     );
   });
 
