@@ -294,7 +294,6 @@ function highlightSlashCommands(
 }
 
 class PiCodeEditor extends CustomEditor {
-  private readonly appKeybindings: KeybindingsManager;
   private readonly runtimeTheme: Theme;
   private readonly suggestion: string;
   private readonly commandResolver: SlashCommandResolver;
@@ -308,21 +307,13 @@ class PiCodeEditor extends CustomEditor {
     commandResolver: SlashCommandResolver,
   ) {
     super(tui, theme, appKeybindings);
-    this.appKeybindings = appKeybindings;
     this.runtimeTheme = runtimeTheme;
     this.suggestion = suggestion;
     this.commandResolver = commandResolver;
   }
 
   override handleInput(data: string): void {
-    const isShiftEnter =
-      data === "\x1B\n" ||
-      this.appKeybindings.matches(data, "tui.input.newLine");
-    if (isShiftEnter) {
-      this.insertTextAtCursor("\n");
-      return;
-    }
-    super.handleInput(data);
+    super.handleInput(data === "\x1B\n" ? "\n" : data);
   }
 
   override render(width: number): string[] {
@@ -395,20 +386,6 @@ class PiCodeEditor extends CustomEditor {
   }
 }
 
-const ACTIVITY_FRAMES = [
-  "⠋",
-  "⠙",
-  "⠹",
-  "⠸",
-  "⠼",
-  "⠴",
-  "⠦",
-  "⠧",
-  "⠇",
-  "⠏",
-] as const;
-const ACTIVITY_FRAME_INTERVAL_MS = 80;
-
 let killerosEditorFactory: ReturnType<
   ExtensionContext["ui"]["getEditorComponent"]
 >;
@@ -431,10 +408,6 @@ export function createShellUi(
       activeHeader?.dispose();
       activeHeader = new PiStartupHeader(pi, ctx, startupTip, refreshTitle);
       return activeHeader;
-    });
-    ctx.ui.setWorkingIndicator({
-      frames: ACTIVITY_FRAMES.map((frame) => ctx.ui.theme.fg("accent", frame)),
-      intervalMs: ACTIVITY_FRAME_INTERVAL_MS,
     });
     ctx.ui.setHiddenThinkingLabel("└ Thinking…");
     const existingEditorFactory = ctx.ui.getEditorComponent?.();
