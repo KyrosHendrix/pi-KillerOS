@@ -90,12 +90,10 @@ export function registerRequestActivity(pi: ExtensionAPI): void {
       ),
     );
 
-  const clear = (ctx?: ExtensionContext): void => {
+  const clear = (ctx: ExtensionContext): void => {
     active = false;
     activeModel = undefined;
-    if (ctx?.mode === "tui") {
-      ctx.ui.setWorkingMessage();
-    }
+    if (ctx.mode === "tui") ctx.ui.setWorkingMessage();
   };
 
   pi.on("agent_start", (_event, ctx) => {
@@ -129,8 +127,8 @@ export function registerRequestActivity(pi: ExtensionAPI): void {
     if (
       !active ||
       ctx.mode !== "tui" ||
-      !ctx.isIdle?.() ||
-      ctx.hasPendingMessages?.()
+      !ctx.isIdle() ||
+      ctx.hasPendingMessages()
     )
       return;
     clear(ctx);

@@ -390,7 +390,7 @@ export function registerTaskList(pi: ExtensionAPI): void {
       : undefined,
   );
   pi.on("agent_settled", (_event, ctx) => {
-    if (!isAutomationMode(ctx) || !ctx.isIdle?.() || ctx.hasPendingMessages?.())
+    if (!isAutomationMode(ctx) || !ctx.isIdle() || ctx.hasPendingMessages())
       return;
     Effect.runSync(hideCompletedTaskList(ctx));
   });

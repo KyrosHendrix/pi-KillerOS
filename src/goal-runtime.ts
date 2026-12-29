@@ -44,7 +44,6 @@ import {
   type GoalState,
   type GoalStatus,
 } from "./goal-model.ts";
-import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export const GOAL_ENTRY_TYPE = "killeros-goal";
 export const GOAL_UPDATE_TOOL = "killeros_goal_update";
@@ -112,17 +111,15 @@ export interface GoalEntryData {
   state: GoalState | null;
 }
 
-type GoalBranchEntries = SessionEntry[];
-
 const GoalEntryEnvelope = Schema.Struct({
   version: Schema.Literal(GOAL_VERSION),
   event: Schema.optional(Schema.Unknown),
   state: Schema.optional(Schema.Unknown),
 });
 
-function goalBranchEntries(ctx: ExtensionContext): GoalBranchEntries {
+function goalBranchEntries(ctx: ExtensionContext): SessionEntry[] {
   return Effect.runSync(
-    attemptEffect<GoalBranchEntries>(() => ctx.sessionManager.getBranch(), []),
+    attemptEffect<SessionEntry[]>(() => ctx.sessionManager.getBranch(), []),
   );
 }
 
@@ -560,12 +557,12 @@ export const pauseGoalAfterFailureEffect = Effect.fnUntraced(function* (
   runtime: GoalRuntime,
   ctx: ExtensionContext,
   reason: string,
-  recoveryInstruction: string = "Run /goal resume after resolving the problem.",
+  recoveryInstruction = "Run /goal resume after resolving the problem.",
 ): Effect.fn.Return<void, GoalTransitionError> {
   const safeReason = yield* pauseFailedGoalEffect(pi, runtime, reason);
   if (safeReason !== undefined)
     ctx.ui.notify(
-      `Goal paused: ${safeReason}\n${safeTerminalText(recoveryInstruction)}`,
+      `Goal paused: ${safeReason}\n${recoveryInstruction}`,
       "error",
     );
 });

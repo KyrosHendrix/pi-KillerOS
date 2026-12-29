@@ -51,7 +51,7 @@ type ScenarioOptions = ScenarioPlan & {
   unsaved?: boolean;
   apiKey?: string;
 };
-export type ProbeEvent = Json & { sequence: number; type: string };
+type ProbeEvent = Json & { sequence: number; type: string };
 type ToolResult = { isError: boolean; text: string; details: Json };
 type Notice = { message: string; type: unknown };
 

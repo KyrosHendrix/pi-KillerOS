@@ -136,7 +136,7 @@ function formatProviderName(provider: string): string {
 function formatModel(
   model: ExtensionContext["model"],
   theme: Theme,
-  includeProvider = true,
+  includeProvider: boolean,
 ): string {
   if (!model) return theme.fg("dim", "no model");
   const displayName = modelDisplayName(model) || "unknown model";
@@ -169,7 +169,6 @@ function footerRowFits(left: string, right: string, width: number): boolean {
 }
 
 function renderFooterRow(left: string, right: string, width: number): string {
-  if (width <= 0) return "";
   if (width < 3) return " ".repeat(width);
 
   const innerWidth = width - 2;
@@ -183,10 +182,6 @@ function renderFooterRow(left: string, right: string, width: number): string {
     Math.max(0, innerWidth - visibleWidth(clippedLeft) - rightWidth),
   );
   return ` ${clippedLeft}${gap}${clippedRight} `;
-}
-
-function renderFooter(rows: string[], width: number, theme: Theme): string[] {
-  return [theme.fg("borderMuted", "─".repeat(width)), ...rows];
 }
 
 function formatGoalFooter(state: GoalState | undefined, theme: Theme): string {
@@ -314,21 +309,25 @@ export function registerFooter(
           );
           const essentialModel = formatModel(model, theme, false);
           const candidates = [
-            { left: primary[0] ?? "", right: session },
+            { left: primary[0], right: session },
             ...primary.map((left) => ({ left, right: "" })),
             ...primaryFocused.map((left) => ({ left, right: "" })),
             ...contexts.map((right) => ({ left: essentialModel, right })),
           ];
           const selected = candidates.find(({ left, right }) =>
             footerRowFits(left, right, width),
-          ) ?? { left: essentialModel, right: contexts[2] ?? "" };
+          ) ?? { left: essentialModel, right: contexts[2] };
           const primaryRow = renderFooterRow(
             selected.left,
             selected.right,
             width,
           );
           const secondaryRow = renderFooterRow("", goal || directory, width);
-          return renderFooter([primaryRow, secondaryRow], width, theme);
+          return [
+            theme.fg("borderMuted", "─".repeat(width)),
+            primaryRow,
+            secondaryRow,
+          ];
         },
       };
     });

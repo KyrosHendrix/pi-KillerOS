@@ -4,9 +4,9 @@ export const GOAL_TURN_TYPE = "killeros-goal-turn";
 
 export type GoalStatus = "active" | "paused" | "blocked" | "complete";
 
-export type GoalTurnPhase = "ready" | "in-flight" | "authorized";
+type GoalTurnPhase = "ready" | "in-flight" | "authorized";
 
-export interface GoalContinueReport {
+interface GoalContinueReport {
   turn: number;
   evidence: string;
   nextAction: string;

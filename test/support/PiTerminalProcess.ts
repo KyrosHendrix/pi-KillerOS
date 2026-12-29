@@ -202,10 +202,6 @@ export class PiTerminalProcess {
     return Effect.runPromise(this.waitForScreenEffect(predicate, options));
   }
 
-  waitForExit(): Promise<number | undefined> {
-    return Effect.runPromise(this.waitForExitEffect(15_000));
-  }
-
   close(): Promise<TerminalCloseResult> {
     this.closing ??= Effect.runPromise(this.closeOwnedEffect());
     return this.closing;
