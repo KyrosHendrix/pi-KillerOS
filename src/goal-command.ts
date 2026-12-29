@@ -215,15 +215,27 @@ function claimCommandEpoch(
     runtime.commandEpoch === epoch;
 }
 
+function notifyNoGoal(
+  { runtime, ctx }: GoalCommandScope,
+  message: string,
+): void {
+  ctx.ui.notify(
+    runtime.continuationHeld
+      ? "A goal is waiting for the current request to finish. Run /goal clear to cancel it."
+      : message,
+    "info",
+  );
+}
+
 const showGoalStatusEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
   rerun: (control: GoalControl) => Effect.Effect<void, GoalCommandFailure>,
 ): Effect.fn.Return<void, GoalCommandFailure> {
   const { runtime, ctx, ownsGoal } = scope;
   if (!runtime.state) {
-    ctx.ui.notify(
+    notifyNoGoal(
+      scope,
       "No goal is set. Use /goal <objective> to start a long-running task.",
-      "info",
     );
     return;
   }
@@ -290,7 +302,15 @@ const clearGoalEffect = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, GoalCommandFailure> {
   const { pi, runtime, ctx } = scope;
   if (!runtime.state) {
-    ctx.ui.notify("No goal is set", "info");
+    const waiting = runtime.continuationHeld;
+    if (waiting) {
+      runtime.commandEpoch += 1;
+      releaseContinuationHold(pi, runtime, ctx, waiting);
+    }
+    ctx.ui.notify(
+      waiting ? "Waiting goal cancelled" : "No goal is set",
+      "info",
+    );
     return;
   }
   const shouldStop = hasGoalRun(runtime);
@@ -331,7 +351,7 @@ const pauseGoalCommandEffect = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, GoalCommandFailure> {
   const { pi, runtime, ctx } = scope;
   if (!runtime.state) {
-    ctx.ui.notify("No goal is set", "info");
+    notifyNoGoal(scope, "No goal is set");
     return;
   }
   if (runtime.state.status === "paused") {
@@ -402,7 +422,7 @@ const resumeGoalCommandEffect = Effect.fnUntraced(function* (
 ): Effect.fn.Return<void, GoalCommandFailure> {
   const { pi, runtime, ctx } = scope;
   if (!runtime.state) {
-    ctx.ui.notify("No goal is set", "info");
+    notifyNoGoal(scope, "No goal is set");
     return;
   }
   if (runtime.state.status === "complete") {

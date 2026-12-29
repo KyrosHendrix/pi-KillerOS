@@ -1,6 +1,9 @@
+const CI_EXPRESSION_PATTERN =
+  /\$\{\{[\t ]*(?:secrets|env|vars|inputs|github)\.[\w.-]+[\t ]*\}\}/gu;
+const PLACEHOLDER = String.raw`(?:\*+|•+|\.{3,}(?!\.)|…+|[[(<]?(?i:redacted)[\])>]?|%\w+%|\$\{\w+\}|\$(?:[A-Z]+|[A-Z][A-Z\d]*_[A-Z\d_]*)|\$env:\w+|(?:process|import\.meta)\.env\.\w+|<[^<>\r\n"'\x60;]+>)`;
 const MASKED_CLOSE = String.raw`(?:\\*["'\x60]|[)\]}])`;
 const MASKED_TERMINATOR = String.raw`(?:$|[\s;,]|(?:\.${MASKED_CLOSE}*(?:$|[\s,])))`;
-const MASKED_TOKEN_VALUE = String.raw`(?:$|[\s;,]|${MASKED_CLOSE}+${MASKED_TERMINATOR}|(?:\\*["'\x60])?(?:\*+|•+|\.{3,}|…+|[[(]?redacted[\])]?|%\w+%|\$\{\w+\}|<[^<>\s"'\x60;]+>|\{[^{}\s"'\x60;]+\})${MASKED_CLOSE}*${MASKED_TERMINATOR})`;
+const MASKED_TOKEN_VALUE = String.raw`(?:$|[\s;,]|${MASKED_CLOSE}+${MASKED_TERMINATOR}|(?:\\*["'\x60])?(?:${PLACEHOLDER}|\{[^{}\s"'\x60;]+\})${MASKED_CLOSE}*${MASKED_TERMINATOR})`;
 
 const TOKEN_PATTERNS = [
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/u,
@@ -25,18 +28,21 @@ const TOKEN_PATTERNS = [
   /(?<![A-Za-z0-9_-])(?:ghs_\d+_)?eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16}/u,
   /\bBearer[\t ]+(?![A-Z][A-Z\d]*_[A-Z\d_]*(?!\w))(?=[A-Za-z_~+-]*\d)[A-Za-z0-9_~+-]{20}/u,
   new RegExp(
-    String.raw`:_(?:authToken|auth|password)[\t ]*=[\t ]*(?!${MASKED_TOKEN_VALUE})["']?[^\s"'\x60;]`,
-    "imu",
+    String.raw`:_(?i:authToken|auth|password)[\t ]*=[\t ]*(?!${MASKED_TOKEN_VALUE})["']?[^\s"'\x60;]`,
+    "mu",
   ),
   new RegExp(
-    String.raw`;[\t ]?(?:password|pwd|accountkey|sharedaccesskey)=(?!${MASKED_TOKEN_VALUE})["']?[^\s"'\x60;]`,
-    "imu",
+    String.raw`;[\t ]?(?i:password|pwd|accountkey|sharedaccesskey)=(?!${MASKED_TOKEN_VALUE})["']?[^\s"'\x60;]`,
+    "mu",
   ),
-  /:\/\/(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:(?!(?:\*+|\[?redacted\]?|%\w+%|\$\{\w+\}|<[^<>\s@]+>)@)[^/\s@]+@/iu,
+  new RegExp(
+    String.raw`:\/\/(?<=\b[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s:@]*:(?!${PLACEHOLDER}@)[^/\s@]+@`,
+    "u",
+  ),
 ] as const;
 
 const LINE_ASSIGNMENT_PATTERN =
-  /^[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?(?:\*\*|`)?["']?(?<key>[\w.-]+)["']?(?:\*\*|`)?[\t ]*[=:](?:\*\*|`)?[\t ]*(?:(?:"(?<double>[^"\r\n]+)"|'(?<single>(?:'(?:\\')?'|[^'\r\n])+)')(?<joined>[\w"'$])?|(?<bare>[^\s#"'][^\s]*)[\t ]*(?:#[^\r\n]*)?\r?$)/gmu;
+  /^[\t ]*(?:(?:[-*+]|\d+[.)])[\t ]+)?(?:\*\*|`)?["']?(?<key>[\w.-]+)["']?(?:\*\*|`)?[\t ]*[=:](?:\*\*|`)?[\t ]*(?:(?:"(?<double>[^"\r\n]+)"|'(?<single>(?:'(?:\\')?'|[^'\r\n])+)')(?<joined>(?![`*.,:!?)\]}]*(?:\s|$|[;&|<>]|,["']?[\w.-]+["']?[\t ]*:))[^\r\n])?|(?<bare>[^\s#"'][^\s]*)[\t ]*(?:#[^\r\n]*)?\r?$)/gmu;
 const SHELL_EXPORT_PATTERN = /\bexport[\t ]+(?<key>\w+)=/gu;
 const JSON_FIELD_PATTERN =
   /"(?<key>[\w.-]+)\\*"\s*:\s*(?:(?<escape>\\*)"(?!\k<escape>")(?<double>[^"\r\n]+)|(?<bare>-?\d[\w.+-]*))/gu;
@@ -75,8 +81,10 @@ const PLURAL_CREDENTIAL_PATTERN =
 const SETTING_NAME_PATTERN =
   /(?:^|_)(?:max|min)(?:imum)?_?token$|tokens$(?<=(?:^|_)(?:max|min)(?:imum)?_?(?:[a-z]+_)*tokens)|(?:^|_)(?:input|output|total|cached?|context|reserved?|remaining|used)_?tokens$|(?:^|_)(?:length|size|limit|count|budget|ttl|timeout|expiry|expires(?:_in)?|age|(?:day|hour|minute|second)s?|interval|usage|window|threshold|retries|attempts|percent|rate|rounds|capacity|version|type|path|index|required|enabled)$/u;
 const NUMBER_PATTERN = /^-?\d+(?:[.,_]\d+)*[`,]*$/u;
-const REDACTED_PATTERN =
-  /^(?:[[<(]?redacted[\])>]?|\*+)[`,]*(?<trailing>\\*)$/iu;
+const PLACEHOLDER_VALUE_PATTERN = new RegExp(
+  String.raw`^\x60?${PLACEHOLDER}[\x60,.;:)\]}]*(?<trailing>\\*)$`,
+  "u",
+);
 
 function credentialName(key: string): string | undefined {
   const name = key
@@ -99,7 +107,7 @@ function isCredentialAssignment(
   const name = credentialName(key);
   if (name === undefined) return false;
   const value = bare ?? groups.double ?? groups.single ?? "";
-  const trailing = REDACTED_PATTERN.exec(value)?.groups?.trailing;
+  const trailing = PLACEHOLDER_VALUE_PATTERN.exec(value)?.groups?.trailing;
   if (trailing !== undefined) {
     const continuesPastQuote =
       bare === undefined &&
@@ -209,8 +217,12 @@ function hasCredentialExport(text: string): boolean {
     const name = credentialName(groups?.key ?? "");
     if (name === undefined) continue;
     const word = shellWord(text, index + assignment.length, openQuotes);
-    const value = word.replace(/[\\"'`]+/gu, "");
-    if (value && !REDACTED_PATTERN.test(value) && !isCountValue(name, word))
+    const value = word.replace(/^[\\"'`]+|(?<![\\"'`])[\\"'`]+$/gu, "");
+    if (
+      value &&
+      !PLACEHOLDER_VALUE_PATTERN.test(value) &&
+      !isCountValue(name, word)
+    )
       return true;
   }
   return false;
@@ -231,7 +243,10 @@ export type SecretCategory =
   | "a recognized credential"
   | "a key: value line that names a password, token, secret, or API key";
 
-export function likelySecretCategory(text: string): SecretCategory | undefined {
+export function likelySecretCategory(
+  source: string,
+): SecretCategory | undefined {
+  const text = source.replace(CI_EXPRESSION_PATTERN, "[REDACTED]");
   if (TOKEN_PATTERNS.some((pattern) => pattern.test(text)))
     return "a recognized credential";
   const assignments = text

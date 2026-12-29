@@ -896,17 +896,20 @@ test("an invalid edit fallback and no-op controls keep a waiting goal start", fu
     has(yield* pi.command("get_state"), { isStreaming: true });
     yield* pi.notices();
     yield* pi.prompt(`/goal edit ${"x".repeat(4_000)}`);
-    yield* pi.prompt("/goal clear");
     yield* pi.prompt("/goal resume");
     yield* pi.prompt("/goal pause");
+    const waiting = {
+      message:
+        "A goal is waiting for the current request to finish. Run /goal clear to cancel it.",
+      type: "info",
+    };
     assert.deepEqual(yield* pi.notices(), [
       {
         message: "A goal objective may not exceed 4,000 characters",
         type: "error",
       },
-      { message: "No goal is set", type: "info" },
-      { message: "No goal is set", type: "info" },
-      { message: "No goal is set", type: "info" },
+      waiting,
+      waiting,
     ]);
     pi.provider.enqueue(complete("Finished pending objective"), done);
     ordinary.release();
@@ -918,6 +921,30 @@ test("an invalid edit fallback and no-op controls keep a waiting goal start", fu
       turns: 1,
     });
     pi.counts({ requests: 3, goalMessages: 1 });
+  });
+});
+
+test("clearing a goal that waits to start cancels it", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const ordinary = pi.provider.hold(done);
+    const before = yield* pi.prompt("Hold unrelated ordinary work");
+    yield* pi.request(1);
+    const starting = pi.background("prompt", {
+      message: "/goal Pending objective",
+    });
+    has(yield* pi.command("get_state"), { isStreaming: true });
+    yield* pi.notices();
+    yield* pi.prompt("/goal clear");
+    yield* pi.prompt("/goal clear");
+    assert.deepEqual(yield* pi.notices(), [
+      { message: "Waiting goal cancelled", type: "info" },
+      { message: "No goal is set", type: "info" },
+    ]);
+    ordinary.release();
+    assert.equal(yield* wait(starting), undefined);
+    yield* pi.settled(before);
+    assert.deepEqual(pi.goalEvents(), []);
+    pi.counts({ requests: 1, goalMessages: 0 });
   });
 });
 
