@@ -4,6 +4,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-29
+
 ### Added
 
 - `/auto-compact default` returns to the default compaction threshold. Before, you had to edit `killeros.json`.
