@@ -156,6 +156,61 @@ test("suffixed and escaped masked token values remain credentials", () => {
     assert.equal(containsLikelySecret(text), true, text);
 });
 
+test("a placeholder is accepted in every credential position, but not with a value joined to it", () => {
+  const positions: ReadonlyArray<(value: string) => string> = [
+    (value) => `API_KEY=${value}`,
+    (value) => `password: ${value}`,
+    (value) => `password: "${value}"`,
+    (value) => `- password: \`${value}\``,
+    (value) => `| password | ${value} |`,
+    (value) => `export API_KEY=${value}`,
+    (value) => `export API_KEY="${value}"`,
+    (value) => JSON.stringify({ password: value }),
+    (value) => JSON.stringify(JSON.stringify({ password: value })),
+    (value) => `$env:API_KEY = "${value}"`,
+    (value) => `set DB_PASSWORD=${value}`,
+    (value) => `setx DB_PASSWORD "${value}"`,
+    (value) => `//registry.npmjs.org/:_authToken=${value}`,
+    (value) => `Server=db;Password=${value};`,
+    (value) => `postgres://deploy:${value}@db.example.test`,
+  ];
+  for (const placeholder of [
+    "***",
+    "...",
+    "[REDACTED]",
+    "<your-password>",
+    "${DB_PASSWORD}",
+    "$DB_PASSWORD",
+    "$TOKEN",
+    "%DB_PASSWORD%",
+    "$env:DB_PASSWORD",
+    "process.env.DB_PASSWORD",
+  ])
+    for (const position of positions) {
+      const text = position(placeholder);
+      assert.equal(containsLikelySecret(text), false, text);
+      const joined = position(`${placeholder}-hunter2`);
+      assert.equal(containsLikelySecret(joined), true, joined);
+    }
+  for (const text of [
+    "password: ${DB_PASSWORD:-hunter2}",
+    'API_KEY="${API_KEY}"-hunter2',
+    'API_KEY="${API_KEY}".hunter2',
+    'API_KEY="${API_KEY}":"hunter2"',
+    'API_KEY="${API_KEY}"#hunter2',
+    'export API_KEY="$API_KEY"1234',
+    "export API_KEY=${{ secrets.API_KEY }}hunter2",
+    "password: $uperSecret99",
+    "export API_KEY=$ecret_value",
+  ])
+    assert.equal(containsLikelySecret(text), true, text);
+  for (const text of [
+    'password: "${{ secrets.DB_PASSWORD }}"',
+    "export API_KEY=${{ secrets.API_KEY }}",
+  ])
+    assert.equal(containsLikelySecret(text), false, text);
+});
+
 test("every assignment pattern flags a credential line in a summary, but not a mid-sentence mention", function* () {
   for (const [label, value] of assignments) {
     assert.equal(

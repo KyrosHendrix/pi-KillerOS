@@ -85,7 +85,7 @@ Type these in Pi. Replace anything in `<angle brackets>` with your own words. Sq
 /goal edit <objective>     Change an active or paused goal
 /goal pause                Pause automatic work
 /goal resume               Pick up where you left off
-/goal clear                Remove the goal
+/goal clear                Remove the goal or cancel one waiting to start
 
 /handoff [focus]           Start a linked session with a summary
 /auto-compact status       Check your threshold
