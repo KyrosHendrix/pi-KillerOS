@@ -781,6 +781,146 @@ test("a pause and resume while an edit waits drop the stale edit and release its
   });
 });
 
+test("a no-op resume while an edit waits keeps the waiting edit", function* (t) {
+  yield* run(t, { settings, holdAtAgentEnd: true }, function* (pi) {
+    pi.provider.enqueue(advance("First step passed"), done);
+    const before = yield* pi.prompt("/goal Original objective");
+    yield* pi.event("held", { token: "agent-end" });
+    const editing = pi.background("prompt", {
+      message: "/goal edit Revised objective",
+    });
+    has(yield* pi.command("get_state"), { isStreaming: true });
+    yield* pi.notices();
+    yield* pi.prompt("/goal resume");
+    assert.deepEqual(yield* pi.notices(), [
+      { message: "Goal is already active", type: "info" },
+    ]);
+    pi.provider.enqueue(complete("Finished revised objective"), done);
+    pi.release("agent-end");
+    assert.equal(yield* wait(editing), undefined);
+    yield* pi.settled(before, 2);
+    const instructions = goalInstructions(yield* pi.request(3));
+    assert.match(instructions, /Revised objective/u);
+    assert.doesNotMatch(instructions, /Original objective/u);
+    assert.ok(pi.goalEvents().includes("edit"));
+    has(pi.goal(), {
+      status: "complete",
+      objective: "Revised objective",
+      turns: 2,
+    });
+    pi.counts({ requests: 4, goalMessages: 2 });
+  });
+});
+
+test("a no-op pause while a paused edit waits keeps the waiting edit", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    yield* pi.switchTo(pi.seedGoal(goalState("paused", 1), "pause"));
+    const ordinary = pi.provider.hold(done);
+    const before = yield* pi.prompt("Hold unrelated ordinary work");
+    yield* pi.request(1);
+    const editing = pi.background("prompt", {
+      message: "/goal edit Revised paused objective",
+    });
+    has(yield* pi.command("get_state"), { isStreaming: true });
+    yield* pi.notices();
+    yield* pi.prompt("/goal pause");
+    assert.deepEqual(yield* pi.notices(), [
+      { message: "Goal is already paused", type: "info" },
+    ]);
+    ordinary.release();
+    assert.equal(yield* wait(editing), undefined);
+    yield* pi.settled(before);
+    assert.equal(pi.goalEvents().at(-1), "edit");
+    has(pi.goal(), { status: "paused", objective: "Revised paused objective" });
+    pi.counts({ requests: 1, goalMessages: 0 });
+  });
+});
+
+test("a cancelled replacement confirmation while an edit waits keeps the waiting edit", function* (t) {
+  yield* run(t, { settings, holdAtAgentEnd: true }, function* (pi) {
+    pi.provider.enqueue(advance("First step passed"), done);
+    const before = yield* pi.prompt("/goal Original objective");
+    yield* pi.event("held", { token: "agent-end" });
+    const editing = pi.background("prompt", {
+      message: "/goal edit Revised objective",
+    });
+    has(yield* pi.command("get_state"), { isStreaming: true });
+    const after = pi.rpc.currentSequence;
+    const replacing = pi.background("prompt", {
+      message: "/goal Discarded replacement",
+    });
+    const { id, title } = yield* wait(
+      pi.rpc.waitFor((event) => event.method === "confirm", {
+        after,
+        timeoutMs: 60_000,
+        signal: pi.signal,
+      }),
+    );
+    assert.equal(title, "Replace active goal");
+    const second = pi.provider.hold(complete("Finished revised objective"));
+    pi.provider.enqueue(done);
+    pi.release("agent-end");
+    assert.equal(yield* wait(editing), undefined);
+    const next = yield* pi.request(3);
+    yield* wait(
+      pi.rpc.send({ type: "extension_ui_response", id, confirmed: false }),
+    );
+    assert.equal(yield* wait(replacing), undefined);
+    second.release();
+    yield* pi.settled(before, 2);
+    const instructions = goalInstructions(next);
+    assert.match(instructions, /Revised objective/u);
+    assert.doesNotMatch(
+      instructions,
+      /Original objective|Discarded replacement/u,
+    );
+    assert.ok(pi.goalEvents().includes("edit"));
+    assert.ok(!pi.goalEvents().includes("replace"));
+    has(pi.goal(), {
+      status: "complete",
+      objective: "Revised objective",
+      turns: 2,
+    });
+    pi.counts({ requests: 4, goalMessages: 2 });
+  });
+});
+
+test("an invalid edit fallback and no-op controls keep a waiting goal start", function* (t) {
+  yield* run(t, { settings }, function* (pi) {
+    const ordinary = pi.provider.hold(done);
+    const before = yield* pi.prompt("Hold unrelated ordinary work");
+    yield* pi.request(1);
+    const starting = pi.background("prompt", {
+      message: "/goal Pending objective",
+    });
+    has(yield* pi.command("get_state"), { isStreaming: true });
+    yield* pi.notices();
+    yield* pi.prompt(`/goal edit ${"x".repeat(4_000)}`);
+    yield* pi.prompt("/goal clear");
+    yield* pi.prompt("/goal resume");
+    yield* pi.prompt("/goal pause");
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message: "A goal objective may not exceed 4,000 characters",
+        type: "error",
+      },
+      { message: "No goal is set", type: "info" },
+      { message: "No goal is set", type: "info" },
+      { message: "No goal is set", type: "info" },
+    ]);
+    pi.provider.enqueue(complete("Finished pending objective"), done);
+    ordinary.release();
+    assert.equal(yield* wait(starting), undefined);
+    yield* pi.settled(before, 2);
+    has(pi.goal(), {
+      status: "complete",
+      objective: "Pending objective",
+      turns: 1,
+    });
+    pi.counts({ requests: 3, goalMessages: 1 });
+  });
+});
+
 test("pauseGoalState refreshes updatedAt and checkpointWithoutManualRecovery resets held turn state", () => {
   const decision = {
     turn: 1,

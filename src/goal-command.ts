@@ -202,7 +202,17 @@ interface GoalCommandScope {
   ctx: ExtensionCommandContext;
   generation: number;
   ownsGoal: () => boolean;
-  ownsCommand: () => boolean;
+}
+
+function claimCommandEpoch(
+  runtime: GoalRuntime,
+  generation: number,
+): () => boolean {
+  runtime.commandEpoch += 1;
+  const epoch = runtime.commandEpoch;
+  return () =>
+    runtime.lifecycleGeneration === generation &&
+    runtime.commandEpoch === epoch;
 }
 
 const showGoalStatusEffect = Effect.fnUntraced(function* (
@@ -296,6 +306,7 @@ const clearGoalEffect = Effect.fnUntraced(function* (
       `the requested clear could not be saved: ${cleared.failure.message}`,
     );
   }
+  runtime.commandEpoch += 1;
   const saved = Result.isSuccess(cleared);
   if (
     !(yield* confirmGoalRunStoppedEffect(
@@ -337,6 +348,7 @@ const pauseGoalCommandEffect = Effect.fnUntraced(function* (
     const persisted = yield* Effect.result(
       persistGoalStateEffect(pi, runtime, "pause", checkpoint),
     );
+    runtime.commandEpoch += 1;
     if (Result.isSuccess(persisted)) {
       runtime.automaticCompaction = undefined;
       ctx.ui.notify(
@@ -372,6 +384,7 @@ const pauseGoalCommandEffect = Effect.fnUntraced(function* (
     : undefined;
   if (failureReason !== undefined)
     yield* pauseFailedGoalEffect(pi, runtime, failureReason);
+  runtime.commandEpoch += 1;
   if (!(yield* confirmGoalRunStoppedEffect(scope, shouldStop, "paused")))
     return;
   if (failureReason !== undefined) {
@@ -426,6 +439,7 @@ const resumeGoalCommandEffect = Effect.fnUntraced(function* (
         undefined,
         options,
       );
+      runtime.commandEpoch += 1;
       const scheduled = yield* scheduleGoalContinuationEffect(pi, runtime, ctx);
       if (scheduled && ctx.mode !== "tui")
         ctx.ui.notify("Goal resumed", "info");
@@ -488,7 +502,8 @@ const editGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
   objective: string,
 ): Effect.fn.Return<void, GoalCommandFailure> {
-  const { pi, runtime, ctx, generation, ownsCommand } = scope;
+  const { pi, runtime, ctx, generation } = scope;
+  const ownsCommand = claimCommandEpoch(runtime, generation);
   const hold: ContinuationHold = {
     keepsManualRecovery:
       runtime.state?.status === "active" ||
@@ -570,11 +585,12 @@ const saveNewGoalEffect = Effect.fnUntraced(function* (
 
 const startHeldGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
+  ownsCommand: () => boolean,
   objective: string,
   unfinished: boolean,
   hold: ContinuationHold,
 ): Effect.fn.Return<void, GoalCommandFailure> {
-  const { pi, runtime, ctx, ownsCommand } = scope;
+  const { pi, runtime, ctx } = scope;
   const waited = yield* Effect.result(waitForIdleEffect(ctx));
   if (!ownsCommand()) return;
   if (Result.isFailure(waited)) {
@@ -603,7 +619,7 @@ const startGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
   objective: string,
 ): Effect.fn.Return<void, GoalCommandFailure> {
-  const { pi, runtime, ctx, generation, ownsCommand } = scope;
+  const { pi, runtime, ctx, generation } = scope;
   const unfinished =
     runtime.state !== undefined && runtime.state.status !== "complete";
   if (unfinished) {
@@ -614,6 +630,7 @@ const startGoalEffect = Effect.fnUntraced(function* (
       );
       return;
     }
+    const startingEpoch = runtime.commandEpoch;
     const replace = yield* Effect.tryPromise({
       try: () =>
         ctx.ui.confirm(
@@ -622,13 +639,19 @@ const startGoalEffect = Effect.fnUntraced(function* (
         ),
       catch: uiError,
     });
-    if (!replace || !ownsCommand()) return;
+    if (
+      !replace ||
+      runtime.lifecycleGeneration !== generation ||
+      runtime.commandEpoch !== startingEpoch
+    )
+      return;
   }
 
+  const ownsCommand = claimCommandEpoch(runtime, generation);
   const hold: ContinuationHold = { keepsManualRecovery: false };
   runtime.continuationHeld = hold;
   const started = yield* Effect.exit(
-    startHeldGoalEffect(scope, objective, unfinished, hold),
+    startHeldGoalEffect(scope, ownsCommand, objective, unfinished, hold),
   );
   const released = releaseContinuationHold(pi, runtime, ctx, hold);
   if (released && runtime.lifecycleGeneration === generation)
@@ -662,11 +685,6 @@ export function registerGoalCommand(
     const ownsGoal = (): boolean =>
       runtime.lifecycleGeneration === generation &&
       runtime.state === initiatingState;
-    if (command.kind !== "status") runtime.commandEpoch += 1;
-    const epoch = runtime.commandEpoch;
-    const ownsCommand = (): boolean =>
-      runtime.lifecycleGeneration === generation &&
-      runtime.commandEpoch === epoch;
 
     if (
       command.kind === "edit" &&
@@ -686,7 +704,6 @@ export function registerGoalCommand(
       ctx,
       generation,
       ownsGoal,
-      ownsCommand,
     };
     switch (command.kind) {
       case "status":

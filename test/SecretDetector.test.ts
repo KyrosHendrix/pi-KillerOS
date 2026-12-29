@@ -18,6 +18,7 @@ const tokens: ReadonlyArray<readonly [label: string, value: string]> = [
   ["AWS session key", `ASIA${"7".repeat(16)}`],
   ["Google API key", `AIza${"b".repeat(35)}`],
   ["Google OAuth access token", `ya29.${"a0AfH6SM".repeat(3)}`],
+  ["Google OAuth ya29.c access token", `ya29.c.b0Aaekm1${"A".repeat(25)}`],
   ["GitHub token", `ghp_${"a".repeat(36)}`],
   ["GitHub server token", `ghs_${"Z".repeat(40)}`],
   ["GitHub fine-grained token", `github_pat_${"x".repeat(22)}`],
@@ -39,6 +40,14 @@ const tokens: ReadonlyArray<readonly [label: string, value: string]> = [
   [
     "Discord canary webhook URL",
     `https://canary.discordapp.com/api/webhooks/${"1".repeat(18)}/${"d".repeat(64)}`,
+  ],
+  [
+    "Discord versioned webhook URL",
+    `https://discord.com/api/v10/webhooks/${"1".repeat(18)}/${"d".repeat(64)}`,
+  ],
+  [
+    "Discord webhook URL ending in hyphen",
+    `https://discord.com/api/webhooks/${"1".repeat(18)}/${"d".repeat(59)}-`,
   ],
   ["OpenAI key over 255 characters", `sk-proj-${"p".repeat(300)}`],
   ["Stripe restricted key", `rk_live_${"s".repeat(24)}`],
@@ -114,9 +123,37 @@ test("placeholders in token positions are not credentials", () => {
     "Server=db;Password=…;",
     "Server=db;Password=••••;",
     "Server=db;Password=(redacted);",
+    '{"conn":"Server=db;Password=***"}',
+    '{"conn":"Server=db;Password=[REDACTED]"}',
+    '{"npmrc":"//registry.npmjs.org/:_authToken=${NPM_TOKEN}"}',
+    '"Use Server=db;Password=***."',
+    '["Server=db;Password=***"]',
+    JSON.stringify('{"conn":"Server=db;Password=***"}'),
+    JSON.stringify(JSON.stringify('{"conn":"Server=db;Password=***"}')),
+    JSON.stringify({ conn: 'Server=db;Password="***"' }),
+    '{"conn":"Server=db;Password="}',
+    "Use Server=db;Password=***. Next step.",
     "The token starts with eyJ and has three parts.",
   ])
     assert.equal(containsLikelySecret(text), false, text);
+});
+
+test("suffixed and escaped masked token values remain credentials", () => {
+  for (const text of [
+    "Server=db;Password=***real",
+    "Server=db;Password=***.abc",
+    "Server=db;Password=***}real",
+    "Server=db;Password=***]real",
+    "Server=db;Password=***)real",
+    "Server=db;Password=.",
+    '{"conn":"Server=db;Password=***real"}',
+    '{"conn":"Server=db;Password=***.abc"}',
+    String.raw`{"conn":"Server=db;Password=***\"real"}`,
+    String.raw`{"conn":"Server=db;Password=\"hunter2\""}`,
+    '{"npmrc":"//registry.npmjs.org/:_authToken=${NPM_TOKEN}real"}',
+    '{"npmrc":"//registry.npmjs.org/:_authToken=${NPM_TOKEN}.abc"}',
+  ])
+    assert.equal(containsLikelySecret(text), true, text);
 });
 
 test("every assignment pattern flags a credential line in a summary, but not a mid-sentence mention", function* () {
@@ -466,8 +503,12 @@ test("near misses and ordinary handoff prose are not credentials", function* () 
     `sk-${"o".repeat(19)}`,
     `xoxb-${"1".repeat(9)}`,
     "ya29.<token>",
+    "ya29.c.<token>",
+    "ya29.c.short",
+    `ya29.${".".repeat(25)}`,
     "https://hooks.slack.com/services/T123/B456/short",
     "https://discord.com/api/webhooks/12345/short",
+    `https://discord.com/api/v10/webhooks/${"1".repeat(18)}/${"d".repeat(59)}`,
     "https://example.test/repo.git",
     "https://user@example.test/repo.git",
     "-----BEGIN PUBLIC KEY-----",

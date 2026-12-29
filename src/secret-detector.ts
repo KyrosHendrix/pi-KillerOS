@@ -1,10 +1,12 @@
-const MASKED_TOKEN_VALUE = String.raw`(?:["'\x60]{0,2}(?:$|[\s;,)])|["'\x60]?(?:\*+|•+|\.{3,}|…+|[[(]?redacted[\])]?|%\w+%|\$\{\w+\}|<[^<>\s"'\x60;]+>|\{[^{}\s"'\x60;]+\})["'\x60]{0,2}(?:$|[\s;,)]))`;
+const MASKED_CLOSE = String.raw`(?:\\*["'\x60]|[)\]}])`;
+const MASKED_TERMINATOR = String.raw`(?:$|[\s;,]|(?:\.${MASKED_CLOSE}*(?:$|[\s,])))`;
+const MASKED_TOKEN_VALUE = String.raw`(?:$|[\s;,]|${MASKED_CLOSE}+${MASKED_TERMINATOR}|(?:\\*["'\x60])?(?:\*+|•+|\.{3,}|…+|[[(]?redacted[\])]?|%\w+%|\$\{\w+\}|<[^<>\s"'\x60;]+>|\{[^{}\s"'\x60;]+\})${MASKED_CLOSE}*${MASKED_TERMINATOR})`;
 
 const TOKEN_PATTERNS = [
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/u,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/u,
   /\bAIza[0-9A-Za-z_-]{35}\b/u,
-  /\bya29\.[A-Za-z0-9_-]{20}/u,
+  /\bya29\.[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){19}/u,
   /\bGOCSPX-[A-Za-z0-9_-]{28}/u,
   /\bgh[opurs]_[A-Za-z0-9]{36}/u,
   /\bgithub_pat_[A-Za-z0-9_]{20}/u,
@@ -19,7 +21,7 @@ const TOKEN_PATTERNS = [
   /\bxox[baprs]-[A-Za-z0-9-]{10}/u,
   /\bxapp-\d-[A-Z0-9]+-\d+-[A-Za-z0-9]{24}/u,
   /\bhttps:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{8,}\/B[A-Z0-9]{8,}\/[A-Za-z0-9]{20,}\b/u,
-  /\bhttps:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d{17,20}\/[A-Za-z0-9_-]{60,}\b/u,
+  /\bhttps:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d{17,20}\/[A-Za-z0-9_-]{60}/u,
   /(?<![A-Za-z0-9_-])(?:ghs_\d+_)?eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16}/u,
   /\bBearer[\t ]+(?![A-Z][A-Z\d]*_[A-Z\d_]*(?!\w))(?=[A-Za-z_~+-]*\d)[A-Za-z0-9_~+-]{20}/u,
   new RegExp(
