@@ -149,7 +149,7 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
   const importMatch = local.text.trim().match(/^@(.+)$/u);
   let content = local.text;
   if (importMatch) {
-    const requestedPath = (importMatch[1] ?? "").trim();
+    const requestedPath = importMatch[1].trim();
     const importedPath =
       requestedPath.startsWith("~/") || requestedPath.startsWith("~\\")
         ? path.join(os.homedir(), requestedPath.slice(2))

@@ -110,13 +110,11 @@ const ObjectiveSchema = Schema.String.check(
   ),
 );
 
-export function normalizeGoalText(
-  value: string,
-  limit: number,
-  label: string,
-): string {
-  if (!fitsCodePoints(value, limit))
-    throw new Error(`${label} must not exceed ${limit} characters`);
+export function normalizeGoalText(value: string, label: string): string {
+  if (!fitsCodePoints(value, GOAL_EVIDENCE_LIMIT))
+    throw new Error(
+      `${label} must not exceed ${GOAL_EVIDENCE_LIMIT} characters`,
+    );
   const normalized = safeTerminalText(value).trim();
   if (!normalized) throw new Error(`${label} must not be empty`);
   return normalized;
@@ -318,13 +316,10 @@ export const checkGoalFilesEffect = Effect.fn("goal-state.checkGoalFiles")(
   },
 );
 
-export function boundGoalText(
-  value: string,
-  limit = GOAL_EVIDENCE_LIMIT,
-): string {
+export function boundGoalText(value: string): string {
   const text = safeTerminalText(value).trim();
-  if (fitsCodePoints(text, limit)) return text;
-  let remaining = limit;
+  if (fitsCodePoints(text, GOAL_EVIDENCE_LIMIT)) return text;
+  let remaining = GOAL_EVIDENCE_LIMIT;
   let bounded = "";
   for (const { segment } of graphemeSegmenter.segment(text)) {
     remaining -= codePointCount(segment);
@@ -392,7 +387,7 @@ export function createNewGoalState(
   baselineTokens: number,
   now: number,
 ): GoalState {
-  return omitUndefined({
+  return {
     version: GOAL_VERSION,
     revision: 1,
     objective,
@@ -406,7 +401,7 @@ export function createNewGoalState(
     baselineTokens,
     turnPhase: "ready",
     maxTurns: DEFAULT_GOAL_MAX_TURNS,
-  });
+  };
 }
 
 function nextRevision(current: GoalState): number {
@@ -508,7 +503,7 @@ export function editGoalState(
   current: Extract<GoalState, { status: "active" | "paused" }>,
   objective: string,
   now: number,
-  keepManualRecovery = false,
+  keepManualRecovery: boolean,
 ): GoalState {
   const common = {
     version: current.version,

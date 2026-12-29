@@ -21,41 +21,24 @@ import {
   findSlashCommandTokens,
   type SlashCommandResolver,
 } from "./commands.ts";
-
-class PackageVersionReadError extends Schema.TaggedError<PackageVersionReadError>()(
-  "PackageVersionReadError",
-  {
-    cause: Schema.Defect(),
-  },
-) {}
+import { attemptEffect } from "./pi-context.ts";
 
 const PackageVersion = Schema.Struct({
   version: Schema.String,
 });
 
-const readPackageVersionEffect = Effect.fn("shell-ui.readPackageVersion")(
-  function* (
-    path: string | URL,
-  ): Effect.fn.Return<string | undefined, PackageVersionReadError> {
-    const parsed: unknown = yield* Effect.try({
-      try: (): unknown => JSON.parse(readFileSync(path, "utf8")),
-      catch: (cause) => new PackageVersionReadError({ cause }),
-    });
-    return Option.getOrUndefined(
-      Option.map(
-        Schema.decodeUnknownOption(PackageVersion)(parsed),
-        (value) => value.version,
+const packageManifest = Effect.runSync(
+  attemptEffect(
+    (): unknown =>
+      JSON.parse(
+        readFileSync(new URL("../package.json", import.meta.url), "utf8"),
       ),
-    );
-  },
-  Effect.catchTag("PackageVersionReadError", () =>
-    Effect.succeed<string | undefined>(undefined),
+    undefined,
   ),
 );
-
-const KILLEROS_VERSION = Effect.runSync(
-  readPackageVersionEffect(new URL("../package.json", import.meta.url)),
-);
+const KILLEROS_VERSION = Option.getOrUndefined(
+  Schema.decodeUnknownOption(PackageVersion)(packageManifest),
+)?.version;
 
 const STARTUP_TIPS = [
   "Press Shift+Enter to insert a line break without sending.",
@@ -159,7 +142,7 @@ class PiStartupHeader {
     const directoryLabel = `${theme.fg("dim", "directory: ")}${theme.fg("text", directory)}`;
     const rows = [identity, agent, directoryLabel].map(
       (text, index) =>
-        `${theme.fg("accent", MASTHEAD_MARK[index] ?? "")}${MASTHEAD_GAP}${truncateToWidth(text, textWidth, "…")}`,
+        `${theme.fg("accent", MASTHEAD_MARK[index])}${MASTHEAD_GAP}${truncateToWidth(text, textWidth, "…")}`,
     );
     return [...rows, "", ...this.tipLines(width, theme)];
   }
@@ -193,7 +176,7 @@ function extractTerminalSequence(
   const next = text[position + 1];
   if (next === "[") {
     let end = position + 2;
-    while (end < text.length && !/[\x40-\x7E]/u.test(text[end] ?? "")) end += 1;
+    while (end < text.length && !/[\x40-\x7E]/u.test(text[end])) end += 1;
     if (end < text.length)
       return {
         code: text.slice(position, end + 1),
@@ -243,7 +226,7 @@ function highlightSlashCommands(
     const start = index;
     const plainStart = plain.length;
     while (index < line.length && !extractTerminalSequence(line, index)) {
-      plain += line[index] ?? "";
+      plain += line[index];
       index += 1;
     }
     chunks.push({
@@ -324,7 +307,7 @@ class PiCodeEditor extends CustomEditor {
       return ["", ...lines.map((line) => truncateToWidth(line, width, ""))];
     let bottomBorderIndex = lines.length - 1;
     for (let index = lines.length - 1; index >= 1; index -= 1) {
-      if (isBorderLine(lines[index] ?? "")) {
+      if (isBorderLine(lines[index])) {
         bottomBorderIndex = index;
         break;
       }
@@ -340,7 +323,7 @@ class PiCodeEditor extends CustomEditor {
     const isValidCommand = (name: string): boolean =>
       (catalog ??= this.commandResolver.getCommandCatalog()).has(name);
     const rendered: string[] = [];
-    const top = stripAnsi(lines[0] ?? "");
+    const top = stripAnsi(lines[0]);
     const isScrolledHeader = top.includes("↑");
     if (isScrolledHeader) {
       const count = top.match(/↑\s*(\d+)/)?.[1] ?? "";
@@ -352,7 +335,7 @@ class PiCodeEditor extends CustomEditor {
       const prefix = isPromptLine
         ? this.runtimeTheme.fg(isShellCommand ? "bashMode" : "text", "❯\u00A0")
         : "  ";
-      let content = lines[index] ?? "";
+      let content = lines[index];
       if (isPromptLine && isEmpty) {
         const first = this.suggestion.slice(0, 1);
         const rest = this.suggestion.slice(1);
@@ -367,14 +350,14 @@ class PiCodeEditor extends CustomEditor {
       rendered.push(`${prefix}${padRight(content, innerWidth)}`);
     }
 
-    const bottom = stripAnsi(lines[bottomBorderIndex] ?? "");
+    const bottom = stripAnsi(lines[bottomBorderIndex]);
     if (bottom.includes("↓")) {
       const count = bottom.match(/↓\s*(\d+)/)?.[1] ?? "";
       rendered.push(truncateToWidth(dim(`  ↓ ${count} more`), width, ""));
     }
 
     for (let index = bottomBorderIndex + 1; index < lines.length; index += 1) {
-      rendered.push(`  ${padRight(lines[index] ?? "", innerWidth)}`);
+      rendered.push(`  ${padRight(lines[index], innerWidth)}`);
     }
     return [
       this.runtimeTheme.fg(
@@ -410,7 +393,7 @@ export function createShellUi(
       return activeHeader;
     });
     ctx.ui.setHiddenThinkingLabel("└ Thinking…");
-    const existingEditorFactory = ctx.ui.getEditorComponent?.();
+    const existingEditorFactory = ctx.ui.getEditorComponent();
     if (
       !existingEditorFactory ||
       existingEditorFactory === killerosEditorFactory

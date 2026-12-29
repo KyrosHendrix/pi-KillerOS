@@ -175,7 +175,7 @@ function fencedCodeRanges(document: string): TextRange[] {
   let fenceLength = 0;
   for (const line of document.matchAll(/[^\r\n]*(?:\r\n|\n|$)/g)) {
     if (line[0].length === 0) break;
-    const lineStart = line.index ?? 0;
+    const lineStart = line.index;
     const lineEnd = lineStart + line[0].length;
     const text = line[0].replace(/\r?\n$/, "");
     const fence = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(text);
@@ -678,7 +678,7 @@ const handoffCommandEffect = Effect.fnUntraced(function* (
       ),
     );
   const withSessionEffect = (destination: ReplacedSessionContext) =>
-    Effect.gen(function* (): Effect.fn.Return<void> {
+    Effect.sync(() => {
       if (setupState.failure) {
         reportError(destination, "Handoff failed", setupState.failure.error);
         return;

@@ -81,7 +81,7 @@ function getSlashCommandPrefix(
   line: string,
 ): { prefix: string; slashIndex: number } | undefined {
   const match = SLASH_COMMAND_PREFIX_PATTERN.exec(line);
-  if (!match || match.index === undefined) return undefined;
+  if (!match) return undefined;
   const prefix = match[1] ?? "";
   const slashIndex = match.index + (match[0].startsWith("/") ? 0 : 1);
   return { prefix, slashIndex };
@@ -179,15 +179,10 @@ export function createSlashCommandResolver(
 function scoreCommandMatch(name: string, prefix: string): number {
   if (!prefix) return 1;
   const normalizedName = name.toLowerCase();
-  const normalizedPrefix = prefix.toLowerCase();
-  if (normalizedName.startsWith(normalizedPrefix)) return 100;
-  if (
-    normalizedName
-      .split(/[:\-_]/)
-      .some((token) => token.startsWith(normalizedPrefix))
-  )
+  if (normalizedName.startsWith(prefix)) return 100;
+  if (normalizedName.split(/[:\-_]/).some((token) => token.startsWith(prefix)))
     return 80;
-  if (normalizedName.includes(normalizedPrefix)) return 50;
+  if (normalizedName.includes(prefix)) return 50;
   return 0;
 }
 

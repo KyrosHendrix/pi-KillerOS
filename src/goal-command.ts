@@ -44,11 +44,6 @@ import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export const GOAL_COMMAND_SYNTAX = "/goal [objective|edit|pause|resume|clear]";
 
-class GoalUiError extends Schema.TaggedError<GoalUiError>()("GoalUiError", {
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
-
 class GoalCommandError extends Schema.TaggedError<GoalCommandError>()(
   "GoalCommandError",
   {
@@ -56,10 +51,6 @@ class GoalCommandError extends Schema.TaggedError<GoalCommandError>()(
     cause: Schema.Defect(),
   },
 ) {}
-
-function uiError(cause: unknown): GoalUiError {
-  return new GoalUiError({ message: errorMessage(cause), cause });
-}
 
 function commandError(cause: unknown): GoalCommandError {
   return new GoalCommandError({ message: errorMessage(cause), cause });
@@ -75,7 +66,7 @@ function waitForIdleEffect(
 }
 
 type GoalCommandFailure =
-  | GoalUiError
+  | GoalCommandError
   | GoalPersistenceError
   | GoalTransitionError;
 
@@ -252,7 +243,7 @@ const showGoalStatusEffect = Effect.fnUntraced(function* (
         goalStatusSummary(state, ctx, now),
         actions.map((action) => action.label),
       ),
-    catch: uiError,
+    catch: commandError,
   });
   if (!ownsGoal()) return;
   const action = actions.find((candidate) => candidate.label === selected);
@@ -261,7 +252,7 @@ const showGoalStatusEffect = Effect.fnUntraced(function* (
     const confirmed = yield* Effect.tryPromise({
       try: () =>
         ctx.ui.confirm("Clear goal?", safeTerminalText(state.objective)),
-      catch: uiError,
+      catch: commandError,
     });
     if (!confirmed) return;
   }
@@ -491,10 +482,7 @@ const saveEditedGoalEffect = Effect.fnUntraced(function* (
   state: Extract<GoalState, { status: "active" | "paused" }>,
   objective: string,
   keepsManualRecovery: boolean,
-): Effect.fn.Return<
-  void,
-  GoalCommandError | GoalPersistenceError | GoalTransitionError
-> {
+): Effect.fn.Return<void, GoalCommandFailure> {
   const now = yield* Clock.currentTimeMillis;
   const next = yield* Effect.try({
     try: () => editGoalState(state, objective, now, keepsManualRecovery),
@@ -657,7 +645,7 @@ const startGoalEffect = Effect.fnUntraced(function* (
           "Replace active goal",
           "Replace the current unfinished goal and discard its continuation state?",
         ),
-      catch: uiError,
+      catch: commandError,
     });
     if (
       !replace ||
@@ -762,7 +750,7 @@ export function registerGoalCommand(
       ];
       return actions
         .filter((action) => action.value.startsWith(normalized))
-        .map((action) => ({ ...action, label: action.value.trimEnd() }));
+        .map((action) => ({ ...action, label: action.value }));
     },
     handler: (args, ctx) =>
       Effect.runPromise(handleGoalCommandEffect(args, ctx)),

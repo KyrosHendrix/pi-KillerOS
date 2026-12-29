@@ -165,7 +165,7 @@ function normalizeUpdateText(
   label: string,
 ): Effect.Effect<string, GoalUpdateError> {
   return Effect.try({
-    try: () => normalizeGoalText(value, GOAL_EVIDENCE_LIMIT, label),
+    try: () => normalizeGoalText(value, label),
     catch: updateErrorFromCause,
   });
 }

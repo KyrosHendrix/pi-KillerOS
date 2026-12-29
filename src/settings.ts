@@ -28,7 +28,7 @@ import {
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { errorMessage, hasErrorCode } from "./errors.ts";
 
-export type KillerosSettings = Record<string, unknown>;
+type KillerosSettings = Record<string, unknown>;
 type KillerosSettingsUpdate =
   | Readonly<Record<string, unknown>>
   | ((
