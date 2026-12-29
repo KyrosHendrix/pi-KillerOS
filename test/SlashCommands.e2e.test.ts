@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import * as Effect from "effect/Effect";
 import { createSlashCommandResolver } from "../src/commands.ts";
-import { test, wait } from "./support/EffectTest.ts";
+import { test } from "./support/EffectTest.ts";
 import { has, record, records, type Json } from "./support/JsonRecord.ts";
 import { scenarioRunner, type ScenarioPi } from "./support/ScenarioPi.ts";
 
@@ -131,8 +131,8 @@ test("Slash tokenization, resolution, and highlighting agree in the live editor"
       ["\t/goal", ["/goal"]],
       ["(/goal", []],
       [
-        "/settings /exit /handoff /release /skill:review",
-        ["/settings", "/exit", "/handoff", "/release", "/skill:review"],
+        "/settings /quit /handoff /release /skill:review",
+        ["/settings", "/quit", "/handoff", "/release", "/skill:review"],
       ],
     ] as const) {
       const { styled, plain } = yield* draft(pi, text);
@@ -262,7 +262,7 @@ test("Pi lists the KillerOS commands and completes command subcommands", functio
         .map(String)
         .filter((name) => !others.test(name))
         .sort(),
-      ["auto-compact", "codex-fast", "exit", "goal", "handoff", "notification"],
+      ["auto-compact", "codex-fast", "goal", "handoff", "notification"],
     );
     for (const [command, expected] of [
       ["/goal ", ["clear", "edit", "pause", "resume"]],
@@ -285,23 +285,3 @@ test("Pi lists the KillerOS commands and completes command subcommands", functio
     }
   });
 }, 120_000);
-
-for (const active of [false, true])
-  test(`/exit ${active ? "aborts the active request and quits" : "quits an idle Pi"}`, function* (t) {
-    yield* run(t, { mode: "tui" }, function* (pi) {
-      if (active) {
-        pi.provider.holdPartialResponse("SLASH active barrier");
-        yield* pi.prompt("Hold this request.");
-        yield* pi.screen("SLASH active barrier");
-      }
-      const before = yield* pi.prompt("/exit");
-      yield* pi.event("session_shutdown", { reason: "quit" }, before);
-      assert.equal(yield* wait(pi.terminal.waitForExit()), 0);
-      assert.deepEqual(
-        pi.events("agent_end").map(({ stopReason }) => stopReason),
-        active ? ["aborted"] : [],
-      );
-      if (active)
-        assert.equal(yield* wait(pi.provider.requests[0].completion), "closed");
-    });
-  });

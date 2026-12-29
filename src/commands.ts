@@ -3,19 +3,6 @@ import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { Effect } from "./effect.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
-export function registerAliases(pi: ExtensionAPI): void {
-  pi.registerCommand("exit", {
-    description: "Quit Pi gracefully",
-    handler: (_args, ctx) =>
-      Effect.runPromise(
-        Effect.sync(() => {
-          if (!ctx.isIdle()) ctx.abort();
-          ctx.shutdown();
-        }),
-      ),
-  });
-}
-
 interface CommandInfo {
   name: string;
   description?: string;

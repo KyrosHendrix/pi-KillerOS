@@ -415,8 +415,6 @@
     "The editor marks a draft that runs as a shell command": 0.8
   },
   "test/SlashCommands.e2e.test.ts": {
-    "/exit aborts the active request and quits": 0.6,
-    "/exit quits an idle Pi": 0.5,
     "commands known only from another suggestion source stay safe and can be cleared": 0,
     "Editor and autocomplete use the shared resolver, theme role, and safe widths": 2.6,
     "Pi lists the KillerOS commands and completes the /goal subcommands": 0.7,

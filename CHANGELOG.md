@@ -11,6 +11,8 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ### Changed
 
+- Raised the minimum supported Pi version to 1.12.0. Run `pi update` if yours is older.
+- Removed `/exit` because it did the same as Pi's own `/quit`. Use `/quit` instead: Pi now sends `/exit` to the model as a message.
 - KillerOS now starts much faster: it adds about a tenth or less of the time it used to add to Pi's startup. When you install or update from GitHub, KillerOS downloads a build tool and prepares the faster version. If that step fails, or if Pi is set to install packages with pnpm, GitHub installs still work but start as before.
 - Installing or updating from GitHub with npm now skips looking up developer tools that KillerOS doesn't need to run, so there is less to wait for.
 - The file that starts KillerOS is now `index.ts` instead of `Killeros.ts`, and packages can now import `killeros` directly. If you turned KillerOS on or off with `pi config`, check it again after you update: KillerOS can turn back on if you disabled it, or stop loading if you enabled it only for one project. If your own code names `Killeros.ts`, import `killeros` or `killeros/index.ts`.

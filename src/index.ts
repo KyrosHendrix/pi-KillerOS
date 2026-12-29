@@ -6,7 +6,6 @@ import {
 } from "./auto-compaction.ts";
 import {
   createSlashCommandResolver,
-  registerAliases,
   registerSlashAutocomplete,
 } from "./commands.ts";
 import { registerFooter } from "./footer.ts";
@@ -62,7 +61,6 @@ export default function Killeros(
   registerGoalRuntime(pi, goalRuntime);
   registerPersonalInstructions(pi);
   registerTaskList(pi);
-  registerAliases(pi);
   registerHandoff(pi, goalRuntime, options.handoffMaxTokens);
   registerSlashAutocomplete(pi, commandResolver);
   const updateFooterPreference = registerFooter(pi, goalRuntime);
