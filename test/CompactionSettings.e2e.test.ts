@@ -69,7 +69,7 @@ test("RPC /auto-compact warns that it cannot run while Pi's own compaction is of
   yield* run(t, { settings: off }, function* (pi) {
     seed(pi, { enabled: true, percentRemaining: 40 });
     const blocked =
-      "It won't run while Pi's own automatic compaction is off. Turn on Auto-compact in Pi's /settings.";
+      "It won't run while Pi's own automatic compaction is off. Turn on Auto-compact in Pi's /settings, or compaction.enabled in this project's .pi/settings.json if it is set there.";
     for (const [argument, notice] of [
       ["status", ": on at 40% remaining"],
       ["on", ": on at 40% remaining"],

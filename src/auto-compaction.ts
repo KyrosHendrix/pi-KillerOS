@@ -31,7 +31,7 @@ export const AUTO_COMPACT_COMMAND_SYNTAX =
   "/auto-compact [status|on|off|default|<percent>]";
 const AUTO_COMPACT_DESCRIPTION = "Inspect or change automatic compaction";
 const PI_COMPACTION_OFF_NOTICE =
-  "It won't run while Pi's own automatic compaction is off. Turn on Auto-compact in Pi's /settings.";
+  "It won't run while Pi's own automatic compaction is off. Turn on Auto-compact in Pi's /settings, or compaction.enabled in this project's .pi/settings.json if it is set there.";
 const COMPACT_SETTLED_ARGUMENT = "settled";
 const AUTO_COMPACTION_MESSAGE_TYPE = "killeros-auto-compaction";
 const AUTO_COMPACTION_MESSAGE =

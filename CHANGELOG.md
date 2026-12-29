@@ -6,7 +6,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 ### Fixed
 
-- `/auto-compact` now warns you when automatic compaction can't run because Auto-compact is off in Pi's `/settings`. Before, it said "on" even though nothing would compact.
+- `/auto-compact` now warns you when automatic compaction can't run because Pi's own compaction is turned off. Before, it said "on" even though nothing would compact.
 - KillerOS now skips `AGENTS.local.md`, or the file it imports, when it isn't valid UTF-8, and shows a warning. Before, it sent garbled characters to the model. If you see the warning, save the file as UTF-8.
 
 ## [4.5.0] - 2026-12-29
