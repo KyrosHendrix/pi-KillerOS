@@ -86,6 +86,7 @@
     "effect": "4.2.1"
   },
   "overrides": {
-    "brace-expansion": "5.0.12"
+    "brace-expansion": "5.1.6",
+    "minimatch": "11.0.25"
   }
 }
