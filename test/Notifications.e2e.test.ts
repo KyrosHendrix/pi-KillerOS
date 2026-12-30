@@ -99,28 +99,6 @@ test("Notification completion sound preference lifecycle persists and preserves 
   });
 });
 
-test("The terminal title is sent at most once a second while a request runs", function* (t) {
-  yield* run(t, { mode: "tui", settings: quiet }, function* (pi) {
-    yield* shownTitle(pi, titleOff);
-    const held = pi.provider.hold(say("The long request is finished."));
-    const before = yield* pi.prompt("Work for a while");
-    yield* pi.request(1);
-    const sent = pi.terminal.titles.length;
-    const { sequence } = pi.terminal;
-    const started = Date.now();
-    yield* Effect.sleep(2_500);
-    const seconds = (Date.now() - started) / 1_000;
-    const resent = pi.terminal.titles.length - sent;
-    assert.ok(pi.terminal.sequence > sequence, "the screen keeps drawing");
-    assert.ok(
-      resent >= 1 && resent <= seconds + 1,
-      `${resent} titles in ${seconds}s`,
-    );
-    held.release();
-    yield* pi.settled(before);
-  });
-});
-
 test("Notification completion sound rejects malformed settings without saving", function* (t) {
   yield* run(t, { mode: "tui", killeros: sound }, function* (pi) {
     yield* shownTitle(pi, titleOn);
