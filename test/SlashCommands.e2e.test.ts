@@ -130,6 +130,8 @@ test("Slash tokenization, resolution, and highlighting agree in the live editor"
       ["https://example.com /src/index.ts //comment", []],
       ["\t/goal", ["/goal"]],
       ["(/goal", []],
+      ["!cmd /goal", []],
+      [" !!cmd\n/goal", []],
       [
         "/settings /quit /handoff /release /skill:review",
         ["/settings", "/quit", "/handoff", "/release", "/skill:review"],
@@ -158,6 +160,7 @@ test("Slash tokenization, resolution, and highlighting agree in the live editor"
       ["\t/goal", true],
       ["https://example.com", false],
       ["(/goal", false],
+      ["!cmd /go", false],
     ] as const)
       assert.equal(
         labelsOf(yield* suggest(pi, text)).includes("/goal"),
