@@ -881,6 +881,30 @@ test("handoff refuses a saved goal that holds a credential before asking the pro
   });
 });
 
+test("handoff rejects a credential in the focus before asking the model", function* (t) {
+  yield* run(t, {}, function* (pi) {
+    for (const [focus, category] of [
+      ["Publish with -----BEGIN PRIVATE KEY-----", "a recognized credential"],
+      [
+        "password: fixture-only-value",
+        "a key: value line that names a password, token, secret, or API key",
+      ],
+    ] as const)
+      yield* refused(
+        pi,
+        `Handoff failed: The requested focus contains unsafe content: ${category}. Remove the credential, then try again`,
+        focus,
+      );
+    pi.counts({ requests: 0 });
+    const focus = "Rotate the API token";
+    yield* accepted(
+      pi,
+      summary({ "Exact next action": `Focus: ${focus}` }),
+      focus,
+    );
+  });
+});
+
 test("handoff rejects framing and password output without echoing the value", function* (t) {
   yield* run(t, {}, function* (pi) {
     yield* rejected(

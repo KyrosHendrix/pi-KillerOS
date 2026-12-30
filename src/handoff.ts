@@ -512,13 +512,18 @@ const prepareHandoffEffect = Effect.fnUntraced(function* (
     return yield* handoffError(
       `The saved goal contains unsafe content: ${goalSecret}. Remove the credential with /goal edit, or run /goal clear, then try again`,
     );
+  const focus = safeTerminalText(args).trim();
+  const focusSecret = likelySecretCategory(focus);
+  if (focusSecret)
+    return yield* handoffError(
+      `The requested focus contains unsafe content: ${focusSecret}. Remove the credential, then try again`,
+    );
   const { messages } = ctx.sessionManager.buildSessionProjection();
   const conversation = serializeConversation(convertToLlm(messages));
   if (!conversation.trim())
     return yield* Effect.die(
       new Error("No usable session context is available"),
     );
-  const focus = safeTerminalText(args).trim();
   let maxTokens = DEFAULT_HANDOFF_MAX_TOKENS;
   const decodedOverride = decodePositiveInt(handoffMaxTokens);
   if (Option.isSome(decodedOverride)) {
