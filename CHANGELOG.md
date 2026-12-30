@@ -12,6 +12,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - `/handoff` no longer stops on placeholders in credential lines, such as `API_KEY=${API_KEY}`, `password: <your-password>` or `export TOKEN=$TOKEN`. The same placeholders are now accepted everywhere KillerOS looks for credentials.
 - When a new goal is waiting for the current request to finish, `/goal`, `/goal pause` and `/goal resume` now say so instead of "No goal is set". Run `/goal clear` to cancel it.
 - No-op or cancelled `/goal` commands (such as resuming an active goal, pausing a paused one, or cancelling a replace prompt) no longer drop a waiting `/goal edit` or `/goal` start.
+- **Pause goal** and **Clear goal** in the `/goal` panel now work when the agent records progress while the panel is open. Before, your choice was ignored without a message and the goal kept running.
 
 ## [4.5.0] - 2026-12-29
 

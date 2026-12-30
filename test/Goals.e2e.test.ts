@@ -803,6 +803,28 @@ test("the TUI goal panel offers only actions valid for the saved status", functi
   });
 }, 120_000);
 
+test("the TUI goal panel still pauses a goal that recorded progress while it was open", function* (t) {
+  yield* run(t, { mode: "tui", settings }, function* (pi) {
+    const decision = pi.provider.hold(advance("Checked one file.", "Go on."));
+    pi.provider.holdPartialResponse("Finishing the turn.");
+    yield* pi.prompt("/goal Panel objective");
+    yield* pi.request(1);
+    yield* pi.prompt("/goal");
+    yield* pi.screen("Goal active · 1/20 turns", "Pause goal", "Clear goal");
+    decision.release();
+    const { completion } = yield* pi.request(2);
+    assert.equal(pi.goalEvents().at(-1), "continue");
+    pi.terminal.write("\x1b[13u");
+    yield* pi.screenUntil(
+      (screen) =>
+        screen.includes("/goal paused") && !screen.includes("Pause goal"),
+    );
+    assert.equal(yield* wait(completion), "closed");
+    assert.equal(pi.goalEvents().at(-1), "pause");
+    pi.counts({ requests: 2 });
+  });
+});
+
 function seedPanels(session: SessionManager): void {
   seedMessages(session);
   const root = session.getLeafId();
