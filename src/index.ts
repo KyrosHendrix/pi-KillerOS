@@ -55,7 +55,7 @@ export default function Killeros(
     pi,
     options.completionNotifications,
   );
-  registerShellUi(pi, commandResolver, completionNotifications.applyTitle);
+  registerShellUi(pi, commandResolver, completionNotifications.refreshTitle);
   registerGoalInterface(pi, goalRuntime);
   registerGoalCommand(pi, goalRuntime);
   registerGoalRuntime(pi, goalRuntime);

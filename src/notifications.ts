@@ -20,6 +20,7 @@ export interface CompletionNotificationDependencies {
   ring(): void;
 }
 
+const TITLE_RESEND_MILLISECONDS = 1_000;
 const COMPLETION_BELL_GLYPH = "󰂚";
 
 function createNotificationPreferenceStore(): NotificationPreferenceStore {
@@ -47,7 +48,7 @@ function formatNotificationTitle(
 }
 
 interface CompletionNotifications {
-  applyTitle: (ctx: ExtensionContext) => void;
+  refreshTitle: (ctx: ExtensionContext) => void;
   register: () => void;
 }
 
@@ -65,11 +66,41 @@ export function createCompletionNotifications(
   let requestPending = false;
   let lastStopReason: StopReason | undefined;
 
+  let sentTitle: { readonly text: string; readonly at: number } | undefined;
+  let resend: NodeJS.Timeout | undefined;
+
+  const currentTitle = (ctx: ExtensionContext): string =>
+    formatNotificationTitle(ctx.cwd, pi.getSessionName(), enabled);
+
+  const forgetTitle = (): void => {
+    clearTimeout(resend);
+    resend = undefined;
+    sentTitle = undefined;
+  };
+
   const applyTitle = (ctx: ExtensionContext): void => {
     if (ctx.mode !== "tui") return;
-    ctx.ui.setTitle(
-      formatNotificationTitle(ctx.cwd, pi.getSessionName(), enabled),
-    );
+    forgetTitle();
+    const text = currentTitle(ctx);
+    ctx.ui.setTitle(text);
+    sentTitle = { text, at: Date.now() };
+  };
+
+  const refreshTitle = (ctx: ExtensionContext): void => {
+    if (ctx.mode !== "tui") return;
+    const age = Date.now() - (sentTitle?.at ?? 0);
+    if (
+      sentTitle?.text !== currentTitle(ctx) ||
+      age < 0 ||
+      age >= TITLE_RESEND_MILLISECONDS
+    ) {
+      applyTitle(ctx);
+      return;
+    }
+    resend ??= setTimeout(
+      () => applyTitle(ctx),
+      TITLE_RESEND_MILLISECONDS - age,
+    ).unref();
   };
 
   const attempt = <A>(
@@ -170,10 +201,11 @@ export function createCompletionNotifications(
     });
 
     pi.on("session_shutdown", () => {
+      forgetTitle();
       requestPending = false;
       lastStopReason = undefined;
     });
   };
 
-  return { applyTitle, register };
+  return { refreshTitle, register };
 }
