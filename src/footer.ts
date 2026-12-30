@@ -21,7 +21,7 @@ import {
   modelDisplayName,
   padRight,
 } from "./display.ts";
-import { entryUsage, readContextUsage } from "./pi-context.ts";
+import { entryCost, readContextUsage } from "./pi-context.ts";
 import { goalElapsedMilliseconds } from "./goal-state.ts";
 import {
   onGoalChange,
@@ -107,7 +107,7 @@ export function formatContextProgress(
 function sumSessionCost(ctx: ExtensionContext): number {
   let total = 0;
   for (const entry of ctx.sessionManager.getEntries())
-    total += entryUsage(entry)?.cost.total ?? 0;
+    total += entryCost(entry);
   return total;
 }
 
