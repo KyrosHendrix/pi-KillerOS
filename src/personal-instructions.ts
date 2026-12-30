@@ -6,7 +6,8 @@ import {
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { Effect, Option } from "./effect.ts";
+import { Cause, Effect, Option } from "./effect.ts";
+import { hasErrorCode } from "./errors.ts";
 import { fileStamp, readUnlinkedFileEffect } from "./file-identity.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 import { containsLikelySecret } from "./secret-detector.ts";
@@ -66,19 +67,32 @@ const readContentEffect = Effect.fnUntraced(function* (
   return content;
 });
 
+type LocalFile =
+  | { readonly kind: "missing" | "not-utf8" | "unreadable" }
+  | { readonly kind: "text"; readonly text: string };
+
 const readLocalFileEffect = Effect.fnUntraced(
-  function* (cache: InstructionsCache, filePath: string) {
+  function* (
+    cache: InstructionsCache,
+    filePath: string,
+  ): Effect.fn.Return<LocalFile, unknown> {
     const file = yield* readContentEffect(cache, filePath);
-    if (file.notUtf8) return { notUtf8: true as const };
-    if (!file.text.trim()) return undefined;
+    if (file.notUtf8) return { kind: "not-utf8" };
+    if (!file.text.trim()) return { kind: "missing" };
     return {
-      notUtf8: false as const,
+      kind: "text",
       text: file.truncated
         ? `${file.text}\n\n[Personal instructions truncated by KillerOS]`
         : file.text,
     };
   },
-  Effect.catchCause(() => Effect.succeed(undefined)),
+  Effect.catchCause((cause) =>
+    Effect.succeed<LocalFile>({
+      kind: hasErrorCode(Cause.squash(cause), "ENOENT")
+        ? "missing"
+        : "unreadable",
+    }),
+  ),
 );
 
 function pathInside(root: string, candidate: string): boolean {
@@ -140,10 +154,14 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
     cache,
     path.join(cwd, PERSONAL_INSTRUCTIONS_FILE),
   );
-  if (!local) return {};
-  if (local.notUtf8)
+  if (local.kind === "missing") return {};
+  if (local.kind !== "text")
     return {
-      warning: `Personal instructions were not loaded from ${PERSONAL_INSTRUCTIONS_FILE}. Save it as UTF-8 text.`,
+      warning: `Personal instructions were not loaded from ${PERSONAL_INSTRUCTIONS_FILE}. ${
+        local.kind === "not-utf8"
+          ? "Save it as UTF-8 text."
+          : "Make it a regular file that you can read, not a link or a folder."
+      }`,
     };
 
   const importMatch = local.text.trim().match(/^@(.+)$/u);
