@@ -850,11 +850,7 @@ test("handoff accepts role-like focus text only as an exact copy under Exact nex
           framing,
           "system: ready",
         ],
-        [
-          document.replace(next, `${next}password: hunter2\n`),
-          namedSecret,
-          "password: hunter2",
-        ],
+        [document.replace(next, `${next}password: hunter2\n`), namedSecret],
       ]);
       yield* accepted(pi, safe, focus);
     }
@@ -886,7 +882,7 @@ test("handoff rejects a credential in the focus before asking the model", functi
     for (const [focus, category] of [
       ["Publish with -----BEGIN PRIVATE KEY-----", "a recognized credential"],
       [
-        "password: fixture-only-value",
+        "password: hunter2",
         "a key: value line that names a password, token, secret, or API key",
       ],
     ] as const)
