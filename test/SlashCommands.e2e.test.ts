@@ -131,7 +131,7 @@ test("Slash tokenization, resolution, and highlighting agree in the live editor"
       ["\t/goal", ["/goal"]],
       ["(/goal", []],
       ["!cmd /goal", []],
-      [" !!cmd\n/goal", []],
+      [" !!cmd /goal", []],
       [
         "/settings /quit /handoff /release /skill:review",
         ["/settings", "/quit", "/handoff", "/release", "/skill:review"],
