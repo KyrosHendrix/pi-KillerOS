@@ -122,6 +122,23 @@ test("Automatic compaction resumes the interrupted goal turn once and then rearm
   });
 }, 240_000);
 
+test("/goal counts the tokens that compacting its interrupted turn uses", function* (t) {
+  yield* run(t, { ...always, actions: ["default", "cancel"] }, function* (pi) {
+    pi.provider.enqueue(
+      writing(pi, "result.txt", 90_000),
+      say("The earlier history.", 5_000),
+      say("The interrupted turn.", 5_000),
+      say("The recovery stops without a new decision.", 1_000),
+    );
+    const before = yield* pi.prompt("/goal Write the file.");
+    yield* pi.compacted(1);
+    yield* pi.settled(before, 2);
+    yield* pi.idle();
+    assert.match(yield* pi.goalStatus(), / · 101k tokens$/mu);
+    pi.counts({ requests: 4, compactions: 1 });
+  });
+}, 240_000);
+
 test("Automatic compaction between goal turns starts the authorized next turn once", function* (t) {
   yield* run(
     t,
