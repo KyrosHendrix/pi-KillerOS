@@ -18,6 +18,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - Security: updated the `minimatch`, `brace-expansion`, and `ws` overrides to patched versions, fixing denial-of-service vulnerabilities in development and CI installs. Installed copies of KillerOS don't include these packages, so you have nothing to do.
 - No-op or cancelled `/goal` commands (such as resuming an active goal, pausing a paused one, or cancelling a replace prompt) no longer drop a waiting `/goal edit` or `/goal` start.
 - **Pause goal** and **Clear goal** in the `/goal` panel now work when the agent records progress while the panel is open. Before, your choice was ignored without a message and the goal kept running.
+- If you moved the interrupt action to a different key, the working message now names your key. Before, it always said `esc to interrupt`.
 
 ## [4.5.0] - 2026-12-29
 
