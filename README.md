@@ -73,7 +73,7 @@ Pi opens a linked session with a handoff summary instead of the whole transcript
 
 ### Go grab a coffee
 
-Type `/notification` to turn on the terminal bell. It rings when a request settles, which can happen before the whole goal is done. It's off by default.
+Type `/notification` and choose **On** to turn on the terminal bell. It rings when a request settles, which can happen before the whole goal is done. It's off by default.
 
 ## Commands
 
@@ -96,7 +96,7 @@ Type these in Pi. Replace anything in `<angle brackets>` with your own words. Sq
 
 /codex-fast                Toggle OpenAI fast mode
 /codex-fast status         Check fast mode
-/notification              Toggle the completion sound
+/notification              Choose On or Off for the completion sound
 /new                       Start a fresh Pi session
 /quit                      Quit Pi
 ```
