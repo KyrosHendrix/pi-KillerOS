@@ -429,7 +429,11 @@ const generateHandoffSummaryEffect = Effect.fnUntraced(function* (
   const model = ctx.model;
   if (!model) return yield* handoffError("No current model is available");
 
-  const reserveProblem = contextReserveProblem(ctx, options.maxTokens);
+  const maxTokens = Math.min(
+    options.maxTokens,
+    model.maxTokens > 0 ? model.maxTokens : Infinity,
+  );
+  const reserveProblem = contextReserveProblem(ctx, maxTokens);
   if (reserveProblem) return yield* handoffError(reserveProblem);
 
   const timestamp = yield* Clock.currentTimeMillis;
@@ -457,7 +461,7 @@ const generateHandoffSummaryEffect = Effect.fnUntraced(function* (
           ],
         },
         {
-          maxTokens: options.maxTokens,
+          maxTokens,
           signal: options.signal ?? signal,
         },
       ),
@@ -469,7 +473,7 @@ const generateHandoffSummaryEffect = Effect.fnUntraced(function* (
     );
   if (response.stopReason === "length") {
     return yield* handoffError(
-      `The handoff summary exceeded its ${options.maxTokens}-token output budget. Shorten the source session or raise the handoff token budget.`,
+      `The handoff summary exceeded its ${maxTokens}-token output budget. Shorten the source session or ${maxTokens < options.maxTokens ? "choose a model with a larger output limit" : "raise the handoff token budget"}.`,
     );
   }
   if (response.stopReason !== "stop")
