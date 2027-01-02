@@ -121,7 +121,7 @@ Use `/goal resume` to continue. If you've used your allowance, resuming grants a
 
 `/auto-compact off` turns off KillerOS's automatic compaction. Pi can still start its own compaction. If you turn off Pi's own compaction, with Auto-compact in `/settings` or `compaction.enabled` in a project's `.pi/settings.json`, KillerOS doesn't compact automatically either, and `/auto-compact` warns you. If a request in progress passes Pi's own `reserveTokens` limit, Pi compacts it instead of KillerOS. If automatic compaction fails, KillerOS tries again in your next request. If a compaction frees less than 10% of the threshold, KillerOS waits until context grows by that much before it compacts again. If context is still above the threshold after a compaction, KillerOS waits until it grows by 10% of the context window.
 
-For `/handoff`, wait until your saved session is idle and no goal is active. If there's too little context left, run `/compact` or lower `handoffMaxTokens`. If KillerOS detects a credential in the handoff summary or the saved goal, it stops before creating the linked session and names the kind of match without displaying the secret. It also stops if the summary leaves your focus out of `Exact next action`, or leaves out the saved goal's last evidence, blocker, next action, or checked files, or changes any of them; run `/handoff` again.
+For `/handoff`, wait until your saved session is idle and no goal is active. If there's too little context left, run `/compact` or lower `handoffMaxTokens`. If KillerOS detects a credential in your focus or the saved goal, it stops before asking the model. If it detects one in the handoff summary, it stops before creating the linked session. It names the kind of match without displaying the secret. It also stops if the summary leaves your focus out of `Exact next action`, or leaves out the saved goal's last evidence, blocker, next action, or checked files, or changes any of them; run `/handoff` again.
 
 </details>
 
@@ -171,7 +171,7 @@ Pi session files hold goal history as `killeros-goal` entries and receipts as `k
 
 Personal instructions require a trusted project. Use `/trust` to save your decision.
 
-Put up to 32 KiB of UTF-8 text in `AGENTS.local.md` in the project folder. KillerOS adds it to the system prompt. Keep it out of version control. To reuse another file, put a single `@path` line in `AGENTS.local.md`. The path must point to a `.md` file inside Pi's agent directory and may start with `~/`. The file must use UTF-8. If KillerOS detects a credential in it or cannot use it, it shows a warning and skips the import. In Windows PowerShell 5.1, `>` saves UTF-16, so use an editor or `Set-Content -Encoding utf8` instead. KillerOS warns about an `AGENTS.local.md` that isn't valid UTF-8 and skips it.
+Put up to 32 KiB of UTF-8 text in `AGENTS.local.md` in the project folder. KillerOS adds it to the system prompt. Keep it out of version control. To reuse another file, put a single `@path` line in `AGENTS.local.md`. The path must point to a `.md` file inside Pi's agent directory and may start with `~/`. The file must use UTF-8. If KillerOS detects a credential in it or cannot use it, it shows a warning and skips the import. In Windows PowerShell 5.1, `>` saves UTF-16, so use an editor or `Set-Content -Encoding utf8` instead. KillerOS warns about an `AGENTS.local.md` that is a link, can't be read, or isn't valid UTF-8, and skips it.
 
 </details>
 

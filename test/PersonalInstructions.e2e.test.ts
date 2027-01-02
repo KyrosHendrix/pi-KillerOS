@@ -90,8 +90,21 @@ test("Personal instruction imports remain inside Pi's agent directory and reject
     writeFileSync(local, `@${inAgent("folder/target.md")}\n`);
     assert.equal(yield* promptFor(pi), withInstructions(shared, text));
     unlinkSync(local);
+    yield* pi.notices();
+    assert.equal(yield* promptFor(pi), shared);
+    assert.deepEqual(yield* pi.notices(), []);
     linkSync(outside, local);
     assert.equal(yield* promptFor(pi), shared);
+    unlinkSync(local);
+    mkdirSync(local);
+    assert.equal(yield* promptFor(pi), shared);
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message:
+          "Personal instructions were not loaded from AGENTS.local.md. Make it a regular file that you can read, not a link or a folder.",
+        type: "warning",
+      },
+    ]);
   });
 }, 120_000);
 

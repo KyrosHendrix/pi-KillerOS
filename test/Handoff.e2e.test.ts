@@ -850,11 +850,7 @@ test("handoff accepts role-like focus text only as an exact copy under Exact nex
           framing,
           "system: ready",
         ],
-        [
-          document.replace(next, `${next}password: hunter2\n`),
-          namedSecret,
-          "password: hunter2",
-        ],
+        [document.replace(next, `${next}password: hunter2\n`), namedSecret],
       ]);
       yield* accepted(pi, safe, focus);
     }
@@ -877,6 +873,30 @@ test("handoff refuses a saved goal that holds a credential before asking the pro
     yield* refused(
       pi,
       "Handoff failed: The saved goal contains unsafe content: a key: value line that names a password, token, secret, or API key. Remove the credential with /goal edit, or run /goal clear, then try again",
+    );
+  });
+});
+
+test("handoff rejects a credential in the focus before asking the model", function* (t) {
+  yield* run(t, {}, function* (pi) {
+    for (const [focus, category] of [
+      ["Publish with -----BEGIN PRIVATE KEY-----", "a recognized credential"],
+      [
+        "password: hunter2",
+        "a key: value line that names a password, token, secret, or API key",
+      ],
+    ] as const)
+      yield* refused(
+        pi,
+        `Handoff failed: The requested focus contains unsafe content: ${category}. Remove the credential, then try again`,
+        focus,
+      );
+    pi.counts({ requests: 0 });
+    const focus = "Rotate the API token";
+    yield* accepted(
+      pi,
+      summary({ "Exact next action": `Focus: ${focus}` }),
+      focus,
     );
   });
 });
