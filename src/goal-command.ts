@@ -692,7 +692,8 @@ export function registerGoalCommand(
     const initiatingState = runtime.state;
     const ownsGoal = (): boolean =>
       runtime.lifecycleGeneration === generation &&
-      runtime.state === initiatingState;
+      runtime.state?.createdAt === initiatingState?.createdAt &&
+      runtime.state?.objective === initiatingState?.objective;
 
     if (
       command.kind === "edit" &&
