@@ -7,6 +7,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 ### Fixed
 
 - `/auto-compact` now warns you when automatic compaction can't run because Pi's own compaction is turned off. Before, it said "on" even though nothing would compact.
+- Mouse clicks in the editor now land where you point. Before, a click in your draft put the cursor two characters too far right, and a click in the slash command list picked the command above the one you clicked.
 - Typing a path or a switch such as `/s` in a `!` shell command no longer opens the list of slash commands or colors the text as one. Before, pressing Enter or Tab could put a command such as `/settings` into your shell command. Press Tab to complete a path.
 - KillerOS now skips `AGENTS.local.md`, or the file it imports, when it isn't valid UTF-8, and shows a warning. Before, it sent garbled characters to the model. If you see the warning, save the file as UTF-8.
 - Security: `/handoff` now checks your focus text for credentials before it sends anything to the model. Before, the model provider received the credential, and focus text such as `password: …` could also be saved in the new session.

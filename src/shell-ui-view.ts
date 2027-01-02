@@ -14,6 +14,8 @@ import {
   wrapTextWithAnsi,
   type EditorTheme,
   type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { Effect, Option, Schema } from "./effect.ts";
 import { formatCwd, modelDisplayName, padRight } from "./display.ts";
@@ -277,10 +279,13 @@ function highlightSlashCommands(
     .join("");
 }
 
+const EDITOR_PREFIX_WIDTH = 2;
+
 class PiCodeEditor extends CustomEditor {
   private readonly runtimeTheme: Theme;
   private readonly suggestion: string;
   private readonly commandResolver: SlashCommandResolver;
+  private piRows: readonly number[] = [];
 
   constructor(
     tui: TUI,
@@ -300,9 +305,18 @@ class PiCodeEditor extends CustomEditor {
     super.handleInput(data === "\x1B\n" ? "\n" : data);
   }
 
+  override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    return super.handleMouse({
+      ...event,
+      x: Math.max(0, event.x - EDITOR_PREFIX_WIDTH),
+      y: this.piRows[event.y] ?? event.y,
+      width: Math.max(1, event.width - EDITOR_PREFIX_WIDTH),
+    });
+  }
+
   override render(width: number): string[] {
     if (width <= 0) return [];
-    const innerWidth = Math.max(1, width - 2);
+    const innerWidth = Math.max(1, width - EDITOR_PREFIX_WIDTH);
     const lines = super.render(innerWidth);
     if (lines.length < 2)
       return ["", ...lines.map((line) => truncateToWidth(line, width, ""))];
@@ -324,11 +338,13 @@ class PiCodeEditor extends CustomEditor {
     const isValidCommand = (name: string): boolean =>
       (catalog ??= this.commandResolver.getCommandCatalog()).has(name);
     const rendered: string[] = [];
+    const piRows = [0];
     const top = stripAnsi(lines[0]);
     const isScrolledHeader = top.includes("↑");
     if (isScrolledHeader) {
       const count = top.match(/↑\s*(\d+)/)?.[1] ?? "";
       rendered.push(truncateToWidth(dim(`  ↑ ${count} more`), width, ""));
+      piRows.push(0);
     }
 
     for (let index = 1; index < bottomBorderIndex; index += 1) {
@@ -349,17 +365,21 @@ class PiCodeEditor extends CustomEditor {
         );
       }
       rendered.push(`${prefix}${padRight(content, innerWidth)}`);
+      piRows.push(index);
     }
 
     const bottom = stripAnsi(lines[bottomBorderIndex]);
     if (bottom.includes("↓")) {
       const count = bottom.match(/↓\s*(\d+)/)?.[1] ?? "";
       rendered.push(truncateToWidth(dim(`  ↓ ${count} more`), width, ""));
+      piRows.push(bottomBorderIndex);
     }
 
     for (let index = bottomBorderIndex + 1; index < lines.length; index += 1) {
       rendered.push(`  ${padRight(lines[index], innerWidth)}`);
+      piRows.push(index);
     }
+    this.piRows = piRows;
     return [
       this.runtimeTheme.fg(
         isShellCommand ? "bashMode" : "borderMuted",
