@@ -1,6 +1,6 @@
 const CI_EXPRESSION_PATTERN =
   /\$\{\{[\t ]*(?:secrets|env|vars|inputs|github)\.[\w.-]+[\t ]*\}\}/gu;
-const PLACEHOLDER = String.raw`(?:\*+|•+|\.{3,}(?!\.)|…+|[[(<]?(?i:redacted)[\])>]?|%\w+%|\$\{\w+\}|\$(?:[A-Z]+|[A-Z][A-Z\d]*_[A-Z\d_]*)|\$env:\w+|(?:process|import\.meta)\.env\.\w+|<[^<>\r\n"'\x60;]+>)`;
+const PLACEHOLDER = String.raw`(?:\*+|•+|\.{3,}(?!\.)|…+|[[(<]?(?i:redacted)[\])>]?|%\w+%|\$\{\w+\}|\$(?:[A-Z]+|[A-Z][A-Z\d]*_[A-Z\d_]*)|\$(?i:env):\w+|(?:process|import\.meta)\.env\.\w+|os\.(?:environ\[|getenv\()["']\w+["'][\])]|null|undefined|None|string|<[^<>\r\n"'\x60;]+>)`;
 const MASKED_CLOSE = String.raw`(?:\\*["'\x60]|[)\]}])`;
 const MASKED_TERMINATOR = String.raw`(?:$|[\s;,]|(?:\.${MASKED_CLOSE}*(?:$|[\s,])))`;
 const MASKED_TOKEN_VALUE = String.raw`(?:$|[\s;,]|${MASKED_CLOSE}+${MASKED_TERMINATOR}|(?:\\*["'\x60])?(?:${PLACEHOLDER}|\{[^{}\s"'\x60;]+\})${MASKED_CLOSE}*${MASKED_TERMINATOR})`;
