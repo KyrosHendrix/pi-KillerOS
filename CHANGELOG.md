@@ -8,6 +8,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 
 - `/auto-compact` now warns you when automatic compaction can't run because Pi's own compaction is turned off. Before, it said "on" even though nothing would compact.
 - Typing a path or a switch such as `/s` in a `!` shell command no longer opens the list of slash commands or colors the text as one. Before, pressing Enter or Tab could put a command such as `/settings` into your shell command. Press Tab to complete a path.
+- `/handoff` now stops, and a personal instructions file that you import is now skipped, when KillerOS finds an xAI, Groq, Perplexity, Linear, Notion, Shopify, GitLab runner or HashiCorp Vault key in it. Before, a key like this in ordinary text was not noticed.
 - KillerOS now skips `AGENTS.local.md`, or the file it imports, when it isn't valid UTF-8, and shows a warning. Before, it sent garbled characters to the model. If you see the warning, save the file as UTF-8.
 - Security: `/handoff` now checks your focus text for credentials before it sends anything to the model. Before, the model provider received the credential, and focus text such as `password: …` could also be saved in the new session.
 - `/handoff` no longer mistakes masked password or token placeholders (such as `***`, `[REDACTED]`, or `${NPM_TOKEN}`) inside JSON, brackets, escaped quotes, or at the end of a sentence for real credentials, and now catches Google OAuth tokens with an extra dot (`ya29.c.…`) as well as versioned or hyphen-ending Discord webhook URLs.
