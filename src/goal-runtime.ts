@@ -19,7 +19,7 @@ import {
 import { errorMessage, reportError } from "./errors.ts";
 import {
   attemptEffect,
-  entryUsage,
+  entryTokens,
   isAutomationMode,
   lastAssistantMessage,
 } from "./pi-context.ts";
@@ -184,7 +184,7 @@ interface GoalTokenCount {
 const tokenCounts = new WeakMap<SessionEntry, GoalTokenCount>();
 
 function branchEntryTokens(entry: SessionEntry): number {
-  return entry.type === "usage" ? 0 : (entryUsage(entry)?.totalTokens ?? 0);
+  return entry.type === "usage" ? 0 : entryTokens(entry);
 }
 
 function isGoalUsage(
@@ -225,7 +225,7 @@ function countEntryTokens(
   const goalOwned = startsRequest
     ? saved !== undefined && isGoalTurnOpen(saved)
     : count.goalOwned;
-  const tokens = entryUsage(entry)?.totalTokens ?? 0;
+  const tokens = entryTokens(entry);
   return {
     ...count,
     goalOwned,
@@ -280,7 +280,7 @@ export function sumBranchTokens(ctx: ExtensionContext): number {
   for (const entry of goalBranchEntries(ctx)) {
     total += branchEntryTokens(entry);
   }
-  return total;
+  return Math.min(total, Number.MAX_SAFE_INTEGER);
 }
 
 function setGoalUpdateToolActive(pi: ExtensionAPI, active: boolean): void {
