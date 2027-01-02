@@ -69,7 +69,11 @@ const readContentEffect = Effect.fnUntraced(function* (
 
 type LocalFile =
   | { readonly kind: "missing" | "not-utf8" | "unreadable" }
-  | { readonly kind: "text"; readonly text: string };
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly truncated: boolean;
+    };
 
 const readLocalFileEffect = Effect.fnUntraced(
   function* (
@@ -84,6 +88,7 @@ const readLocalFileEffect = Effect.fnUntraced(
       text: file.truncated
         ? `${file.text}\n\n[Personal instructions truncated by KillerOS]`
         : file.text,
+      truncated: file.truncated,
     };
   },
   Effect.catchCause((cause) =>
@@ -180,6 +185,11 @@ const resolvePersonalInstructionsEffect = Effect.fnUntraced(function* (
     content = imported;
   }
   return {
+    ...(local.truncated
+      ? {
+          warning: `${PERSONAL_INSTRUCTIONS_FILE} is larger than 32 KiB. The model gets only the first 32 KiB. Shorten the file.`,
+        }
+      : {}),
     prompt: `<personal_instructions>\n${content}\n</personal_instructions>`,
   };
 });
