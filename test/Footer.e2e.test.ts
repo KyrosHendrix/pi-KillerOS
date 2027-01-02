@@ -337,3 +337,24 @@ test("Footer preserves model and fast mode information across widths", function*
     },
   );
 }, 120_000);
+
+test("Footer shows the status that other extensions set", function* (t) {
+  const extension = `export default function (pi) {
+  pi.registerCommand("build-status", {
+    handler: async (text, ctx) => {
+      ctx.ui.setStatus("z-build", text ? ctx.ui.theme.fg("success", text + "\\n2 warnings") : undefined);
+      ctx.ui.setStatus("a-branch", text ? "release branch" : undefined);
+    },
+  });
+}`;
+  yield* run(t, { mode: "tui", settings, extension }, function* (pi) {
+    yield* pi.screen("❯", "ctx");
+    yield* pi.prompt("/build-status Build passed");
+    yield* pi.screen("\n release branch Build passed 2 warnings");
+    const narrow = yield* pi.resize(20, 34);
+    assert.ok(narrow.includes("\n release branch Bu…"), narrow);
+    yield* pi.resize(110, 34);
+    yield* pi.prompt("/build-status");
+    yield* pi.screenUntil((screen) => !screen.includes("release branch"));
+  });
+});

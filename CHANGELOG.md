@@ -15,6 +15,7 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 - `/handoff` no longer stops on placeholders in credential lines, such as `API_KEY=${API_KEY}`, `password: <your-password>` or `export TOKEN=$TOKEN`. The same placeholders are now accepted everywhere KillerOS looks for credentials.
 - A goal no longer disappears after you restart Pi or switch sessions when a provider or tool reported a token count that isn't a whole number. The footer also keeps working when reported usage has no cost.
 - When a new goal is waiting for the current request to finish, `/goal`, `/goal pause` and `/goal resume` now say so instead of "No goal is set". Run `/goal clear` to cancel it.
+- The footer now shows the status text that your other extensions set, on its own line under the folder or goal. Before, KillerOS hid it.
 - Security: updated the `minimatch`, `brace-expansion`, and `ws` overrides to patched versions, fixing denial-of-service vulnerabilities in development and CI installs. Installed copies of KillerOS don't include these packages, so you have nothing to do.
 - No-op or cancelled `/goal` commands (such as resuming an active goal, pausing a paused one, or cancelling a replace prompt) no longer drop a waiting `/goal edit` or `/goal` start.
 - **Pause goal** and **Clear goal** in the `/goal` panel now work when the agent records progress while the panel is open. Before, your choice was ignored without a message and the goal kept running.
