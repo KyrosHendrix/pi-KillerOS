@@ -8,10 +8,10 @@ export function isAutomationMode(ctx: Pick<ExtensionContext, "mode">): boolean {
   return ctx.mode === "tui" || ctx.mode === "rpc";
 }
 
-export function attemptEffect<A>(
+export function attemptEffect<A, B = A>(
   attempt: () => A,
-  fallback: A,
-): Effect.Effect<A> {
+  fallback: B,
+): Effect.Effect<A | B> {
   return Effect.try({ try: attempt, catch: (cause: unknown) => cause }).pipe(
     Effect.catch(() => Effect.succeed(fallback)),
   );
@@ -64,7 +64,7 @@ export function lastAssistantMessage<Message extends { role: string }>(
 ): Extract<Message, { role: "assistant" }> | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message !== undefined && isAssistant(message)) return message;
+    if (isAssistant(message)) return message;
   }
   return undefined;
 }

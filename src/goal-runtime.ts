@@ -38,8 +38,10 @@ import {
 import {
   GOAL_CONTINUATION_TYPE,
   GOAL_TURN_TYPE,
+  goalError,
   notifyGoalChange,
   onGoalChange,
+  type GoalError,
   type GoalRuntime,
   type GoalState,
   type GoalStatus,
@@ -48,42 +50,6 @@ import {
 export const GOAL_ENTRY_TYPE = "killeros-goal";
 export const GOAL_UPDATE_TOOL = "killeros_goal_update";
 const GOAL_STATUS_KEY = "killeros-goal";
-
-export class GoalPersistenceError extends Schema.TaggedError<GoalPersistenceError>()(
-  "GoalPersistenceError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
-
-export class GoalTransitionError extends Schema.TaggedError<GoalTransitionError>()(
-  "GoalTransitionError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
-
-class GoalStopError extends Schema.TaggedError<GoalStopError>()(
-  "GoalStopError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
-
-function persistenceError(cause: unknown): GoalPersistenceError {
-  return new GoalPersistenceError({ message: errorMessage(cause), cause });
-}
-
-function transitionError(cause: unknown): GoalTransitionError {
-  return new GoalTransitionError({ message: errorMessage(cause), cause });
-}
-
-function stopError(cause: unknown): GoalStopError {
-  return new GoalStopError({ message: errorMessage(cause), cause });
-}
 
 type GoalEntryEvent =
   | "set"
@@ -293,7 +259,7 @@ function setGoalUpdateToolActive(pi: ExtensionAPI, active: boolean): void {
   );
 }
 
-function syncGoalUpdateToolEffect(
+export function syncGoalUpdateToolEffect(
   pi: ExtensionAPI,
   runtime: GoalRuntime,
 ): Effect.Effect<void> {
@@ -304,13 +270,6 @@ function syncGoalUpdateToolEffect(
       permission.state === runtime.state &&
       permission.generation === runtime.lifecycleGeneration);
   return attemptEffect(() => setGoalUpdateToolActive(pi, active), undefined);
-}
-
-export function syncGoalUpdateTool(
-  pi: ExtensionAPI,
-  runtime: GoalRuntime,
-): void {
-  Effect.runSync(syncGoalUpdateToolEffect(pi, runtime));
 }
 
 function goalUpdateToolIsAvailableEffect(
@@ -327,7 +286,7 @@ const saveGoalEntryEffect = Effect.fnUntraced(function* (
   runtime: GoalRuntime,
   event: GoalEntryEvent,
   state: GoalState | undefined,
-): Effect.fn.Return<void, GoalPersistenceError> {
+): Effect.fn.Return<void, GoalError> {
   const data: GoalEntryData = {
     version: GOAL_VERSION,
     event,
@@ -335,7 +294,7 @@ const saveGoalEntryEffect = Effect.fnUntraced(function* (
   };
   yield* Effect.try({
     try: () => pi.appendEntry(GOAL_ENTRY_TYPE, data),
-    catch: persistenceError,
+    catch: goalError,
   });
   runtime.state = state;
   runtime.blockedCompletion = undefined;
@@ -344,21 +303,19 @@ const saveGoalEntryEffect = Effect.fnUntraced(function* (
   notifyGoalChange(runtime);
 });
 
-export const persistGoalStateEffect = Effect.fnUntraced(function* (
+export const persistGoalStateEffect: (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   event: GoalChangeEvent,
   state: GoalState,
-): Effect.fn.Return<void, GoalPersistenceError> {
-  yield* saveGoalEntryEffect(pi, runtime, event, state);
-});
+) => Effect.Effect<void, GoalError> = saveGoalEntryEffect;
 
 export const recordGoalProgressEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   event: "continue" | "blocker-audit",
   state: Extract<GoalState, { status: "active" }>,
-): Effect.fn.Return<void, GoalPersistenceError> {
+): Effect.fn.Return<void, GoalError> {
   yield* saveGoalEntryEffect(pi, runtime, event, state);
   runtime.goalTurn = { turn: state.turns, revision: state.revision };
 });
@@ -366,7 +323,7 @@ export const recordGoalProgressEffect = Effect.fnUntraced(function* (
 export const clearGoalStateEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
-): Effect.fn.Return<void, GoalPersistenceError> {
+): Effect.fn.Return<void, GoalError> {
   yield* saveGoalEntryEffect(pi, runtime, "clear", undefined);
   runtime.lifecycleGeneration += 1;
   runtime.continuationHeld = undefined;
@@ -379,15 +336,15 @@ export const transitionGoalEffect = Effect.fnUntraced(function* (
   status: GoalStatus,
   result?: string,
   options: GoalTransitionOptions = {},
-): Effect.fn.Return<GoalState, GoalTransitionError | GoalPersistenceError> {
+): Effect.fn.Return<GoalState, GoalError> {
   const current = runtime.state;
   if (!current) {
-    return yield* transitionError(new Error("No goal is set"));
+    return yield* goalError("No goal is set");
   }
   const now = yield* Clock.currentTimeMillis;
   const next = yield* Effect.try({
     try: () => transitionGoalState(current, status, result, options, now),
-    catch: transitionError,
+    catch: goalError,
   });
   yield* persistGoalStateEffect(pi, runtime, event, next);
   settleExecutionFlags(runtime, status, options);
@@ -430,13 +387,13 @@ export const pauseGoalUnsavedEffect = Effect.fnUntraced(function* (
   runtime: GoalRuntime,
   reason: string | undefined,
   options: GoalTransitionOptions = {},
-): Effect.fn.Return<void, GoalTransitionError> {
+): Effect.fn.Return<void, GoalError> {
   const current = runtime.state;
   const now = yield* Clock.currentTimeMillis;
   const paused = current
     ? yield* Effect.try({
         try: () => pauseGoalState(current, reason, now, options.hold),
-        catch: transitionError,
+        catch: goalError,
       })
     : undefined;
   settleExecutionFlags(runtime, "paused", options);
@@ -445,14 +402,14 @@ export const pauseGoalUnsavedEffect = Effect.fnUntraced(function* (
   yield* holdUnsavedGoalEffect(pi, runtime, paused);
 });
 
-const pauseGoalEffect = Effect.fnUntraced(function* (
+export function pauseGoalEffect(
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   event: GoalChangeEvent,
   reason: string | undefined,
   options: GoalTransitionOptions = {},
-): Effect.fn.Return<void, GoalTransitionError> {
-  yield* transitionGoalEffect(
+): Effect.Effect<void, GoalError> {
+  return transitionGoalEffect(
     pi,
     runtime,
     event,
@@ -460,27 +417,18 @@ const pauseGoalEffect = Effect.fnUntraced(function* (
     reason,
     options,
   ).pipe(
+    Effect.asVoid,
     Effect.catchCause(() =>
       pauseGoalUnsavedEffect(pi, runtime, reason, options),
     ),
   );
-});
-
-export function pauseGoal(
-  pi: ExtensionAPI,
-  runtime: GoalRuntime,
-  event: GoalChangeEvent,
-  reason: string | undefined,
-  options: GoalTransitionOptions = {},
-): void {
-  Effect.runSync(pauseGoalEffect(pi, runtime, event, reason, options));
 }
 
 export const pauseGoalAtTurnLimitEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-): Effect.fn.Return<boolean, GoalTransitionError | GoalPersistenceError> {
+): Effect.fn.Return<boolean, GoalError> {
   const state = runtime.state;
   if (
     state?.status !== "active" ||
@@ -515,15 +463,15 @@ export const stopGoalRunEffect = Effect.fnUntraced(function* (
   runtime: GoalRuntime,
   ctx: ExtensionCommandContext,
   shouldStop: boolean,
-): Effect.fn.Return<void, GoalStopError> {
+): Effect.fn.Return<void, GoalError> {
   if (!shouldStop) return;
   const { lifecycleGeneration, commandEpoch, state } = runtime;
   runtime.stoppingRun = true;
   yield* Effect.gen(function* () {
-    yield* Effect.try({ try: () => ctx.abort(), catch: stopError });
+    yield* Effect.try({ try: () => ctx.abort(), catch: goalError });
     yield* Effect.tryPromise({
       try: () => ctx.waitForIdle(),
-      catch: stopError,
+      catch: goalError,
     });
   }).pipe(
     Effect.ensuring(
@@ -545,7 +493,7 @@ export const pauseFailedGoalEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   reason: string,
-): Effect.fn.Return<string | undefined, GoalTransitionError> {
+): Effect.fn.Return<string | undefined, GoalError> {
   if (runtime.state?.status !== "active") return undefined;
   const safeReason = boundGoalText(reason) || "an unspecified goal failure";
   yield* pauseGoalEffect(pi, runtime, "error", safeReason);
@@ -558,7 +506,7 @@ export const pauseGoalAfterFailureEffect = Effect.fnUntraced(function* (
   ctx: ExtensionContext,
   reason: string,
   recoveryInstruction = "Run /goal resume after resolving the problem.",
-): Effect.fn.Return<void, GoalTransitionError> {
+): Effect.fn.Return<void, GoalError> {
   const safeReason = yield* pauseFailedGoalEffect(pi, runtime, reason);
   if (safeReason !== undefined)
     ctx.ui.notify(
@@ -566,15 +514,6 @@ export const pauseGoalAfterFailureEffect = Effect.fnUntraced(function* (
       "error",
     );
 });
-
-export function pauseGoalAfterFailure(
-  pi: ExtensionAPI,
-  runtime: GoalRuntime,
-  ctx: ExtensionContext,
-  reason: string,
-): void {
-  Effect.runSync(pauseGoalAfterFailureEffect(pi, runtime, ctx, reason));
-}
 
 export function notifyGoalWithoutDecision(ctx: ExtensionContext): void {
   ctx.ui.notify(
@@ -587,7 +526,7 @@ export const pauseGoalWithoutDecisionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-): Effect.fn.Return<void, GoalTransitionError> {
+): Effect.fn.Return<void, GoalError> {
   const paused = yield* pauseFailedGoalEffect(pi, runtime, "no turn decision");
   if (paused !== undefined) notifyGoalWithoutDecision(ctx);
 });
@@ -596,14 +535,12 @@ const pauseGoalBeforeTurnEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-): Effect.fn.Return<void, GoalTransitionError> {
-  const state = runtime.state;
-  if (state?.status !== "active") return;
-  const nextTurn = state.turns + 1;
+  state: GoalState,
+): Effect.fn.Return<void, GoalError> {
   const reason = "killeros_goal_update is unavailable";
   yield* pauseGoalEffect(pi, runtime, "error", reason);
   ctx.ui.notify(
-    `Goal paused before turn ${nextTurn}: ${reason}\nEnable the goal tool, then run /goal resume.`,
+    `Goal paused before turn ${state.turns + 1}: ${reason}\nEnable the goal tool, then run /goal resume.`,
     "error",
   );
 });
@@ -615,14 +552,14 @@ const beginGoalTurnEffect = Effect.fnUntraced(function* (
   current: Extract<GoalState, { status: "active" }>,
 ): Effect.fn.Return<
   Extract<GoalState, { status: "active" }> | undefined,
-  GoalTransitionError
+  GoalError
 > {
   const attempt = yield* Effect.result(
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const next = yield* Effect.try({
         try: () => beginGoalTurnState(current, now),
-        catch: transitionError,
+        catch: goalError,
       });
       yield* persistGoalStateEffect(pi, runtime, "turn", next);
       return next;
@@ -651,7 +588,7 @@ const sendGoalTurnEffect = Effect.fnUntraced(function* (
   runtime: GoalRuntime,
   ctx: ExtensionContext,
   state: Extract<GoalState, { status: "active" }>,
-): Effect.fn.Return<boolean, GoalTransitionError> {
+): Effect.fn.Return<boolean, GoalError> {
   runtime.continuationScheduled = true;
   const sent = yield* Effect.result(
     Effect.try({
@@ -680,11 +617,11 @@ export const resumeInterruptedGoalTurnEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
-): Effect.fn.Return<boolean, GoalTransitionError> {
+): Effect.fn.Return<boolean, GoalError> {
   const state = runtime.state;
   if (state?.status !== "active" || !runtime.goalTurnInFlight) return false;
   if (!(yield* goalUpdateToolIsAvailableEffect(pi))) {
-    yield* pauseGoalBeforeTurnEffect(pi, runtime, ctx);
+    yield* pauseGoalBeforeTurnEffect(pi, runtime, ctx, state);
     return false;
   }
   return yield* sendGoalTurnEffect(pi, runtime, ctx, state);
@@ -695,7 +632,7 @@ export const scheduleGoalContinuationEffect = Effect.fnUntraced(function* (
   runtime: GoalRuntime,
   ctx: ExtensionContext,
   guard?: { generation: number; state: GoalState },
-): Effect.fn.Return<boolean, GoalTransitionError | GoalPersistenceError> {
+): Effect.fn.Return<boolean, GoalError> {
   if (
     guard &&
     (guard.generation !== runtime.lifecycleGeneration ||
@@ -721,24 +658,13 @@ export const scheduleGoalContinuationEffect = Effect.fnUntraced(function* (
     (phase === undefined && current.turns === 0);
   if (!canStart) return false;
   if (!(yield* goalUpdateToolIsAvailableEffect(pi))) {
-    yield* pauseGoalBeforeTurnEffect(pi, runtime, ctx);
+    yield* pauseGoalBeforeTurnEffect(pi, runtime, ctx, current);
     return false;
   }
   const next = yield* beginGoalTurnEffect(pi, runtime, ctx, current);
   if (next === undefined) return false;
   return yield* sendGoalTurnEffect(pi, runtime, ctx, next);
 });
-
-export function scheduleGoalContinuation(
-  pi: ExtensionAPI,
-  runtime: GoalRuntime,
-  ctx: ExtensionContext,
-  guard?: { generation: number; state: GoalState },
-): boolean {
-  return Effect.runSync(
-    scheduleGoalContinuationEffect(pi, runtime, ctx, guard),
-  );
-}
 
 function goalInstructions(state: GoalState): string {
   return [
@@ -972,7 +898,7 @@ const beforeAgentStartEffect = Effect.fnUntraced(function* (
     }
   }
   if (!(yield* goalUpdateToolIsAvailableEffect(pi))) {
-    yield* pauseGoalBeforeTurnEffect(pi, runtime, ctx);
+    yield* pauseGoalBeforeTurnEffect(pi, runtime, ctx, current);
     yield* attemptEffect(() => ctx.abort(), undefined);
     return;
   }
@@ -989,7 +915,7 @@ function resetGoalRuntime(
 ): void {
   runtime.state = state;
   runtime.blockedCompletion = undefined;
-  syncGoalUpdateTool(pi, runtime);
+  Effect.runSync(syncGoalUpdateToolEffect(pi, runtime));
   clearGoalExecutionFlags(runtime);
   runtime.continuationHeld = undefined;
   runtime.compacting = false;
@@ -1030,7 +956,9 @@ export function registerGoalRuntime(
       return;
     }
     setImmediate(() => {
-      scheduleGoalContinuation(pi, runtime, ctx, { generation, state });
+      Effect.runSync(
+        scheduleGoalContinuationEffect(pi, runtime, ctx, { generation, state }),
+      );
     });
   };
 

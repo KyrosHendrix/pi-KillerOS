@@ -60,7 +60,7 @@ export default function Killeros(
   registerGoalCommand(pi, goalRuntime);
   registerGoalRuntime(pi, goalRuntime);
   registerPersonalInstructions(pi);
-  registerTaskList(pi);
+  const runningTaskListStep = registerTaskList(pi);
   registerHandoff(pi, goalRuntime, options.handoffMaxTokens);
   registerSlashAutocomplete(pi, commandResolver);
   const updateFooterPreference = registerFooter(pi, goalRuntime);
@@ -71,6 +71,6 @@ export default function Killeros(
     goal: goalCompaction,
     onPreferenceChange: updateFooterPreference,
   });
-  registerRequestActivity(pi);
+  registerRequestActivity(pi, runningTaskListStep);
   completionNotifications.register();
 }

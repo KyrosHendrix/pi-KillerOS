@@ -5,7 +5,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static } from "typebox";
-import { Cause, Clock, Effect, Exit, Predicate, Schema } from "./effect.ts";
+import { Cause, Clock, Effect, Exit, Predicate } from "./effect.ts";
 import { BoundedText } from "./bounded-text.ts";
 import { errorMessage } from "./errors.ts";
 import { isAutomationMode } from "./pi-context.ts";
@@ -16,11 +16,9 @@ import {
   pauseFailedGoalEffect,
   pauseGoalAfterFailureEffect,
   recordGoalProgressEffect,
-  syncGoalUpdateTool,
+  syncGoalUpdateToolEffect,
   transitionGoalEffect,
   type GoalEntryData,
-  type GoalPersistenceError,
-  type GoalTransitionError,
 } from "./goal-runtime.ts";
 import {
   checkGoalFilesEffect,
@@ -32,11 +30,13 @@ import {
   parseGoalState,
   recordGoalDecision,
 } from "./goal-state.ts";
-import type {
-  GoalBlockerAudit,
-  GoalPendingDecision,
-  GoalRuntime,
-  GoalState,
+import {
+  goalError,
+  type GoalBlockerAudit,
+  type GoalError,
+  type GoalPendingDecision,
+  type GoalRuntime,
+  type GoalState,
 } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
@@ -96,39 +96,18 @@ interface GoalUpdateDetails {
   streak?: number;
 }
 
-class GoalUpdateError extends Schema.TaggedError<GoalUpdateError>()(
-  "GoalUpdateError",
-  {
-    message: Schema.String,
-    cause: Schema.optional(Schema.Defect()),
-  },
-) {}
-
-type GoalSaveFailure =
-  | GoalPersistenceError
-  | GoalTransitionError
-  | GoalUpdateError;
-
 type GoalUpdateToolResult = {
   content: Array<{ type: "text"; text: string }>;
   details: GoalUpdateDetails;
 };
-
-function updateError(message: string): GoalUpdateError {
-  return new GoalUpdateError({ message });
-}
-
-function updateErrorFromCause(cause: unknown): GoalUpdateError {
-  return new GoalUpdateError({ message: errorMessage(cause), cause });
-}
 
 const saveDecisionEffect = Effect.fnUntraced(function* (
   pi: ExtensionAPI,
   runtime: GoalRuntime,
   ctx: ExtensionContext,
   label: string,
-  save: Effect.Effect<void, GoalSaveFailure>,
-): Effect.fn.Return<void, GoalSaveFailure> {
+  save: Effect.Effect<void, GoalError>,
+): Effect.fn.Return<void, GoalError> {
   const saved = yield* Effect.exit(save);
   if (Exit.isSuccess(saved)) return;
   yield* pauseGoalAfterFailureEffect(
@@ -146,11 +125,11 @@ const recordPendingDecisionEffect = Effect.fnUntraced(function* (
   state: Extract<GoalState, { status: "active" }>,
   decision: GoalPendingDecision,
   blockerAudit?: GoalBlockerAudit,
-): Effect.fn.Return<void, GoalSaveFailure> {
+): Effect.fn.Return<void, GoalError> {
   const now = yield* Clock.currentTimeMillis;
   const recorded = yield* Effect.try({
     try: () => recordGoalDecision(state, decision, now),
-    catch: updateErrorFromCause,
+    catch: goalError,
   });
   yield* recordGoalProgressEffect(
     pi,
@@ -163,10 +142,10 @@ const recordPendingDecisionEffect = Effect.fnUntraced(function* (
 function normalizeUpdateText(
   value: string,
   label: string,
-): Effect.Effect<string, GoalUpdateError> {
+): Effect.Effect<string, GoalError> {
   return Effect.try({
     try: () => normalizeGoalText(value, label),
-    catch: updateErrorFromCause,
+    catch: goalError,
   });
 }
 
@@ -211,20 +190,20 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
   params: GoalUpdateRequest,
   signal: AbortSignal | undefined,
   ctx: ExtensionContext,
-): Effect.fn.Return<GoalUpdateToolResult, GoalSaveFailure> {
-  const throwIfAborted = (): Effect.Effect<void, GoalUpdateError> =>
+): Effect.fn.Return<GoalUpdateToolResult, GoalError> {
+  const throwIfAborted = (): Effect.Effect<void, GoalError> =>
     Effect.try({
       try: () => signal?.throwIfAborted(),
-      catch: updateErrorFromCause,
+      catch: goalError,
     });
   yield* throwIfAborted();
   if (!isAutomationMode(ctx))
-    return yield* updateError("KillerOS goals require TUI or RPC mode");
+    return yield* goalError("KillerOS goals require TUI or RPC mode");
   if (!isSavedSession(ctx))
-    return yield* updateError("KillerOS goals require a saved session");
+    return yield* goalError("KillerOS goals require a saved session");
   const state = runtime.state;
   if (!state || (state.status !== "active" && state.status !== "blocked"))
-    return yield* updateError("There is no active KillerOS goal to update");
+    return yield* goalError("There is no active KillerOS goal to update");
   const generation = runtime.lifecycleGeneration;
   const permission = runtime.blockedCompletion;
   const ownsDecision = (): boolean =>
@@ -240,19 +219,19 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
         runtime.goalTurn.revision === state.revision &&
         state.turnDecision === undefined);
   const rejection = goalUpdateRejection(state, params, ownsDecision());
-  if (rejection !== undefined) return yield* updateError(rejection);
+  if (rejection !== undefined) return yield* goalError(rejection);
   const evidence = yield* normalizeUpdateText(params.evidence, "Goal evidence");
   const turn = state.turns;
 
-  if (params.status === "complete") {
+  if (params.status === "complete" || state.status === "blocked") {
     const files = yield* checkGoalFilesEffect(
       params.files ?? [],
       ctx.cwd,
       state,
-    ).pipe(Effect.mapError(updateErrorFromCause));
+    );
     yield* throwIfAborted();
     if (!ownsDecision())
-      return yield* updateError(
+      return yield* goalError(
         "Goal changed while completion was being checked",
       );
     const verification = files.length > 0 ? "file" : "model-reported";
@@ -282,11 +261,9 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
     );
   }
 
-  if (state.status !== "active")
-    return yield* updateError("A blocked goal accepts only complete");
   if (params.status === "continue") {
     if (!Predicate.isString(params.nextAction))
-      return yield* updateError("A continue decision requires a nextAction");
+      return yield* goalError("A continue decision requires a nextAction");
     const nextAction = yield* normalizeUpdateText(
       params.nextAction,
       "Goal nextAction",
@@ -302,7 +279,7 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
         `Goal paused: repeated continue report on turns ${previous.turn} and ${turn}\nRun /goal resume only after choosing a different next action.`,
         "error",
       );
-      return yield* updateError("repeated continue report");
+      return yield* goalError("repeated continue report");
     }
     yield* saveDecisionEffect(
       pi,
@@ -324,7 +301,7 @@ const executeGoalUpdateEffect = Effect.fnUntraced(function* (
 
   const blockerKey = params.blockerKey;
   if (!blockerKey || !GOAL_BLOCKER_KEY_PATTERN.test(blockerKey))
-    return yield* updateError(
+    return yield* goalError(
       "A blocked goal update requires a stable lowercase blockerKey",
     );
   const previous = state.blockerAudit;
@@ -484,5 +461,5 @@ export function registerGoalInterface(
       );
     },
   });
-  syncGoalUpdateTool(pi, runtime);
+  Effect.runSync(syncGoalUpdateToolEffect(pi, runtime));
 }

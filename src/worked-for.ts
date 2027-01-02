@@ -13,11 +13,15 @@ import {
   recognizedCheck,
   type CheckAttempt,
 } from "./checks.ts";
-import { entryTokens, lastAssistantMessage } from "./pi-context.ts";
+import {
+  attemptEffect,
+  entryTokens,
+  lastAssistantMessage,
+} from "./pi-context.ts";
 import { formatTokens, modelDisplayName } from "./display.ts";
 import { errorMessage } from "./errors.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
-import { Clock, Effect, Option, Predicate } from "./effect.ts";
+import { Effect, Predicate } from "./effect.ts";
 
 const WORKED_FOR_ENTRY_TYPE = "killeros-worked-for";
 const MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -79,7 +83,7 @@ function positiveInteger(value: unknown): value is number {
   return integer(value) && value > 0;
 }
 
-function positiveDuration(value: unknown): value is number {
+function positiveNumber(value: unknown): value is number {
   return Predicate.isNumber(value) && Number.isFinite(value) && value > 0;
 }
 
@@ -89,19 +93,14 @@ function parseModelName(value: unknown): string | undefined {
   return sanitized || undefined;
 }
 
-function attempt<A>(run: () => A): A | undefined {
-  return Option.getOrUndefined(
-    Effect.runSync(
-      Effect.option(Effect.try({ try: run, catch: (cause) => cause })),
-    ),
-  );
-}
-
 function parseV4(
   data: Record<string, unknown>,
 ): WorkedForEntryDataV4 | undefined {
-  const payloadBytes = attempt(() =>
-    Buffer.byteLength(JSON.stringify(data), "utf8"),
+  const payloadBytes = Effect.runSync(
+    attemptEffect(
+      () => Buffer.byteLength(JSON.stringify(data), "utf8"),
+      undefined,
+    ),
   );
   if (
     payloadBytes === undefined ||
@@ -139,7 +138,7 @@ function parseV4(
   const throughput =
     positiveInteger(data.outputTokens) &&
     data.decodeMilliseconds === undefined &&
-    positiveDuration(data.responseMilliseconds)
+    positiveNumber(data.responseMilliseconds)
       ? {
           outputTokens: data.outputTokens,
           responseMilliseconds: data.responseMilliseconds,
@@ -168,12 +167,14 @@ function parseV4(
 }
 
 function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
-  return attempt(() => {
-    let total = 0;
-    for (const entry of ctx.sessionManager.getEntries())
-      total += entryTokens(entry);
-    return total;
-  });
+  return Effect.runSync(
+    attemptEffect(() => {
+      let total = 0;
+      for (const entry of ctx.sessionManager.getEntries())
+        total += entryTokens(entry);
+      return total;
+    }, undefined),
+  );
 }
 
 function formatWorkedForDuration(milliseconds: number): string {
@@ -322,7 +323,7 @@ function finishAssistantStream(
     receipt.responseStartedAt === undefined
       ? undefined
       : endedAt - receipt.responseStartedAt;
-  if (failed || !integer(outputTokens) || !positiveDuration(duration))
+  if (failed || !integer(outputTokens) || !positiveNumber(duration))
     receipt.throughputInvalid = true;
   else {
     receipt.outputTokens += outputTokens;
@@ -337,14 +338,12 @@ function receiptModelName(
 ): string | undefined {
   if (
     settled.modelMismatch ||
-    settled.modelProvider === undefined ||
-    settled.modelId === undefined
+    settled.modelId === undefined ||
+    model?.provider !== settled.modelProvider
   )
     return undefined;
-  if (!model || model.provider !== settled.modelProvider) return undefined;
   const resolved = modelDisplayName({ id: settled.modelId });
-  if (!resolved || resolved.length > 200) return undefined;
-  return resolved;
+  return resolved && resolved.length <= 200 ? resolved : undefined;
 }
 
 export function registerWorkedFor(pi: ExtensionAPI): void {
@@ -476,66 +475,62 @@ export function registerWorkedFor(pi: ExtensionAPI): void {
     if (finalAssistant) active.stopReason = finalAssistant.stopReason;
   });
 
-  pi.on("agent_settled", (event, ctx) =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        if (!active || ctx.mode !== "tui") return;
-        const settled = active;
-        active = undefined;
-        const model = receiptModelName(settled, ctx.model);
-        const settledTokens = sessionTokenTotal(ctx);
-        const outcome = event.aborted
-          ? "stopped"
-          : workedForOutcome(settled.stopReason, settled.endedByTool === true);
-        const throughput =
-          outcome === "done" &&
-          !settled.throughputInvalid &&
-          settled.responseStartedAt === undefined &&
-          positiveInteger(settled.outputTokens) &&
-          positiveDuration(settled.responseMilliseconds)
-            ? {
-                outputTokens: settled.outputTokens,
-                responseMilliseconds: settled.responseMilliseconds,
-              }
-            : {};
-        const settledAt = yield* Clock.currentTimeMillis;
-        if (
-          !ctx.sessionManager
-            .getBranch()
-            .some((entry) => entry.id === settled.leafId)
-        )
-          return;
-        const data: WorkedForEntryDataV4 = {
-          version: 4,
-          milliseconds: Math.max(0, settledAt - settled.startedAt),
-          outcome,
-          tokens:
-            settled.startedTokens === undefined || settledTokens === undefined
-              ? 0
-              : Math.max(0, settledTokens - settled.startedTokens),
-          checks: settled.checks,
-          omittedChecks: settled.omittedChecks,
-          ...(model ? { model } : {}),
-          ...throughput,
-        };
-        yield* Effect.try({
-          try: () => {
-            pi.appendEntry<WorkedForEntryDataV4>(WORKED_FOR_ENTRY_TYPE, data);
-          },
-          catch: (cause) => cause,
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.sync(() => {
-              ctx.ui.notify(
-                `Worked-for timing could not be saved: ${errorMessage(error)}`,
-                "error",
-              );
-            }),
+  pi.on("agent_settled", (event, ctx) => {
+    if (!active || ctx.mode !== "tui") return;
+    const settled = active;
+    active = undefined;
+    const model = receiptModelName(settled, ctx.model);
+    const settledTokens = sessionTokenTotal(ctx);
+    const outcome = event.aborted
+      ? "stopped"
+      : workedForOutcome(settled.stopReason, settled.endedByTool === true);
+    const throughput =
+      outcome === "done" &&
+      !settled.throughputInvalid &&
+      settled.responseStartedAt === undefined &&
+      positiveInteger(settled.outputTokens) &&
+      positiveNumber(settled.responseMilliseconds)
+        ? {
+            outputTokens: settled.outputTokens,
+            responseMilliseconds: settled.responseMilliseconds,
+          }
+        : {};
+    const settledAt = Date.now();
+    if (
+      !ctx.sessionManager
+        .getBranch()
+        .some((entry) => entry.id === settled.leafId)
+    )
+      return;
+    const data: WorkedForEntryDataV4 = {
+      version: 4,
+      milliseconds: Math.max(0, settledAt - settled.startedAt),
+      outcome,
+      tokens:
+        settled.startedTokens === undefined || settledTokens === undefined
+          ? 0
+          : Math.max(0, settledTokens - settled.startedTokens),
+      checks: settled.checks,
+      omittedChecks: settled.omittedChecks,
+      ...(model ? { model } : {}),
+      ...throughput,
+    };
+    Effect.runSync(
+      Effect.try({
+        try: () => pi.appendEntry(WORKED_FOR_ENTRY_TYPE, data),
+        catch: errorMessage,
+      }).pipe(
+        Effect.catch((message) =>
+          Effect.sync(() =>
+            ctx.ui.notify(
+              `Worked-for timing could not be saved: ${message}`,
+              "error",
+            ),
           ),
-        );
-      }),
-    ),
-  );
+        ),
+      ),
+    );
+  });
 
   pi.on("session_shutdown", resetForBranch);
 }

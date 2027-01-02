@@ -108,12 +108,11 @@ function isCredentialAssignment(
   if (name === undefined) return false;
   const value = bare ?? groups.double ?? groups.single ?? "";
   const trailing = PLACEHOLDER_VALUE_PATTERN.exec(value)?.groups?.trailing;
-  if (trailing !== undefined) {
-    const continuesPastQuote =
+  if (trailing !== undefined)
+    return (
       bare === undefined &&
-      (joined !== undefined || trailing.length > escape.length);
-    return continuesPastQuote;
-  }
+      (joined !== undefined || trailing.length > escape.length)
+    );
   return bare === undefined || !isCountValue(name, bare);
 }
 

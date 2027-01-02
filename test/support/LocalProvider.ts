@@ -5,9 +5,9 @@ import {
   type ServerResponse,
 } from "node:http";
 import * as Effect from "effect/Effect";
-import { makeBarrier, type Barrier } from "./Barrier.ts";
 import { record, type Json } from "./JsonRecord.ts";
 
+type Barrier = { released: Promise<void>; release: () => void };
 export type ProviderCall = { name: string; arguments: Json };
 export type ProviderReply = { beforeResponse?: () => void } & (
   | { kind: "stream-error"; message: string }
@@ -149,7 +149,11 @@ export class LocalProvider {
   }
 
   hold(response: ProviderReply = settled): Barrier {
-    const barrier = makeBarrier();
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const barrier = { released, release };
     this.enqueue({ kind: "held", barrier, response });
     return barrier;
   }

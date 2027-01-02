@@ -95,9 +95,8 @@ export const moduleTests: Readonly<Record<string, readonly string[]>> = {
     "test/SecretDetector.test.ts",
   ],
   "settings.ts": ["test/Settings.e2e.test.ts"],
-  "shell-ui-view.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
   "shell-ui.ts": ["test/ShellUi.e2e.test.ts", "test/Theme.test.ts"],
-  "task-list.ts": ["test/TaskList.e2e.test.ts"],
+  "task-list.ts": ["test/TaskList.e2e.test.ts", "test/Activity.e2e.test.ts"],
   "worked-for.ts": ["test/runtime-receipts.e2e.test.ts"],
 };
 
@@ -209,7 +208,7 @@ export function createTestSelector() {
   };
 }
 
-export function selectTests(changed: readonly string[]): string[] {
+function selectTests(changed: readonly string[]): string[] {
   return createTestSelector()(changed);
 }
 

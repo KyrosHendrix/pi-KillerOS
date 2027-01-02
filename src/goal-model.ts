@@ -1,6 +1,18 @@
+import { Schema } from "./effect.ts";
+import { errorMessage } from "./errors.ts";
+
 export const GOAL_CONTINUATION_TYPE = "killeros-goal-continuation";
 
 export const GOAL_TURN_TYPE = "killeros-goal-turn";
+
+export class GoalError extends Schema.TaggedError<GoalError>()("GoalError", {
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+export function goalError(cause: unknown): GoalError {
+  return new GoalError({ message: errorMessage(cause), cause });
+}
 
 export type GoalStatus = "active" | "paused" | "blocked" | "complete";
 
@@ -13,12 +25,7 @@ interface GoalContinueReport {
 }
 
 export type GoalTurnDecision =
-  | {
-      kind: "continue";
-      turn: number;
-      evidence: string;
-      nextAction: string;
-    }
+  | ({ kind: "continue" } & GoalContinueReport)
   | {
       kind: "blocker-audit";
       turn: number;

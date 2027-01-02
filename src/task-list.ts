@@ -1,5 +1,4 @@
 import type {
-  ContextEvent,
   ExtensionAPI,
   ExtensionContext,
   SessionEntry,
@@ -34,11 +33,6 @@ const TaskListDetails = Schema.Struct({
 type TaskListDetails = typeof TaskListDetails.Type;
 const decodeTaskListDetails = Schema.decodeUnknownOption(TaskListDetails);
 
-class TaskListError extends Schema.TaggedError<TaskListError>()(
-  "TaskListError",
-  { message: Schema.String },
-) {}
-
 const TaskListParams = Type.Object({
   steps: Type.Array(
     Type.Object({
@@ -61,10 +55,6 @@ interface SavedTaskList {
   readonly lostToCompaction: boolean;
 }
 
-let lastRead:
-  | { readonly leaf: SessionEntry; readonly saved: SavedTaskList | undefined }
-  | undefined;
-
 function acceptedTaskListDetails(
   entry: SessionEntry,
 ): { readonly details: unknown } | undefined {
@@ -75,83 +65,6 @@ function acceptedTaskListDetails(
     ? { details: entry.message.details }
     : undefined;
 }
-
-const readSavedTaskList = (ctx: ExtensionContext) =>
-  Effect.sync(() => {
-    const session = ctx.sessionManager;
-    const leaf = session.getLeafEntry();
-    if (leaf === undefined) return undefined;
-    let saved: SavedTaskList | undefined;
-    let compacted = false;
-    let entry: SessionEntry | undefined = leaf;
-    while (entry !== undefined) {
-      if (entry === lastRead?.leaf) {
-        saved = lastRead.saved;
-        break;
-      }
-      const accepted = acceptedTaskListDetails(entry);
-      if (accepted) {
-        saved = {
-          entryId: entry.id,
-          list: decodeTaskListDetails(accepted.details),
-          lostToCompaction: false,
-        };
-        break;
-      }
-      compacted ||= entry.type === "compaction";
-      entry =
-        entry.parentId === null ? undefined : session.getEntry(entry.parentId);
-    }
-    if (saved && compacted) {
-      const { entryId } = saved;
-      saved = {
-        ...saved,
-        lostToCompaction: !session
-          .buildContextEntries()
-          .some((candidate) => candidate.id === entryId),
-      };
-    }
-    lastRead = { leaf, saved };
-    return saved;
-  });
-
-const latestTaskList = (ctx: ExtensionContext) =>
-  Effect.map(
-    readSavedTaskList(ctx),
-    (saved) => saved?.list ?? Option.none<TaskListDetails>(),
-  );
-
-const unfinishedTaskListLostToCompaction = (ctx: ExtensionContext) =>
-  Effect.map(readSavedTaskList(ctx), (saved) =>
-    saved?.lostToCompaction
-      ? Option.filter(saved.list, (list) =>
-          list.steps.some((step) => step.status !== "completed"),
-        )
-      : Option.none<TaskListDetails>(),
-  );
-
-const restoreTaskListToContext = Effect.fnUntraced(function* (
-  messages: ContextEvent["messages"],
-  ctx: ExtensionContext,
-) {
-  const lost = yield* unfinishedTaskListLostToCompaction(ctx);
-  if (Option.isNone(lost)) return undefined;
-  const afterSummary =
-    messages.findIndex((message) => message.role === "compactionSummary") + 1;
-  return {
-    messages: [
-      ...messages.slice(0, afterSummary),
-      {
-        role: "custom" as const,
-        customType: TASK_LIST_TOOL,
-        content: `${SAVED_TASK_LIST_LABEL}\n${JSON.stringify(lost.value)}`,
-        display: false,
-        timestamp: Date.now(),
-      },
-      ...messages.slice(afterSummary),
-    ],
-  };
-});
 
 type TaskListStep = TaskListDetails["steps"][number];
 type TaskListRow =
@@ -178,12 +91,6 @@ function collapsedTaskList(
 
 function allStepsCompleted(steps: readonly TaskListStep[]): boolean {
   return steps.length > 0 && steps.every((step) => step.status === "completed");
-}
-
-function taskListSummary(steps: readonly TaskListStep[]): string {
-  const done = steps.filter((step) => step.status === "completed").length;
-  const running = steps.find((step) => step.status === "running");
-  return `Task list ${done}/${steps.length}${running === undefined ? "" : ` · Running: ${displayText(running.text)}`}`;
 }
 
 function taskListStepLine(step: TaskListStep, theme: Theme): string {
@@ -228,65 +135,6 @@ function selectTaskListRows(
   return rows;
 }
 
-let runningStep: string | undefined;
-let lastRpcStatus: string | undefined | null = null;
-
-function setRpcStatus(ctx: ExtensionContext, status: string | undefined): void {
-  if (ctx.mode !== "rpc" || status === lastRpcStatus) return;
-  ctx.ui.setStatus(STATUS_KEY, status);
-  lastRpcStatus = status;
-}
-
-export function runningTaskListStep(): string | undefined {
-  return runningStep;
-}
-
-const showTaskList = (
-  ctx: ExtensionContext,
-  list: Option.Option<TaskListDetails>,
-) =>
-  Effect.sync(() => {
-    const steps = Option.isSome(list) ? list.value.steps : [];
-    const running = steps.find((step) => step.status === "running");
-    runningStep = running ? displayText(running.text) : undefined;
-    const done = steps.filter((step) => step.status === "completed").length;
-    setRpcStatus(ctx, steps.length === 0 ? undefined : taskListSummary(steps));
-    if (ctx.mode !== "tui") return;
-    if (steps.length === 0) {
-      ctx.ui.setWidget(WIDGET_KEY, undefined);
-      return;
-    }
-    const theme = ctx.ui.theme;
-    ctx.ui.setWidget(
-      WIDGET_KEY,
-      [
-        theme.fg("muted", `Task list ${done}/${steps.length}`),
-        ...selectTaskListRows(steps).map((row) =>
-          row.kind === "summary"
-            ? theme.fg("muted", row.text)
-            : taskListStepLine(row.step, theme),
-        ),
-      ],
-      { placement: "aboveEditor" },
-    );
-  });
-
-const restoreTaskList = Effect.fnUntraced(function* (ctx: ExtensionContext) {
-  const latest = yield* latestTaskList(ctx);
-  yield* showTaskList(
-    ctx,
-    Option.filter(latest, (list) => !allStepsCompleted(list.steps)),
-  );
-});
-
-const hideCompletedTaskList = Effect.fnUntraced(function* (
-  ctx: ExtensionContext,
-) {
-  const latest = yield* latestTaskList(ctx);
-  if (Option.isSome(latest) && allStepsCompleted(latest.value.steps))
-    yield* showTaskList(ctx, Option.none());
-});
-
 function stepPositions(
   steps: readonly TaskListStep[],
   matches: (step: TaskListStep) => boolean,
@@ -298,15 +146,16 @@ function rejectedTaskList(
   rule: string,
   positions: readonly number[],
   advice: string,
-): TaskListError {
-  return new TaskListError({
-    message: `Task list rejected: ${rule}. Offending steps: ${positions.join(", ")}. The saved Task list was unchanged. ${advice} and send the whole list again.`,
-  });
+): Error {
+  return new Error(
+    `Task list rejected: ${rule}. Offending steps: ${positions.join(", ")}. The saved Task list was unchanged. ${advice} and send the whole list again.`,
+  );
 }
 
-const updateTaskList = Effect.fnUntraced(function* (
+function updateTaskList(
   params: Static<typeof TaskListParams>,
   ctx: ExtensionContext,
+  showTaskList: (ctx: ExtensionContext, steps: readonly TaskListStep[]) => void,
 ) {
   const steps = params.steps.map((step, index) => ({
     id: `step-${index + 1}`,
@@ -315,7 +164,7 @@ const updateTaskList = Effect.fnUntraced(function* (
   }));
   const blank = stepPositions(steps, (step) => !hasVisibleText(step.text));
   if (blank.length > 0)
-    return yield* rejectedTaskList(
+    throw rejectedTaskList(
       "every step needs visible text",
       blank,
       "Give each of these steps visible text",
@@ -325,7 +174,7 @@ const updateTaskList = Effect.fnUntraced(function* (
     (step) => step.status === "running",
   );
   if (runningSteps.length > 1)
-    return yield* rejectedTaskList(
+    throw rejectedTaskList(
       "at most one step may be running",
       runningSteps,
       "Mark the others pending or completed",
@@ -334,7 +183,7 @@ const updateTaskList = Effect.fnUntraced(function* (
   const details: TaskListDetails = explanation
     ? { steps, explanation }
     : { steps };
-  yield* showTaskList(ctx, Option.some(details));
+  showTaskList(ctx, steps);
   const done = steps.filter((step) => step.status === "completed").length;
   const running = steps.find((step) => step.status === "running");
   if (ctx.mode === "rpc" && steps.length > 0) {
@@ -369,12 +218,100 @@ const updateTaskList = Effect.fnUntraced(function* (
     ],
     details,
   };
-});
+}
 
-export function registerTaskList(pi: ExtensionAPI): void {
-  const restore = (_event: unknown, ctx: ExtensionContext) => {
+export function registerTaskList(pi: ExtensionAPI): () => string | undefined {
+  let lastRead:
+    | { readonly leaf: SessionEntry; readonly saved: SavedTaskList | undefined }
+    | undefined;
+  let runningStep: string | undefined;
+  let lastRpcStatus: string | undefined | null = null;
+
+  const readSavedTaskList = (
+    ctx: ExtensionContext,
+  ): SavedTaskList | undefined => {
+    const session = ctx.sessionManager;
+    const leaf = session.getLeafEntry();
+    if (leaf === undefined) return undefined;
+    let saved: SavedTaskList | undefined;
+    let compacted = false;
+    let entry: SessionEntry | undefined = leaf;
+    while (entry !== undefined) {
+      if (entry === lastRead?.leaf) {
+        saved = lastRead.saved;
+        break;
+      }
+      const accepted = acceptedTaskListDetails(entry);
+      if (accepted) {
+        saved = {
+          entryId: entry.id,
+          list: decodeTaskListDetails(accepted.details),
+          lostToCompaction: false,
+        };
+        break;
+      }
+      compacted ||= entry.type === "compaction";
+      entry =
+        entry.parentId === null ? undefined : session.getEntry(entry.parentId);
+    }
+    if (saved && compacted) {
+      const { entryId } = saved;
+      saved = {
+        ...saved,
+        lostToCompaction: !session
+          .buildContextEntries()
+          .some((candidate) => candidate.id === entryId),
+      };
+    }
+    lastRead = { leaf, saved };
+    return saved;
+  };
+
+  const savedSteps = (ctx: ExtensionContext): readonly TaskListStep[] => {
+    const saved = readSavedTaskList(ctx);
+    return saved && Option.isSome(saved.list) ? saved.list.value.steps : [];
+  };
+
+  const showTaskList = (
+    ctx: ExtensionContext,
+    steps: readonly TaskListStep[],
+  ): void => {
+    const running = steps.find((step) => step.status === "running");
+    runningStep = running && displayText(running.text);
+    const done = steps.filter((step) => step.status === "completed").length;
+    const summary = `Task list ${done}/${steps.length}`;
+    const status =
+      steps.length === 0
+        ? undefined
+        : `${summary}${runningStep === undefined ? "" : ` · Running: ${runningStep}`}`;
+    if (ctx.mode === "rpc" && status !== lastRpcStatus) {
+      ctx.ui.setStatus(STATUS_KEY, status);
+      lastRpcStatus = status;
+    }
+    if (ctx.mode !== "tui") return;
+    if (steps.length === 0) {
+      ctx.ui.setWidget(WIDGET_KEY, undefined);
+      return;
+    }
+    const theme = ctx.ui.theme;
+    ctx.ui.setWidget(
+      WIDGET_KEY,
+      [
+        theme.fg("muted", summary),
+        ...selectTaskListRows(steps).map((row) =>
+          row.kind === "summary"
+            ? theme.fg("muted", row.text)
+            : taskListStepLine(row.step, theme),
+        ),
+      ],
+      { placement: "aboveEditor" },
+    );
+  };
+
+  const restore = (_event: unknown, ctx: ExtensionContext): void => {
     lastRpcStatus = null;
-    Effect.runSync(restoreTaskList(ctx));
+    const steps = savedSteps(ctx);
+    showTaskList(ctx, allStepsCompleted(steps) ? [] : steps);
   };
   pi.on("session_start", restore);
   pi.on("session_tree", restore);
@@ -384,15 +321,35 @@ export function registerTaskList(pi: ExtensionAPI): void {
     runningStep = undefined;
     lastRpcStatus = null;
   });
-  pi.on("context", (event, ctx) =>
-    pi.getActiveTools().includes(TASK_LIST_TOOL)
-      ? Effect.runSync(restoreTaskListToContext(event.messages, ctx))
-      : undefined,
-  );
+  pi.on("context", ({ messages }, ctx) => {
+    if (!pi.getActiveTools().includes(TASK_LIST_TOOL)) return;
+    const saved = readSavedTaskList(ctx);
+    if (
+      !saved?.lostToCompaction ||
+      Option.isNone(saved.list) ||
+      saved.list.value.steps.every((step) => step.status === "completed")
+    )
+      return;
+    const afterSummary =
+      messages.findIndex((message) => message.role === "compactionSummary") + 1;
+    return {
+      messages: [
+        ...messages.slice(0, afterSummary),
+        {
+          role: "custom" as const,
+          customType: TASK_LIST_TOOL,
+          content: `${SAVED_TASK_LIST_LABEL}\n${JSON.stringify(saved.list.value)}`,
+          display: false,
+          timestamp: Date.now(),
+        },
+        ...messages.slice(afterSummary),
+      ],
+    };
+  });
   pi.on("agent_settled", (_event, ctx) => {
     if (!isAutomationMode(ctx) || !ctx.isIdle() || ctx.hasPendingMessages())
       return;
-    Effect.runSync(hideCompletedTaskList(ctx));
+    if (allStepsCompleted(savedSteps(ctx))) showTaskList(ctx, []);
   });
 
   pi.registerTool<typeof TaskListParams, TaskListDetails>({
@@ -412,7 +369,12 @@ export function registerTaskList(pi: ExtensionAPI): void {
     exposure: "model-only",
     executionMode: "sequential",
     execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      return Effect.runPromise(updateTaskList(params, ctx));
+      return Effect.runPromise(
+        Effect.try({
+          try: () => updateTaskList(params, ctx, showTaskList),
+          catch: (error) => error,
+        }),
+      );
     },
     renderCall(args, theme) {
       const count = Array.isArray(args.steps) ? args.steps.length : 0;
@@ -459,4 +421,6 @@ export function registerTaskList(pi: ExtensionAPI): void {
       return collapsedTaskList(line, explanationText);
     },
   });
+
+  return () => runningStep;
 }

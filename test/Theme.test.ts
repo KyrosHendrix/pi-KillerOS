@@ -8,13 +8,13 @@ const killerosTheme: {
   vars: Record<string, string>;
 } = theme;
 
-test("uses one neutral background for every tool state", function* () {
+test("uses one neutral background for every tool state", () => {
   assert.equal(killerosTheme.colors.toolPendingBg, "surface");
   assert.equal(killerosTheme.colors.toolSuccessBg, "surface");
   assert.equal(killerosTheme.colors.toolErrorBg, "surface");
 });
 
-test("uses achromatic neutrals", function* () {
+test("uses achromatic neutrals", () => {
   for (const name of [
     "surface",
     "surfaceRaised",
@@ -49,7 +49,7 @@ function contrastRatio(foreground: string, background: string): number {
   return (values[0] + 0.05) / (values[1] + 0.05);
 }
 
-test("reasoning text meets normal-text contrast on KillerOS surfaces", function* () {
+test("reasoning text meets normal-text contrast on KillerOS surfaces", () => {
   for (const role of ["thinkingMinimal", "thinkingLow"]) {
     const foreground = killerosTheme.colors[role].startsWith("#")
       ? killerosTheme.colors[role]

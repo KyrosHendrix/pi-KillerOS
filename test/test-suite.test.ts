@@ -52,7 +52,7 @@ function runsTest(unit: Unit, name: string): boolean {
   return pattern.startsWith("--test-name-pattern=") ? matches : !matches;
 }
 
-test("every test file runs in exactly one shard for any shard count", function* () {
+test("every test file runs in exactly one shard for any shard count", () => {
   const files = testFiles();
   assert.ok(
     files.includes("test/RepositoryContracts.test.ts") &&
@@ -77,7 +77,7 @@ test("every test file runs in exactly one shard for any shard count", function* 
   }
 });
 
-test("lifecycle repeats keep CI's plain Node flags and select existing tests", function* () {
+test("lifecycle repeats keep CI's plain Node flags and select existing tests", () => {
   const units = lifecycleUnits(5);
   assert.equal(
     units.length,
@@ -117,7 +117,7 @@ test("lifecycle repeats keep CI's plain Node flags and select existing tests", f
   }
 });
 
-test("lifecycle subsets run only the selected files of a shared scenario", function* () {
+test("lifecycle subsets run only the selected files of a shared scenario", () => {
   const units = lifecycleUnits(
     2,
     ["Pi cancellation"],
@@ -143,7 +143,7 @@ test("lifecycle subsets run only the selected files of a shared scenario", funct
   assert.deepEqual(lifecycleUnits(1, []), []);
 });
 
-test("a lifecycle unit ignores file-named results from files its pattern skips", function* () {
+test("a lifecycle unit ignores file-named results from files its pattern skips", () => {
   const unit: Unit = {
     kind: "lifecycle",
     name: "sample",
@@ -180,7 +180,7 @@ test("a lifecycle unit ignores file-named results from files its pattern skips",
   );
 });
 
-test("session-boundary timings survive title filtering", function* () {
+test("session-boundary timings survive title filtering", () => {
   const file = "test/CompactionSessionBoundaries.e2e.test.ts";
   const expected = Math.round(
     Object.values(testTimings[file]).reduce((sum, seconds) => sum + seconds, 0),
@@ -213,7 +213,7 @@ test("opaque title expressions preserve recorded timings for the file", function
   assert.deepEqual(results.map(unitFailed), [false, false]);
 });
 
-test("lifecycle units require a real result for every top-level alternative", function* () {
+test("lifecycle units require a real result for every top-level alternative", () => {
   const unit = {
     kind: "lifecycle",
     name: "sample branches",
@@ -230,7 +230,7 @@ test("lifecycle units require a real result for every top-level alternative", fu
   assert.equal(unitFailed({ unit, code: 0, topLevel }), false);
 });
 
-test("every timed test, and any test the timings lack, runs in exactly one unit", function* () {
+test("every timed test, and any test the timings lack, runs in exactly one unit", () => {
   for (const [file, tests] of Object.entries(testTimings)) {
     for (const target of [unitSeconds.min, unitSeconds.max]) {
       const units = testUnits([file], target);
@@ -248,7 +248,7 @@ test("every timed test, and any test the timings lack, runs in exactly one unit"
   }
 });
 
-test("tests pack into units of about the target, and a file that fits one unit runs whole", function* (t) {
+test("tests pack into units of about the target, and a file that fits one unit runs whole", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-test-suite-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const files = ["split", "small", "new"].map((name) =>
@@ -303,14 +303,14 @@ test("tests pack into units of about the target, and a file that fits one unit r
   );
 });
 
-test("the unit target gives about three units per worker slot within its bounds", function* () {
+test("the unit target gives about three units per worker slot within its bounds", () => {
   const timings = { "test/a.test.ts": { a: 450, b: 450 } };
   assert.equal(unitTarget(10, timings), 30);
   assert.equal(unitTarget(30, timings), unitSeconds.min);
   assert.equal(unitTarget(1, timings), unitSeconds.max);
 });
 
-test("exact name patterns escape regular expression syntax", function* () {
+test("exact name patterns escape regular expression syntax", () => {
   const pattern = new RegExp(exactNames(["a (b) [c] 1.5+?", "x|y"]), "u");
   assert.ok(pattern.test("a (b) [c] 1.5+?") && pattern.test("x|y"));
   assert.ok(
@@ -320,7 +320,7 @@ test("exact name patterns escape regular expression syntax", function* () {
   );
 });
 
-test("shards balance estimated time, longest units first", function* () {
+test("shards balance estimated time, longest units first", () => {
   const units = Object.entries({ a: 9, b: 7, c: 5, d: 3 }).map(
     ([name, seconds]) =>
       ({
@@ -344,13 +344,13 @@ test("shards balance estimated time, longest units first", function* () {
   );
 });
 
-test("shard selectors must be <index>/<total> within range", function* () {
+test("shard selectors must be <index>/<total> within range", () => {
   assert.deepEqual(parseShard("3/6"), { index: 3, total: 6 });
   for (const value of ["0/6", "7/6", "1", "1/0", "a/b", "1/6/2"])
     assert.throws(() => parseShard(value), /<index>\/<total>/u, value);
 });
 
-test("concurrency must be a positive integer", function* () {
+test("concurrency must be a positive integer", () => {
   assert.equal(parseWholeNumber("concurrency", "3", 1), 3);
   for (const value of ["0", "-1", "1.5", "two", "auto"])
     assert.throws(
@@ -364,7 +364,7 @@ test("concurrency must be a positive integer", function* () {
   assert.equal(localConcurrency(2, gibibyte), 4);
 });
 
-test("recorded timings read local and CI suite output by file and top-level test", function* () {
+test("recorded timings read local and CI suite output by file and top-level test", () => {
   const files = ["test/Footer.e2e.test.ts", "test/Theme.test.ts"];
   const local = [
     "[Footer.e2e#1] ✔ footer first (1234.5ms)",
@@ -394,7 +394,7 @@ test("recorded timings read local and CI suite output by file and top-level test
   assert.equal(parseTopLevel("﹣ skipped (1.2ms) # SKIP"), undefined);
 });
 
-test("dry run prints every shard without running tests", function* () {
+test("dry run prints every shard without running tests", () => {
   const output = execFileSync(
     process.execPath,
     ["scripts/test-suite.ts", "--shard", "2/3", "--dry-run"],
@@ -407,7 +407,7 @@ test("dry run prints every shard without running tests", function* () {
   assert.doesNotMatch(output, /ℹ tests/u);
 });
 
-test("the suite limits its file list, prefixes Node output and rejects an empty shard", function* () {
+test("the suite limits its file list, prefixes Node output and rejects an empty shard", () => {
   const args = ["scripts/test-suite.ts"];
   const child = spawnSync(
     process.execPath,
@@ -453,7 +453,7 @@ test("an empty suite succeeds only when explicitly allowed", function* () {
   assert.equal(yield* wait(runSuite([], 1, true)), 0);
 });
 
-test("record mode writes timings from Node logs", function* (t) {
+test("record mode writes timings from Node logs", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-test-suite-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const file of [

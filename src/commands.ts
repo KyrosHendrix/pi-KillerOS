@@ -77,14 +77,19 @@ function safeCommandName(name: string): string | undefined {
   return safe === name && safe && !/[\s/]/u.test(safe) ? safe : undefined;
 }
 
+function commandDescription(
+  description: string | undefined,
+): string | undefined {
+  return description && safeTerminalText(description).replaceAll("\n", " ");
+}
+
 function getSlashCommandPrefix(
   line: string,
 ): { prefix: string; slashIndex: number } | undefined {
   const match = SLASH_COMMAND_PREFIX_PATTERN.exec(line);
   if (!match) return undefined;
-  const prefix = match[1] ?? "";
   const slashIndex = match.index + (match[0].startsWith("/") ? 0 : 1);
-  return { prefix, slashIndex };
+  return { prefix: match[1], slashIndex };
 }
 
 export function isShellCommandDraft(text: string): boolean {
@@ -102,9 +107,10 @@ export function findSlashCommandTokens(line: string): SlashCommandToken[] {
 }
 
 function commandNameFromAutocompleteItem(item: AutocompleteItem): string {
-  const name =
-    (item.value || item.label).replace(/^\//u, "").trim().split(/\s+/u)[0] ??
-    "";
+  const [name] = (item.value || item.label)
+    .replace(/^\//u, "")
+    .trim()
+    .split(/\s+/u);
   return safeCommandName(name) ?? "";
 }
 
@@ -138,10 +144,7 @@ export function createSlashCommandResolver(
             : "Extension";
       commands.set(name, {
         name,
-        description:
-          command.description === undefined
-            ? undefined
-            : safeTerminalText(command.description).replaceAll("\n", " "),
+        description: commandDescription(command.description),
         category,
         syntaxHint: syntaxHints.get(name),
       });
@@ -151,10 +154,7 @@ export function createSlashCommandResolver(
       if (!commands.has(name)) {
         commands.set(name, {
           name,
-          description:
-            description === undefined
-              ? undefined
-              : safeTerminalText(description).replaceAll("\n", " "),
+          description: commandDescription(description),
           category: "Built-in",
         });
       }

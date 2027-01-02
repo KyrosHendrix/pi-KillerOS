@@ -15,7 +15,6 @@ import {
   subscribeCodexFast,
 } from "./codex-fast-state.ts";
 import {
-  colorDirectory,
   formatCwd,
   formatTime,
   modelDisplayName,
@@ -53,11 +52,11 @@ export function contextPercentRemaining(
   const usage = readContextUsage(ctx);
   if (
     !usage ||
-    !Number.isFinite(usage.contextWindow) ||
-    usage.contextWindow <= 0
+    !validCapacity(usage.contextWindow) ||
+    usage.tokens === null ||
+    !Number.isFinite(usage.tokens)
   )
     return null;
-  if (usage.tokens === null || !Number.isFinite(usage.tokens)) return null;
 
   const percentRemaining =
     ((usage.contextWindow - Math.max(0, usage.tokens)) / usage.contextWindow) *
@@ -111,25 +110,12 @@ function sumSessionCost(ctx: ExtensionContext): number {
   return total;
 }
 
-const PROVIDER_LABELS: Readonly<Record<string, string>> = {
-  "amazon-bedrock": "Amazon Bedrock",
-  azure: "Azure",
-  "github-copilot": "GitHub Copilot",
-  "google-vertex": "Google Vertex",
-  "openai-codex": "OpenAI",
-  anthropic: "Anthropic",
-  deepseek: "DeepSeek",
-  google: "Google",
-  ollama: "Ollama",
-  openai: "OpenAI",
-  openrouter: "OpenRouter",
-};
-
 function formatProviderName(provider: string): string {
-  const normalized = safeTerminalText(provider).replaceAll("\n", "").trim();
-  const key = normalized.toLowerCase();
-  if (Object.hasOwn(PROVIDER_LABELS, key))
-    return PROVIDER_LABELS[key].toLowerCase();
+  const key = safeTerminalText(provider)
+    .replaceAll("\n", "")
+    .trim()
+    .toLowerCase();
+  if (key === "openai-codex") return "openai";
   return key.split(/[-_]+/u).filter(Boolean).join(" ") || "unknown provider";
 }
 
@@ -149,6 +135,10 @@ function formatModel(
     ? theme.fg("dim", formatProviderName(model.provider))
     : "";
   return [name, fast, provider].filter(Boolean).join(" ");
+}
+
+function colorDirectory(text: string): string {
+  return `\x1B[38;2;240;248;154m${text}\x1B[39m`;
 }
 
 function compactDirectory(cwd: string): string {
@@ -187,11 +177,11 @@ function renderFooterRow(left: string, right: string, width: number): string {
 function formatGoalFooter(state: GoalState | undefined, theme: Theme): string {
   if (!state) return "";
   if (state.status === "active") {
-    const detail =
+    const turns =
       state.maxTurns === undefined
-        ? `${state.turns} turn${state.turns === 1 ? "" : "s"} · ${formatTime(goalElapsedMilliseconds(state, Date.now()))}`
-        : `${state.turns}/${state.maxTurns} · ${formatTime(goalElapsedMilliseconds(state, Date.now()))}`;
-    return `${theme.fg("customMessageLabel", "/goal active")}${theme.fg("dim", ` · ${detail}`)}`;
+        ? `${state.turns} turn${state.turns === 1 ? "" : "s"}`
+        : `${state.turns}/${state.maxTurns}`;
+    return `${theme.fg("customMessageLabel", "/goal active")}${theme.fg("dim", ` · ${turns} · ${formatTime(goalElapsedMilliseconds(state, Date.now()))}`)}`;
   }
   if (state.status === "paused") return theme.fg("warning", "/goal paused");
   if (state.status === "blocked") return theme.fg("error", "/goal blocked");
@@ -203,12 +193,6 @@ export function registerFooter(
   goalRuntime: GoalRuntime,
 ): (preference: { enabled: boolean } | undefined) => void {
   let autoCompactionEnabled: boolean | undefined;
-  const updatePreference = (
-    preference: { enabled: boolean } | undefined,
-  ): void => {
-    autoCompactionEnabled = preference?.enabled;
-    activeTui?.requestRender();
-  };
   let currentModel: ExtensionContext["model"];
   let thinkingLevel: ThinkingLevel = "off";
   let activeTui: TUI | undefined;
@@ -229,9 +213,13 @@ export function registerFooter(
   ): ReturnType<typeof readContextUsage> => {
     const leaf = ctx.sessionManager.getLeafEntry();
     const { model } = ctx;
-    if (cachedUsage?.leaf !== leaf || cachedUsage?.model !== model)
+    if (
+      !cachedUsage ||
+      cachedUsage.leaf !== leaf ||
+      cachedUsage.model !== model
+    )
       cachedUsage = { leaf, model, usage: readContextUsage(ctx) };
-    return cachedUsage?.usage;
+    return cachedUsage.usage;
   };
   const resetSessionCost = (): void => {
     cachedUsage = undefined;
@@ -350,5 +338,8 @@ export function registerFooter(
     resetSessionCost();
     activeTui = undefined;
   });
-  return updatePreference;
+  return (preference) => {
+    autoCompactionEnabled = preference?.enabled;
+    activeTui?.requestRender();
+  };
 }

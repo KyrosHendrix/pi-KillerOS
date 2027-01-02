@@ -80,7 +80,7 @@ const assignments: ReadonlyArray<readonly [label: string, value: string]> = [
   ["numbered inline code", "2) `token`: fixture-only-value"],
 ];
 
-test("every token pattern flags a real-shaped value inside prose", function* () {
+test("every token pattern flags a real-shaped value inside prose", () => {
   for (const [label, value] of tokens) {
     assert.equal(
       containsLikelySecret(
@@ -211,7 +211,7 @@ test("a placeholder is accepted in every credential position, but not with a val
     assert.equal(containsLikelySecret(text), false, text);
 });
 
-test("every assignment pattern flags a credential line in a summary, but not a mid-sentence mention", function* () {
+test("every assignment pattern flags a credential line in a summary, but not a mid-sentence mention", () => {
   for (const [label, value] of assignments) {
     assert.equal(
       containsLikelySecret(`## Context\n\n${value}\n\nThe run stopped.\n`),
@@ -226,7 +226,7 @@ test("every assignment pattern flags a credential line in a summary, but not a m
   }
 });
 
-test("Markdown quotes and tables cannot hide an assignment", function* () {
+test("Markdown quotes and tables cannot hide an assignment", () => {
   assert.equal(containsLikelySecret(`> > password: ${"hunter2"}`), true);
   assert.equal(containsLikelySecret(`| password | ${"hunter2"} |`), true);
   assert.equal(
@@ -535,7 +535,7 @@ for (const { prefix = "", unit, suffix = "" } of [
     );
   });
 
-test("the category names the kind of match, never the value", function* () {
+test("the category names the kind of match, never the value", () => {
   assert.equal(
     likelySecretCategory(`ghp_${"a".repeat(36)}`),
     "a recognized credential",
@@ -547,7 +547,7 @@ test("the category names the kind of match, never the value", function* () {
   assert.equal(likelySecretCategory("The token budget is 4,000."), undefined);
 });
 
-test("near misses and ordinary handoff prose are not credentials", function* () {
+test("near misses and ordinary handoff prose are not credentials", () => {
   const ordinary = [
     "## Goal\nFinish the settings migration and run npm run check.",
     "The token budget is 4,000 and the password field is now required.",

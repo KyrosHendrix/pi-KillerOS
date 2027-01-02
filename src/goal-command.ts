@@ -3,14 +3,16 @@ import type {
   ExtensionCommandContext,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Cause, Clock, Effect, Exit, Result, Schema } from "./effect.ts";
+import { Cause, Clock, Effect, Exit, Result } from "./effect.ts";
 import { formatTime, formatTokens } from "./display.ts";
-import { errorMessage, reportError } from "./errors.ts";
-import type {
-  ContinuationHold,
-  GoalRuntime,
-  GoalState,
-  GoalStatus,
+import { reportError } from "./errors.ts";
+import {
+  goalError,
+  type ContinuationHold,
+  type GoalError,
+  type GoalRuntime,
+  type GoalState,
+  type GoalStatus,
 } from "./goal-model.ts";
 import {
   clearGoalStateEffect,
@@ -25,8 +27,6 @@ import {
   stopGoalRunEffect,
   sumBranchTokens,
   transitionGoalEffect,
-  type GoalPersistenceError,
-  type GoalTransitionError,
 } from "./goal-runtime.ts";
 import { releaseContinuationHold } from "./goal-settlement.ts";
 import {
@@ -44,31 +44,14 @@ import { safeTerminalText } from "./safe-terminal-text.ts";
 
 export const GOAL_COMMAND_SYNTAX = "/goal [objective|edit|pause|resume|clear]";
 
-class GoalCommandError extends Schema.TaggedError<GoalCommandError>()(
-  "GoalCommandError",
-  {
-    message: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {}
-
-function commandError(cause: unknown): GoalCommandError {
-  return new GoalCommandError({ message: errorMessage(cause), cause });
-}
-
 function waitForIdleEffect(
   ctx: ExtensionCommandContext,
-): Effect.Effect<void, GoalCommandError> {
+): Effect.Effect<void, GoalError> {
   return Effect.tryPromise({
     try: () => ctx.waitForIdle(),
-    catch: commandError,
+    catch: goalError,
   });
 }
-
-type GoalCommandFailure =
-  | GoalCommandError
-  | GoalPersistenceError
-  | GoalTransitionError;
 
 type GoalControl = "pause" | "resume" | "clear";
 
@@ -220,8 +203,8 @@ function notifyNoGoal(
 
 const showGoalStatusEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
-  rerun: (control: GoalControl) => Effect.Effect<void, GoalCommandFailure>,
-): Effect.fn.Return<void, GoalCommandFailure> {
+  rerun: (control: GoalControl) => Effect.Effect<void, GoalError>,
+): Effect.fn.Return<void, GoalError> {
   const { runtime, ctx, ownsGoal } = scope;
   if (!runtime.state) {
     notifyNoGoal(
@@ -243,7 +226,7 @@ const showGoalStatusEffect = Effect.fnUntraced(function* (
         goalStatusSummary(state, ctx, now),
         actions.map((action) => action.label),
       ),
-    catch: commandError,
+    catch: goalError,
   });
   if (!ownsGoal()) return;
   const action = actions.find((candidate) => candidate.label === selected);
@@ -252,7 +235,7 @@ const showGoalStatusEffect = Effect.fnUntraced(function* (
     const confirmed = yield* Effect.tryPromise({
       try: () =>
         ctx.ui.confirm("Clear goal?", safeTerminalText(state.objective)),
-      catch: commandError,
+      catch: goalError,
     });
     if (!confirmed) return;
   }
@@ -290,7 +273,7 @@ const confirmGoalRunStoppedEffect = Effect.fnUntraced(function* (
 
 const clearGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
-): Effect.fn.Return<void, GoalCommandFailure> {
+): Effect.fn.Return<void, GoalError> {
   const { pi, runtime, ctx } = scope;
   if (!runtime.state) {
     const waiting = runtime.continuationHeld;
@@ -339,7 +322,7 @@ const clearGoalEffect = Effect.fnUntraced(function* (
 
 const pauseGoalCommandEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
-): Effect.fn.Return<void, GoalCommandFailure> {
+): Effect.fn.Return<void, GoalError> {
   const { pi, runtime, ctx } = scope;
   if (!runtime.state) {
     notifyNoGoal(scope, "No goal is set");
@@ -410,7 +393,7 @@ const pauseGoalCommandEffect = Effect.fnUntraced(function* (
 
 const resumeGoalCommandEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
-): Effect.fn.Return<void, GoalCommandFailure> {
+): Effect.fn.Return<void, GoalError> {
   const { pi, runtime, ctx } = scope;
   if (!runtime.state) {
     notifyNoGoal(scope, "No goal is set");
@@ -466,7 +449,7 @@ const COMPACTION_RETRY_MILLISECONDS = 10;
 const prepareGoalEditEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
   ownsEdit: () => boolean,
-): Effect.fn.Return<boolean, GoalCommandError> {
+): Effect.fn.Return<boolean, GoalError> {
   const { runtime, ctx } = scope;
   for (;;) {
     yield* waitForIdleEffect(ctx);
@@ -482,11 +465,11 @@ const saveEditedGoalEffect = Effect.fnUntraced(function* (
   state: Extract<GoalState, { status: "active" | "paused" }>,
   objective: string,
   keepsManualRecovery: boolean,
-): Effect.fn.Return<void, GoalCommandFailure> {
+): Effect.fn.Return<void, GoalError> {
   const now = yield* Clock.currentTimeMillis;
   const next = yield* Effect.try({
     try: () => editGoalState(state, objective, now, keepsManualRecovery),
-    catch: commandError,
+    catch: goalError,
   });
   yield* persistGoalStateEffect(pi, runtime, "edit", next);
   endGoalTurn(runtime);
@@ -509,7 +492,7 @@ const saveEditedGoalEffect = Effect.fnUntraced(function* (
 const editGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
   objective: string,
-): Effect.fn.Return<void, GoalCommandFailure> {
+): Effect.fn.Return<void, GoalError> {
   const { pi, runtime, ctx, generation } = scope;
   const ownsCommand = claimCommandEpoch(runtime, generation);
   const hold: ContinuationHold = {
@@ -567,7 +550,7 @@ const saveNewGoalEffect = Effect.fnUntraced(function* (
   { pi, runtime, ctx }: GoalCommandScope,
   objective: string,
   hold: ContinuationHold,
-): Effect.fn.Return<void, GoalPersistenceError | GoalTransitionError> {
+): Effect.fn.Return<void, GoalError> {
   const now = yield* Clock.currentTimeMillis;
   const state = createNewGoalState(objective, sumBranchTokens(ctx), now);
   const replaced =
@@ -597,7 +580,7 @@ const startHeldGoalEffect = Effect.fnUntraced(function* (
   objective: string,
   unfinished: boolean,
   hold: ContinuationHold,
-): Effect.fn.Return<void, GoalCommandFailure> {
+): Effect.fn.Return<void, GoalError> {
   const { pi, runtime, ctx } = scope;
   const waited = yield* Effect.result(waitForIdleEffect(ctx));
   if (!ownsCommand()) return;
@@ -626,7 +609,7 @@ const startHeldGoalEffect = Effect.fnUntraced(function* (
 const startGoalEffect = Effect.fnUntraced(function* (
   scope: GoalCommandScope,
   objective: string,
-): Effect.fn.Return<void, GoalCommandFailure> {
+): Effect.fn.Return<void, GoalError> {
   const { pi, runtime, ctx, generation } = scope;
   const unfinished =
     runtime.state !== undefined && runtime.state.status !== "complete";
@@ -645,7 +628,7 @@ const startGoalEffect = Effect.fnUntraced(function* (
           "Replace active goal",
           "Replace the current unfinished goal and discard its continuation state?",
         ),
-      catch: commandError,
+      catch: goalError,
     });
     if (
       !replace ||
@@ -674,7 +657,7 @@ export function registerGoalCommand(
   const handleGoalCommandEffect = Effect.fnUntraced(function* (
     args: string,
     ctx: ExtensionCommandContext,
-  ): Effect.fn.Return<void, GoalCommandFailure> {
+  ): Effect.fn.Return<void, GoalError> {
     let command = parseGoalCommand(args);
     if (!isAutomationMode(ctx)) {
       ctx.ui.notify("/goal requires TUI or RPC mode", "error");
@@ -729,10 +712,6 @@ export function registerGoalCommand(
         return yield* editGoalEffect(scope, command.objective);
       case "objective":
         return yield* startGoalEffect(scope, command.objective);
-      default: {
-        const unhandled: never = command;
-        return unhandled;
-      }
     }
   });
 
