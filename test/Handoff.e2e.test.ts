@@ -335,6 +335,7 @@ test("handoff rejects an output reserve larger than known remaining context", fu
     t,
     {
       windows: { local: 128_000 },
+      maxTokens: 32_000,
       killeros: { autoCompaction: { enabled: false, percentRemaining: 15 } },
       seed: (session) => {
         seedMessages(session, "Keep this.", "Saved.", 120_000);
@@ -354,8 +355,7 @@ test("handoff rejects an output reserve larger than known remaining context", fu
   );
 });
 
-test("handoff reports provider, empty, truncated, and abnormal-stop failures without a destination", function* (t) {
-  const extension = `const send = globalThis.fetch;
+const truncatingProvider = `const send = globalThis.fetch;
 export default (pi) => {
   globalThis.fetch = async (...request) => {
     const response = await send(...request);
@@ -367,6 +367,8 @@ export default (pi) => {
   };
   pi.on("session_shutdown", () => { globalThis.fetch = send; });
 };`;
+
+test("handoff reports provider, empty, truncated, and abnormal-stop failures without a destination", function* (t) {
   const truncated =
     "The handoff summary exceeded its 8192-token output budget. Shorten the source session or raise the handoff token budget.";
   const failures: [ProviderReply, string][] = [
@@ -387,11 +389,28 @@ export default (pi) => {
       "The handoff summary did not finish",
     ],
   ];
-  yield* run(t, { extension }, function* (pi) {
-    for (const [reply, message] of failures) {
-      pi.provider.enqueue(reply);
-      yield* refused(pi, `Handoff failed: ${message}`);
-    }
+  yield* run(
+    t,
+    { extension: truncatingProvider, maxTokens: 32_000 },
+    function* (pi) {
+      for (const [reply, message] of failures) {
+        pi.provider.enqueue(reply);
+        yield* refused(pi, `Handoff failed: ${message}`);
+      }
+    },
+  );
+});
+
+test("handoff asks for no more output than the model allows", function* (t) {
+  yield* run(t, { extension: truncatingProvider }, function* (pi) {
+    pi.provider.enqueue(say("## Objective\nCUT OFF"));
+    yield* refused(
+      pi,
+      "Handoff failed: The handoff summary exceeded its 2000-token output budget. Shorten the source session or choose a model with a larger output limit.",
+    );
+    yield* accepted(pi, summary());
+    const { body } = requestedHandoff(pi);
+    assert.equal(body.max_completion_tokens ?? body.max_tokens, 2_000);
   });
 });
 
@@ -409,7 +428,7 @@ export default (pi) => {
     }), { handoffMaxTokens });
 };`;
   const saved = '{"handoffMaxTokens":16384}';
-  yield* run(t, { extension }, function* (pi) {
+  yield* run(t, { extension, maxTokens: 32_000 }, function* (pi) {
     for (const [command, settings, expected, warns] of [
       ["/handoff", "{}", 8192, false],
       ["/handoff", saved, 16384, false],

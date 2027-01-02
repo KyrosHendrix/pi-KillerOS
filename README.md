@@ -160,7 +160,7 @@ The defaults are:
 
 `/auto-compact <percent>` saves `autoCompaction.percentRemaining`, which replaces the default threshold. `/auto-compact default` removes it.
 
-`handoffMaxTokens` must be a positive integer. Other values fall back to 8192. KillerOS preserves unknown fields and won't overwrite a malformed settings file. It doesn't save fast mode.
+`handoffMaxTokens` must be a positive integer. Other values fall back to 8192. If your model's output limit is lower, KillerOS uses that limit. KillerOS preserves unknown fields and won't overwrite a malformed settings file. It doesn't save fast mode.
 
 Pi session files hold goal history as `killeros-goal` entries and receipts as `killeros-worked-for` entries on the session branch where they belong.
 

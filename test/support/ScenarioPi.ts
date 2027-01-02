@@ -43,6 +43,7 @@ type ScenarioOptions = ScenarioPlan & {
   settings?: object;
   killeros?: object;
   windows?: Record<string, number>;
+  maxTokens?: number;
   tokenCost?: number;
   model?: string;
   tools?: string;
@@ -644,7 +645,7 @@ export function scenarioRunner(prefix: string) {
         ([id, contextWindow]) =>
           localModel(id, {
             contextWindow,
-            maxTokens: 2_000,
+            maxTokens: options.maxTokens ?? 2_000,
             cost: { input: cost, output: cost, cacheRead: 0, cacheWrite: 0 },
           }),
       ),
