@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import * as Effect from "effect/Effect";
 import { test } from "./support/EffectTest.ts";
 import { record, stringField } from "./support/JsonRecord.ts";
 import { repositoryRoot } from "./support/PiLaunch.ts";
@@ -149,5 +150,41 @@ export default function (pi) {
     pi.terminal.write("Say hi!");
     yield* shows("Say hi!", "borderMuted", "text");
     assert.deepEqual(pi.provider.requests, []);
+  });
+});
+
+test("A mouse click reaches the character or suggestion under the pointer", function* (t) {
+  yield* run(t, { mode: "tui" }, function* (pi) {
+    const click = Effect.fnUntraced(function* (text: string) {
+      const rows = (yield* pi.screen(text)).split("\n");
+      const row = rows.map((line) => line.includes(text)).lastIndexOf(true);
+      const at = `0;${rows[row].indexOf(text) + 1};${row + 1}`;
+      pi.terminal.write(`\x1b[<${at}M\x1b[<${at}m`);
+    });
+    pi.terminal.write("Fix the parser");
+    yield* click("parser");
+    pi.terminal.write("slow ");
+    yield* pi.screen("❯\u00a0Fix the slow parser");
+
+    pi.terminal.write("\x1b[F\x15");
+    yield* pi.screen(suggestionStart);
+    pi.terminal.write("/");
+    yield* click("/changelog ");
+    yield* pi.screen("❯\u00a0/changelog");
+
+    pi.terminal.write("\x1b[F\x15");
+    yield* pi.screen(suggestionStart);
+    for (const tens of ["", "1"]) {
+      const lines = Array.from(
+        { length: 9 },
+        (_, unit) => `line ${tens}${unit}!`,
+      );
+      pi.terminal.write(`\x1b[200~${lines.join("\n")}\n\x1b[201~`);
+      yield* pi.screen(`line ${tens}8!`);
+    }
+    yield* pi.screen("↑ 9 more");
+    yield* click("line 12!");
+    pi.terminal.write("the ");
+    yield* pi.screen("the line 12!");
   });
 });
