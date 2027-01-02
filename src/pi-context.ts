@@ -1,4 +1,4 @@
-import { Effect } from "./effect.ts";
+import { Effect, Predicate } from "./effect.ts";
 import type {
   ExtensionContext,
   SessionEntry,
@@ -23,7 +23,7 @@ export function readContextUsage(
   return Effect.runSync(attemptEffect(() => ctx.getContextUsage(), undefined));
 }
 
-export function entryUsage(entry: SessionEntry) {
+function entryUsage(entry: SessionEntry) {
   if (entry.type === "message") {
     return entry.message.role === "assistant" ||
       entry.message.role === "toolResult"
@@ -35,6 +35,22 @@ export function entryUsage(entry: SessionEntry) {
     entry.type === "usage"
     ? entry.usage
     : undefined;
+}
+
+function positiveAmount(value: unknown): number {
+  return Predicate.isNumber(value) && Number.isFinite(value) && value > 0
+    ? value
+    : 0;
+}
+
+export function entryTokens(entry: SessionEntry): number {
+  const tokens = Math.round(positiveAmount(entryUsage(entry)?.totalTokens));
+  return Number.isSafeInteger(tokens) ? tokens : 0;
+}
+
+export function entryCost(entry: SessionEntry): number {
+  const cost: unknown = entryUsage(entry)?.cost;
+  return Predicate.hasProperty(cost, "total") ? positiveAmount(cost.total) : 0;
 }
 
 function isAssistant<Message extends { role: string }>(

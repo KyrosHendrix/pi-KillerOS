@@ -19,6 +19,7 @@ import { Effect, Option, Schema } from "./effect.ts";
 import { formatCwd, modelDisplayName, padRight } from "./display.ts";
 import {
   findSlashCommandTokens,
+  isShellCommandDraft,
   type SlashCommandResolver,
 } from "./commands.ts";
 import { attemptEffect } from "./pi-context.ts";
@@ -316,7 +317,7 @@ class PiCodeEditor extends CustomEditor {
     const dim = (text: string): string => this.runtimeTheme.fg("dim", text);
     const draft = this.getText();
     const isEmpty = draft === "";
-    const isShellCommand = draft.trimStart().startsWith("!");
+    const isShellCommand = isShellCommandDraft(draft);
     let catalog:
       | ReturnType<SlashCommandResolver["getCommandCatalog"]>
       | undefined;
@@ -342,7 +343,7 @@ class PiCodeEditor extends CustomEditor {
         const cursorMarker = this.focused ? CURSOR_MARKER : "";
         content = `${cursorMarker}\x1B[7m${dim(first)}\x1B[27m${dim(rest)}`;
       }
-      if (!isEmpty) {
+      if (!isEmpty && !isShellCommand) {
         content = highlightSlashCommands(content, isValidCommand, (token) =>
           this.runtimeTheme.fg("mdLink", token),
         );
