@@ -1,7 +1,8 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  Theme,
+import {
+  keyText,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { modelDisplayName } from "./display.ts";
@@ -73,7 +74,11 @@ function formatActivityMessage(
     detail = truncateToWidth(taskListStep, 48, "…");
 
   const suffix = modelDisplayName({ id: modelId }) || "unknown model";
-  return `${theme.fg("accent", verb)} ${theme.fg("dim", `(${theme.bold("esc")} to interrupt · ${detail})`)}${theme.fg("dim", ` · ${suffix}`)}`;
+  const interruptKey = keyText("app.interrupt").replace(/\bescape\b/gu, "esc");
+  const interrupt = interruptKey
+    ? `${theme.bold(interruptKey)} to interrupt · `
+    : "";
+  return `${theme.fg("accent", verb)} ${theme.fg("dim", `(${interrupt}${detail})`)}${theme.fg("dim", ` · ${suffix}`)}`;
 }
 
 export function registerRequestActivity(pi: ExtensionAPI): void {

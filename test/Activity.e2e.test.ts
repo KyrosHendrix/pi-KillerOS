@@ -6,7 +6,11 @@ import * as Effect from "effect/Effect";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { test, wait } from "./support/EffectTest.ts";
 import { has, record, stringField, type Json } from "./support/JsonRecord.ts";
-import type { ProviderCall, ProviderReply } from "./support/LocalProvider.ts";
+import {
+  say,
+  type ProviderCall,
+  type ProviderReply,
+} from "./support/LocalProvider.ts";
 import { fixtureProvider, seedMessages } from "./support/ScenarioPi.ts";
 import { scenarioRunner, type ScenarioPi } from "./support/ScenarioPi.ts";
 
@@ -433,3 +437,31 @@ test("Activity working message shows the running Task list step", function* (t) 
     },
   );
 }, 120_000);
+
+test("The working message names the key that interrupts", function* (t) {
+  yield* run(t, { mode: "tui" }, function* (pi) {
+    const bind = Effect.fnUntraced(function* (keys: string | string[]) {
+      writeFileSync(
+        path.join(pi.agent, "keybindings.json"),
+        JSON.stringify({ "app.interrupt": keys }),
+      );
+      const after = pi.terminal.sequence;
+      yield* pi.prompt("/reload");
+      yield* pi.screenUntil((screen) => screen.includes("Reloaded"), after);
+    });
+    yield* bind([]);
+    const unbound = pi.provider.hold(say("Answered without the key."));
+    const started = yield* pi.prompt("Answer without the key.");
+    yield* pi.screen("Mapping… (understanding request)");
+    unbound.release();
+    yield* pi.settled(started);
+
+    yield* bind(["ctrl+q", "escape"]);
+    const answer = pi.provider.hold(say("Never shown."));
+    const before = yield* pi.prompt("Wait for the key.");
+    yield* pi.screen("Mapping… (ctrl+q/esc to interrupt · ");
+    pi.terminal.write("\x11");
+    yield* pi.event("agent_settled", { aborted: true }, before);
+    answer.release();
+  });
+});
