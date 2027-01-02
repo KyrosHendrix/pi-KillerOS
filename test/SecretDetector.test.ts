@@ -184,7 +184,12 @@ test("a placeholder is accepted in every credential position, but not with a val
     "$TOKEN",
     "%DB_PASSWORD%",
     "$env:DB_PASSWORD",
+    "$Env:DB_PASSWORD",
     "process.env.DB_PASSWORD",
+    "null",
+    "undefined",
+    "None",
+    "string",
   ])
     for (const position of positions) {
       const text = position(placeholder);
@@ -204,7 +209,26 @@ test("a placeholder is accepted in every credential position, but not with a val
     "export API_KEY=$ecret_value",
   ])
     assert.equal(containsLikelySecret(text), true, text);
+  for (const reference of [
+    'os.environ["API_KEY"]',
+    "os.environ['API_KEY']",
+    'os.getenv("API_KEY")',
+  ]) {
+    const text = `API_KEY = ${reference}`;
+    assert.equal(containsLikelySecret(text), false, text);
+    assert.equal(containsLikelySecret(`${text}+hunter2`), true, text);
+  }
   for (const text of [
+    "password: nullhunter2",
+    "password: string123",
+    'password: "None shall pass"',
+    "API_KEY = hunter2",
+  ])
+    assert.equal(containsLikelySecret(text), true, text);
+  for (const text of [
+    "  token: string;",
+    "- `token: null`",
+    "| `token` | `undefined` |",
     'password: "${{ secrets.DB_PASSWORD }}"',
     "export API_KEY=${{ secrets.API_KEY }}",
   ])
