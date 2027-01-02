@@ -198,6 +198,16 @@ function formatGoalFooter(state: GoalState | undefined, theme: Theme): string {
   return "";
 }
 
+function formatExtensionStatuses(
+  statuses: ReadonlyMap<string, string>,
+): string {
+  return [...statuses]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, text]) => text.replace(/\s+/gu, " ").trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
 export function registerFooter(
   pi: ExtensionAPI,
   goalRuntime: GoalRuntime,
@@ -260,7 +270,7 @@ export function registerFooter(
     thinkingLevel = pi.getThinkingLevel();
     const cwd = formatCwd(ctx.cwd);
 
-    ctx.ui.setFooter((tui, theme) => {
+    ctx.ui.setFooter((tui, theme, footerData) => {
       activeTui = tui;
       return {
         dispose() {
@@ -323,10 +333,22 @@ export function registerFooter(
             width,
           );
           const secondaryRow = renderFooterRow("", goal || directory, width);
+          const statuses = formatExtensionStatuses(
+            footerData.getExtensionStatuses(),
+          );
           return [
             theme.fg("borderMuted", "─".repeat(width)),
             primaryRow,
             secondaryRow,
+            ...(statuses
+              ? [
+                  renderFooterRow(
+                    truncateToWidth(statuses, Math.max(0, width - 2), "…"),
+                    "",
+                    width,
+                  ),
+                ]
+              : []),
           ];
         },
       };

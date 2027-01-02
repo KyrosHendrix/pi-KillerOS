@@ -280,7 +280,7 @@ Keep `overrides` the same in `package.json` for npm and `pnpm-workspace.yaml` fo
 | `src/auto-compaction.ts` | Automatic compaction and `/auto-compact`.                       |
 | `src/handoff.ts`         | Handoff, with credential checks in `src/secret-detector.ts`.    |
 | `src/worked-for.ts`      | Receipts, with check recognition in `src/checks.ts`.            |
-| `src/footer.ts`          | Session and goal status.                                        |
+| `src/footer.ts`          | Session and goal status, and the status of other extensions.    |
 | `src/shell-ui*.ts`       | Header, editor, theme, and working indicator.                   |
 | `src/task-list.ts`       | Task list tool, widget, and RPC status and notice.              |
 | `src/settings.ts`        | Locked updates to `killeros.json`.                              |
