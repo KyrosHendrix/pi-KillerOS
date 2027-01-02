@@ -7,11 +7,13 @@ All notable changes to KillerOS are documented here. Releases use New Features f
 ### Fixed
 
 - `/auto-compact` now warns you when automatic compaction can't run because Pi's own compaction is turned off. Before, it said "on" even though nothing would compact.
+- Typing a path or a switch such as `/s` in a `!` shell command no longer opens the list of slash commands or colors the text as one. Before, pressing Enter or Tab could put a command such as `/settings` into your shell command. Press Tab to complete a path.
 - KillerOS now skips `AGENTS.local.md`, or the file it imports, when it isn't valid UTF-8, and shows a warning. Before, it sent garbled characters to the model. If you see the warning, save the file as UTF-8.
 - `/handoff` no longer mistakes masked password or token placeholders (such as `***`, `[REDACTED]`, or `${NPM_TOKEN}`) inside JSON, brackets, escaped quotes, or at the end of a sentence for real credentials, and now catches Google OAuth tokens with an extra dot (`ya29.c.…`) as well as versioned or hyphen-ending Discord webhook URLs.
 - `/handoff` no longer stops on placeholders in credential lines, such as `API_KEY=${API_KEY}`, `password: <your-password>` or `export TOKEN=$TOKEN`. The same placeholders are now accepted everywhere KillerOS looks for credentials.
 - A goal no longer disappears after you restart Pi or switch sessions when a provider or tool reported a token count that isn't a whole number. The footer also keeps working when reported usage has no cost.
 - When a new goal is waiting for the current request to finish, `/goal`, `/goal pause` and `/goal resume` now say so instead of "No goal is set". Run `/goal clear` to cancel it.
+- Security: updated the `minimatch`, `brace-expansion`, and `ws` overrides to patched versions, fixing denial-of-service vulnerabilities in development and CI installs. Installed copies of KillerOS don't include these packages, so you have nothing to do.
 - No-op or cancelled `/goal` commands (such as resuming an active goal, pausing a paused one, or cancelling a replace prompt) no longer drop a waiting `/goal edit` or `/goal` start.
 
 ## [4.5.0] - 2026-12-29
