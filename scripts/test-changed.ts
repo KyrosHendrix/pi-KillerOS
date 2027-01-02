@@ -54,12 +54,16 @@ export const moduleTests: Readonly<Record<string, readonly string[]>> = {
     "test/Goals.e2e.test.ts",
     "test/GoalLifecycle.e2e.test.ts",
     "test/GoalUi.e2e.test.ts",
+    "test/CompactionManual.e2e.test.ts",
+    "test/CompactionTrigger.e2e.test.ts",
   ],
   "goal-model.ts": [],
   "goal-interface.ts": [
     "test/Goals.e2e.test.ts",
     "test/GoalLifecycle.e2e.test.ts",
     "test/GoalUi.e2e.test.ts",
+    "test/BlockedGoalCompletion.e2e.test.ts",
+    "test/GoalCompletionVerification.e2e.test.ts",
   ],
   "goal-runtime.ts": [
     "test/Goals.e2e.test.ts",
@@ -73,6 +77,9 @@ export const moduleTests: Readonly<Record<string, readonly string[]>> = {
     "test/GoalLifecycle.e2e.test.ts",
     "test/BlockedGoalCompletion.e2e.test.ts",
     "test/CompactionGoals.e2e.test.ts",
+    "test/CompactionManual.e2e.test.ts",
+    "test/CompactionSessionBoundaries.e2e.test.ts",
+    "test/CompactionTrigger.e2e.test.ts",
   ],
   "goal-state.ts": [
     "test/GoalLifecycle.e2e.test.ts",
