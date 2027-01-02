@@ -214,7 +214,11 @@ export function registerSlashAutocomplete(
             if (!prefixMatch || inShellCommand) return baseSuggestions;
 
             const prefix = prefixMatch.prefix.toLowerCase();
-            resolver.updateFallbackCommands(baseSuggestions?.items ?? []);
+            const offersPiCommands =
+              !options.force &&
+              beforeCursor.slice(0, prefixMatch.slashIndex).trim() === "";
+            if (offersPiCommands)
+              resolver.updateFallbackCommands(baseSuggestions?.items ?? []);
             const commands = resolver.getCommandCatalog();
 
             const ranked: Array<{ command: CommandInfo; score: number }> = [];

@@ -288,3 +288,24 @@ test("Pi lists the KillerOS commands and completes command subcommands", functio
     }
   });
 }, 120_000);
+
+test("files in the drive root are never offered or highlighted as commands", function* (t) {
+  const rootFile = `
+import { syncBuiltinESMExports } from "node:module";
+const { readdirSync } = fs;
+const file = { name: "pagefile.sys", isDirectory: () => false, isSymbolicLink: () => false };
+fs.readdirSync = (folder, ...rest) => folder === "/" ? [file] : readdirSync(folder, ...rest);
+syncBuiltinESMExports();`;
+  yield* run(
+    t,
+    { mode: "tui", extension: extension + rootFile },
+    function* (pi) {
+      const labels = labelsOf(yield* suggest(pi, "look at /"));
+      assert.ok(labels.includes("/goal"));
+      assert.ok(!labels.includes("/pagefile.sys"));
+      has(yield* draft(pi, "look at /pagefile.sys"), { styled: [] });
+      const files = labelsOf(yield* suggest(pi, "look at /pagef"));
+      assert.deepEqual(files, ["pagefile.sys"]);
+    },
+  );
+}, 120_000);
