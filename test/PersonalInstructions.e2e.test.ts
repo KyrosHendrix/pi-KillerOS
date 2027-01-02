@@ -182,18 +182,27 @@ test("Personal instructions saved as UTF-16 warn once instead of reaching the mo
   });
 });
 
-test("Personal instruction truncation preserves valid UTF-8", function* (t) {
+test("Personal instructions over 32 KiB warn once and keep valid UTF-8", function* (t) {
   yield* run(t, options, function* (pi) {
     const shared = yield* promptFor(pi);
     const kept = "a".repeat(32 * 1024 - 1);
     writeFileSync(filesOf(pi).local, `${kept}é`);
-    assert.equal(
-      yield* promptFor(pi),
-      withInstructions(
-        shared,
-        `${kept}\n\n[Personal instructions truncated by KillerOS]`,
-      ),
-    );
+    yield* pi.notices();
+    for (const message of ["first", "second"])
+      assert.equal(
+        yield* promptFor(pi, message),
+        withInstructions(
+          shared,
+          `${kept}\n\n[Personal instructions truncated by KillerOS]`,
+        ),
+      );
+    assert.deepEqual(yield* pi.notices(), [
+      {
+        message:
+          "AGENTS.local.md is larger than 32 KiB. The model gets only the first 32 KiB. Shorten the file.",
+        type: "warning",
+      },
+    ]);
   });
 });
 
