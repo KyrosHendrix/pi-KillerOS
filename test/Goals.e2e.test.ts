@@ -445,6 +445,19 @@ test("a goal saved by an earlier version excludes usage recorded before it", fun
   });
 });
 
+test("a goal set after a fractional token count survives a restart", function* (t) {
+  const seed = (session: SessionManager): void => {
+    const user = seedMessages(session);
+    session.appendCompaction("Seeded", user, 1, {}, false, tokenUsage(12.5));
+  };
+  yield* run(t, { settings, seed }, function* (pi) {
+    yield* pi.ask("/goal Survive the restart", done);
+    has(pi.goal(), { status: "paused", baselineTokens: 2_113 });
+    yield* pi.restart();
+    assert.match(yield* pi.goalStatus(), /^Goal paused · 1\/20 turns · /mu);
+  });
+});
+
 test("goal commands separate objectives, controls, and confirmed replacements", function* (t) {
   yield* run(t, { settings }, function* (pi) {
     yield* pi.prompt("/goal CLEAR");

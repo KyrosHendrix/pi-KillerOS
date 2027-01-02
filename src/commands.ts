@@ -87,6 +87,10 @@ function getSlashCommandPrefix(
   return { prefix, slashIndex };
 }
 
+export function isShellCommandDraft(text: string): boolean {
+  return text.trimStart().startsWith("!");
+}
+
 export function findSlashCommandTokens(line: string): SlashCommandToken[] {
   const tokens: SlashCommandToken[] = [];
   for (const match of line.matchAll(SLASH_COMMAND_TOKEN_PATTERN)) {
@@ -202,10 +206,12 @@ export function registerSlashAutocomplete(
             const line = lines[cursorLine] ?? "";
             const beforeCursor = line.slice(0, cursorCol);
             const prefixMatch = getSlashCommandPrefix(beforeCursor);
+            const inShellCommand = isShellCommandDraft(lines.join("\n"));
+            if (inShellCommand && prefixMatch && !options.force) return null;
             const baseSuggestions = yield* Effect.promise(() =>
               current.getSuggestions(lines, cursorLine, cursorCol, options),
             );
-            if (!prefixMatch) return baseSuggestions;
+            if (!prefixMatch || inShellCommand) return baseSuggestions;
 
             const prefix = prefixMatch.prefix.toLowerCase();
             resolver.updateFallbackCommands(baseSuggestions?.items ?? []);

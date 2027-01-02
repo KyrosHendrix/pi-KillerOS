@@ -13,7 +13,7 @@ import {
   recognizedCheck,
   type CheckAttempt,
 } from "./checks.ts";
-import { entryUsage, lastAssistantMessage } from "./pi-context.ts";
+import { entryTokens, lastAssistantMessage } from "./pi-context.ts";
 import { formatTokens, modelDisplayName } from "./display.ts";
 import { errorMessage } from "./errors.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
@@ -170,11 +170,8 @@ function parseV4(
 function sessionTokenTotal(ctx: ExtensionContext): number | undefined {
   return attempt(() => {
     let total = 0;
-    for (const entry of ctx.sessionManager.getEntries()) {
-      const tokens = entryUsage(entry)?.totalTokens;
-      if (Predicate.isNumber(tokens) && Number.isFinite(tokens) && tokens > 0)
-        total += tokens;
-    }
+    for (const entry of ctx.sessionManager.getEntries())
+      total += entryTokens(entry);
     return total;
   });
 }
