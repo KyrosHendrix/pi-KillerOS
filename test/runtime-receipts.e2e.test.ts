@@ -42,15 +42,13 @@ const receiptType = "killeros-worked-for";
 const settings = { compaction: { enabled: false } };
 const tools = `bash,powershell,${goalTool}`;
 const slow = "slow tool";
-const elapsedFile = "response-milliseconds";
+const elapsedType = "fixture-response-milliseconds";
 const hostileModel = " \x1b[31mModel\x1b[0m\n Name\0 ";
 const infinite = "receipt-infinity";
 const noChecks = { checks: [], omittedChecks: { passed: 0, failed: 0 } };
 
 function measured(...wire: WireReply[]): string {
-  return `import { writeFileSync } from "node:fs";
-import path from "node:path";
-const wire = ${JSON.stringify(wire)};
+  return `const wire = ${JSON.stringify(wire)};
 const send = globalThis.fetch;
 const sleep = (time) => new Promise((resolve) => setTimeout(resolve, time));
 const line = (value) => new TextEncoder().encode("data: " + (typeof value === "string" ? value : JSON.stringify(value)) + "\\n\\n");
@@ -92,8 +90,8 @@ export default function (pi) {
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant") return;
     elapsed += Date.now() - started;
-    writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "${elapsedFile}"), String(elapsed));
   });
+  pi.on("agent_end", () => { pi.appendEntry("${elapsedType}", { elapsed }); });
   pi.on("session_shutdown", () => { globalThis.fetch = send; });
 }`;
 }
@@ -142,8 +140,12 @@ function omits(receipt: Json, ...fields: string[]): void {
 
 function assertResponseTime(pi: ScenarioPi, receipt: Json, toolTime = 0): void {
   const response = numberField(receipt, "responseMilliseconds");
-  const observed = Number(
-    readFileSync(path.join(pi.agent, elapsedFile), "utf8"),
+  const measurements = pi
+    .branch()
+    .filter(({ customType }) => customType === elapsedType);
+  const observed = numberField(
+    record(measurements[measurements.length - 1]?.data),
+    "elapsed",
   );
   assert.ok(observed > 0);
   assert.ok(Math.abs(response - observed) <= 50, `${response} ${observed}`);
