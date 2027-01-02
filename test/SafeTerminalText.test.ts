@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { safeTerminalText } from "../src/safe-terminal-text.ts";
 import { test } from "./support/EffectTest.ts";
 
-test("tabs become spaces while terminal controls disappear", function* () {
+test("tabs become spaces while terminal controls disappear", () => {
   for (const [value, expected] of [
     ["Build\tthe fix", "Build the fix"],
     ["one\r\n\ttwo", "one\n two"],

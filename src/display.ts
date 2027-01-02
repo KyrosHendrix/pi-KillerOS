@@ -71,7 +71,3 @@ export function modelDisplayName(model: {
     .trim()
     .toLowerCase();
 }
-
-export function colorDirectory(text: string): string {
-  return `\x1B[38;2;240;248;154m${text}\x1B[39m`;
-}

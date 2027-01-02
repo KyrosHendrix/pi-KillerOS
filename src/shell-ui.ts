@@ -1,27 +1,402 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
+import { readFileSync } from "node:fs";
+import {
+  CustomEditor,
+  VERSION as PI_VERSION,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type KeybindingsManager,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Cause, Effect, Exit } from "./effect.ts";
-import type { SlashCommandResolver } from "./commands.ts";
+import {
+  CURSOR_MARKER,
+  stripTerminalSequences,
+  truncateToWidth,
+  wrapTextWithAnsi,
+  type EditorTheme,
+  type TUI,
+} from "@earendil-works/pi-tui";
+import { Cause, Effect, Exit, Option, Schema } from "./effect.ts";
+import { formatCwd, modelDisplayName, padRight } from "./display.ts";
+import {
+  findSlashCommandTokens,
+  isShellCommandDraft,
+  type SlashCommandResolver,
+} from "./commands.ts";
 import { reportError } from "./errors.ts";
-import { createShellUi, type ShellUi } from "./shell-ui-view.ts";
+import { attemptEffect } from "./pi-context.ts";
+
+const PackageVersion = Schema.Struct({
+  version: Schema.String,
+});
+
+const packageManifest = Effect.runSync(
+  attemptEffect(
+    (): unknown =>
+      JSON.parse(
+        readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+      ),
+    undefined,
+  ),
+);
+const KILLEROS_VERSION = Option.getOrUndefined(
+  Schema.decodeUnknownOption(PackageVersion)(packageManifest),
+)?.version;
+
+const STARTUP_TIPS = [
+  "Press Shift+Enter to insert a line break without sending.",
+  "Run /thinking to tune the model's reasoning depth.",
+  "Type / to browse every command available in this session.",
+  "Run /notification to enable a terminal bell when work settles.",
+  "Run /goal <objective> to keep long-running work moving across turns.",
+  "Run /handoff [focus] to continue work in a fresh linked session.",
+  "Run /codex-fast to toggle priority requests for Codex models.",
+  "Run /new to start a fresh session.",
+  "Ask the agent to show a short choice list when you need to decide.",
+] as const;
+
+const EDITOR_SUGGESTIONS = [
+  'Try "how does <filepath> work?"',
+  'Try "find edge cases in <filepath>"',
+  'Try "simplify <filepath> without changing behavior"',
+  'Try "write tests for <filepath>"',
+  'Try "trace this failure to its first bad state"',
+  'Try "review this diff against <spec>"',
+  'Try "explain why this test fails"',
+  'Try "find the smallest safe fix for <issue>"',
+  'Try "map the data flow through <feature>"',
+  'Try "draft an implementation plan for <feature>"',
+] as const;
+
+function shuffledDeck(values: readonly string[]): string[] {
+  const deck = [...values];
+  for (let index = deck.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    [deck[index], deck[swapIndex]] = [deck[swapIndex], deck[index]];
+  }
+  return deck;
+}
+
+let tipDeck: string[] = [];
+let editorSuggestionDeck: string[] = [];
+
+function nextStartupTip(): string {
+  if (tipDeck.length === 0) tipDeck = shuffledDeck(STARTUP_TIPS);
+  return tipDeck.pop() ?? STARTUP_TIPS[0];
+}
+
+function nextEditorSuggestion(): string {
+  if (editorSuggestionDeck.length === 0)
+    editorSuggestionDeck = shuffledDeck(EDITOR_SUGGESTIONS);
+  return editorSuggestionDeck.pop() ?? EDITOR_SUGGESTIONS[0];
+}
+
+const MASTHEAD_MARK = ["██████", "▓▓▓▓▓▓", "░░░░░░"];
+const MASTHEAD_GAP = "   ";
+
+class PiStartupHeader {
+  private readonly pi: ExtensionAPI;
+  private readonly ctx: ExtensionContext;
+  private readonly tip: string;
+  private readonly refreshTitle: (ctx: ExtensionContext) => void;
+  private disposed = false;
+
+  constructor(
+    pi: ExtensionAPI,
+    ctx: ExtensionContext,
+    tip: string,
+    refreshTitle: (ctx: ExtensionContext) => void,
+  ) {
+    this.pi = pi;
+    this.ctx = ctx;
+    this.tip = tip;
+    this.refreshTitle = refreshTitle;
+  }
+
+  private tipLines(width: number, theme: Theme): string[] {
+    const text = theme.italic(
+      `${theme.fg("text", theme.bold("Tip:"))}${theme.fg("dim", ` ${this.tip}`)}`,
+    );
+    return wrapTextWithAnsi(text, width);
+  }
+
+  render(width: number): string[] {
+    if (!this.disposed) this.refreshTitle(this.ctx);
+    if (width <= 0) return [];
+    const theme = this.ctx.ui.theme;
+    if (width < 28)
+      return [
+        truncateToWidth(theme.fg("text", theme.bold("KillerOS")), width, ""),
+      ];
+
+    const textWidth = Math.max(
+      0,
+      width - MASTHEAD_MARK[0].length - MASTHEAD_GAP.length,
+    );
+    const identity = `${theme.fg("text", "Pi")}${theme.fg("dim", ` ${PI_VERSION} | `)}${theme.fg("text", "KillerOS")}${KILLEROS_VERSION ? theme.fg("dim", ` ${KILLEROS_VERSION}`) : ""}`;
+    const thinkingLevel = this.pi.getThinkingLevel();
+    const reasoning =
+      this.ctx.model?.reasoning === false ? "no reasoning" : thinkingLevel;
+    const modelName = this.ctx.model
+      ? modelDisplayName(this.ctx.model) || "unknown model"
+      : "no model";
+    const agent = `${theme.fg("dim", "model: ")}${theme.fg("text", `${modelName} ${reasoning}`)}`;
+    const directory = formatCwd(this.ctx.cwd);
+    const directoryLabel = `${theme.fg("dim", "directory: ")}${theme.fg("text", directory)}`;
+    const rows = [identity, agent, directoryLabel].map(
+      (text, index) =>
+        `${theme.fg("accent", MASTHEAD_MARK[index])}${MASTHEAD_GAP}${truncateToWidth(text, textWidth, "…")}`,
+    );
+    return [...rows, "", ...this.tipLines(width, theme)];
+  }
+
+  invalidate(): void {}
+  dispose(): void {
+    this.disposed = true;
+  }
+}
+
+function stripAnsi(text: string): string {
+  return stripTerminalSequences(text).trim();
+}
+
+function isBorderLine(line: string): boolean {
+  const unstyled = stripAnsi(line);
+  return /^[─━═]+$/.test(unstyled) || /^─{3,}/.test(unstyled);
+}
+
+interface RenderChunk {
+  text: string;
+  plainStart: number;
+  isAnsi: boolean;
+}
+
+function extractTerminalSequence(
+  text: string,
+  position: number,
+): string | undefined {
+  if (text[position] !== "\x1B") return undefined;
+  const next = text[position + 1];
+  if (next === undefined) return undefined;
+  if (next === "[") {
+    let end = position + 2;
+    while (end < text.length && !/[\x40-\x7E]/u.test(text[end])) end += 1;
+    return end < text.length ? text.slice(position, end + 1) : undefined;
+  }
+  if (next === "]" || next === "_") {
+    for (let end = position + 2; end < text.length; end += 1) {
+      if (text[end] === "\x07") return text.slice(position, end + 1);
+      if (text[end] === "\x1B" && text[end + 1] === "\\")
+        return text.slice(position, end + 2);
+    }
+    return undefined;
+  }
+  return text.slice(position, position + 2);
+}
+
+function highlightSlashCommands(
+  line: string,
+  isValidCommand: (name: string) => boolean,
+  styleCommand: (token: string) => string,
+): string {
+  const chunks: RenderChunk[] = [];
+  let plain = "";
+  let index = 0;
+  while (index < line.length) {
+    const ansi = extractTerminalSequence(line, index);
+    if (ansi) {
+      chunks.push({ text: ansi, plainStart: plain.length, isAnsi: true });
+      index += ansi.length;
+      continue;
+    }
+
+    const start = index;
+    const plainStart = plain.length;
+    while (index < line.length && !extractTerminalSequence(line, index)) {
+      plain += line[index];
+      index += 1;
+    }
+    chunks.push({
+      text: line.slice(start, index),
+      plainStart,
+      isAnsi: false,
+    });
+  }
+
+  const tokens = findSlashCommandTokens(plain).filter((token) =>
+    isValidCommand(token.name),
+  );
+  if (tokens.length === 0) return line;
+
+  return chunks
+    .map((chunk) => {
+      if (chunk.isAnsi) return chunk.text;
+      let output = "";
+      let offset = 0;
+      while (offset < chunk.text.length) {
+        const plainIndex = chunk.plainStart + offset;
+        const token = tokens.find(
+          ({ start, end }) => plainIndex >= start && plainIndex < end,
+        );
+        if (!token) {
+          const nextTokenStart = tokens.find(
+            ({ start }) => start > plainIndex,
+          )?.start;
+          const end =
+            nextTokenStart === undefined
+              ? chunk.text.length
+              : Math.min(chunk.text.length, nextTokenStart - chunk.plainStart);
+          output += chunk.text.slice(offset, end);
+          offset = end;
+          continue;
+        }
+
+        const tokenEnd = Math.min(
+          chunk.text.length,
+          token.end - chunk.plainStart,
+        );
+        output += styleCommand(chunk.text.slice(offset, tokenEnd));
+        offset = tokenEnd;
+      }
+      return output;
+    })
+    .join("");
+}
+
+class PiCodeEditor extends CustomEditor {
+  private readonly runtimeTheme: Theme;
+  private readonly suggestion: string;
+  private readonly commandResolver: SlashCommandResolver;
+
+  constructor(
+    tui: TUI,
+    theme: EditorTheme,
+    appKeybindings: KeybindingsManager,
+    runtimeTheme: Theme,
+    suggestion: string,
+    commandResolver: SlashCommandResolver,
+  ) {
+    super(tui, theme, appKeybindings);
+    this.runtimeTheme = runtimeTheme;
+    this.suggestion = suggestion;
+    this.commandResolver = commandResolver;
+  }
+
+  override handleInput(data: string): void {
+    super.handleInput(data === "\x1B\n" ? "\n" : data);
+  }
+
+  override render(width: number): string[] {
+    if (width <= 0) return [];
+    const innerWidth = Math.max(1, width - 2);
+    const lines = super.render(innerWidth);
+    if (lines.length < 2)
+      return ["", ...lines.map((line) => truncateToWidth(line, width, ""))];
+    let bottomBorderIndex = lines.length - 1;
+    for (let index = lines.length - 1; index >= 1; index -= 1) {
+      if (isBorderLine(lines[index])) {
+        bottomBorderIndex = index;
+        break;
+      }
+    }
+
+    const dim = (text: string): string => this.runtimeTheme.fg("dim", text);
+    const draft = this.getText();
+    const isEmpty = draft === "";
+    const isShellCommand = isShellCommandDraft(draft);
+    let catalog:
+      | ReturnType<SlashCommandResolver["getCommandCatalog"]>
+      | undefined;
+    const isValidCommand = (name: string): boolean =>
+      (catalog ??= this.commandResolver.getCommandCatalog()).has(name);
+    const rendered: string[] = [];
+    const top = stripAnsi(lines[0]);
+    const isScrolledHeader = top.includes("↑");
+    if (isScrolledHeader) {
+      const count = top.match(/↑\s*(\d+)/)?.[1] ?? "";
+      rendered.push(truncateToWidth(dim(`  ↑ ${count} more`), width, ""));
+    }
+
+    for (let index = 1; index < bottomBorderIndex; index += 1) {
+      const isPromptLine = index === 1 && !isScrolledHeader;
+      const prefix = isPromptLine
+        ? this.runtimeTheme.fg(isShellCommand ? "bashMode" : "text", "❯\u00A0")
+        : "  ";
+      let content = lines[index];
+      if (isPromptLine && isEmpty) {
+        const first = this.suggestion.slice(0, 1);
+        const rest = this.suggestion.slice(1);
+        const cursorMarker = this.focused ? CURSOR_MARKER : "";
+        content = `${cursorMarker}\x1B[7m${dim(first)}\x1B[27m${dim(rest)}`;
+      }
+      if (!isEmpty && !isShellCommand) {
+        content = highlightSlashCommands(content, isValidCommand, (token) =>
+          this.runtimeTheme.fg("mdLink", token),
+        );
+      }
+      rendered.push(`${prefix}${padRight(content, innerWidth)}`);
+    }
+
+    const bottom = stripAnsi(lines[bottomBorderIndex]);
+    if (bottom.includes("↓")) {
+      const count = bottom.match(/↓\s*(\d+)/)?.[1] ?? "";
+      rendered.push(truncateToWidth(dim(`  ↓ ${count} more`), width, ""));
+    }
+
+    for (let index = bottomBorderIndex + 1; index < lines.length; index += 1) {
+      rendered.push(`  ${padRight(lines[index], innerWidth)}`);
+    }
+    return [
+      this.runtimeTheme.fg(
+        isShellCommand ? "bashMode" : "borderMuted",
+        "─".repeat(width),
+      ),
+      ...rendered.map((line) => truncateToWidth(line, width, "")),
+    ];
+  }
+}
+
+let killerosEditorFactory: ReturnType<
+  ExtensionContext["ui"]["getEditorComponent"]
+>;
 
 export function registerShellUi(
   pi: ExtensionAPI,
   commandResolver: SlashCommandResolver,
   refreshTitle: (ctx: ExtensionContext) => void,
 ): void {
-  let shellUi: ShellUi | undefined;
+  let activeHeader: PiStartupHeader | undefined;
+
+  const show = (ctx: ExtensionContext): void => {
+    ctx.ui.setTheme("killeros");
+    const startupTip = nextStartupTip();
+    ctx.ui.setHeader(() => {
+      activeHeader?.dispose();
+      activeHeader = new PiStartupHeader(pi, ctx, startupTip, refreshTitle);
+      return activeHeader;
+    });
+    ctx.ui.setHiddenThinkingLabel("└ Thinking…");
+    const existingEditorFactory = ctx.ui.getEditorComponent();
+    if (
+      !existingEditorFactory ||
+      existingEditorFactory === killerosEditorFactory
+    ) {
+      const editorSuggestion = nextEditorSuggestion();
+      killerosEditorFactory = (tui, editorTheme, keybindings) =>
+        new PiCodeEditor(
+          tui,
+          editorTheme,
+          keybindings,
+          ctx.ui.theme,
+          editorSuggestion,
+          commandResolver,
+        );
+      ctx.ui.setEditorComponent(killerosEditorFactory);
+    }
+  };
 
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    const shown = Effect.runSyncExit(
-      Effect.sync(() => {
-        shellUi = createShellUi(pi, commandResolver, refreshTitle);
-        shellUi.show(ctx);
-      }),
-    );
+    const shown = Effect.runSyncExit(Effect.sync(() => show(ctx)));
     if (Exit.isFailure(shown))
       reportError(
         ctx,
@@ -31,7 +406,7 @@ export function registerShellUi(
   });
 
   pi.on("session_shutdown", () => {
-    shellUi?.dispose();
-    shellUi = undefined;
+    activeHeader?.dispose();
+    activeHeader = undefined;
   });
 }

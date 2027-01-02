@@ -6,7 +6,6 @@ import type {
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import { modelDisplayName } from "./display.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
-import { runningTaskListStep } from "./task-list.ts";
 
 type ActivityMessage =
   | { kind: "prompt" }
@@ -76,7 +75,10 @@ function formatActivityMessage(
   return `${theme.fg("accent", verb)} ${theme.fg("dim", `(${theme.bold("esc")} to interrupt · ${detail})`)}${theme.fg("dim", ` · ${suffix}`)}`;
 }
 
-export function registerRequestActivity(pi: ExtensionAPI): void {
+export function registerRequestActivity(
+  pi: ExtensionAPI,
+  runningTaskListStep: () => string | undefined,
+): void {
   let active = false;
   let activeModel: string | undefined;
 

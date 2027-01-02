@@ -22,16 +22,6 @@ export interface CompletionNotificationDependencies {
 
 const COMPLETION_BELL_GLYPH = "󰂚";
 
-function createNotificationPreferenceStore(): NotificationPreferenceStore {
-  const settings = createKillerosSettingsStore();
-  return {
-    load: () => settings.load().completionSound === true,
-    save: (enabled) => {
-      settings.update({ completionSound: enabled });
-    },
-  };
-}
-
 function formatNotificationTitle(
   cwd: string,
   sessionName: string | undefined,
@@ -55,8 +45,12 @@ export function createCompletionNotifications(
   pi: ExtensionAPI,
   dependencies?: CompletionNotificationDependencies,
 ): CompletionNotifications {
-  const runtime = dependencies ?? {
-    store: createNotificationPreferenceStore(),
+  const settings = createKillerosSettingsStore();
+  const runtime: CompletionNotificationDependencies = dependencies ?? {
+    store: {
+      load: () => settings.load().completionSound === true,
+      save: (completionSound) => settings.update({ completionSound }),
+    },
     ring: () => {
       process.stdout.write("\x07");
     },
@@ -87,49 +81,34 @@ export function createCompletionNotifications(
       ),
     );
 
-  const notificationCommand = Effect.fn("notifications.notificationCommand")(
-    function* (ctx: ExtensionContext): Effect.fn.Return<void> {
-      if (ctx.mode !== "tui") {
-        ctx.ui.notify("/notification requires TUI mode", "error");
-        return;
-      }
-      const selected = yield* Effect.promise(() =>
-        ctx.ui.select("Completion sound", [
-          enabled ? "On ← current" : "On",
-          enabled ? "Off" : "Off ← current",
-        ]),
-      );
-      if (!selected) return;
-      const nextEnabled = selected.startsWith("On");
-      const saved = yield* attempt(
-        ctx,
-        "Completion sound setting could not be saved",
-        false,
-        () => {
-          runtime.store.save(nextEnabled);
-          return true;
-        },
-      );
-      if (!saved) return;
-      enabled = nextEnabled;
-      applyTitle(ctx);
-      ctx.ui.notify(`Completion sound: ${enabled ? "On" : "Off"}`, "info");
-    },
-  );
-
-  const sessionStarted = Effect.fnUntraced(function* (
+  const notificationCommand = Effect.fnUntraced(function* (
     ctx: ExtensionContext,
   ): Effect.fn.Return<void> {
-    requestPending = false;
-    lastStopReason = undefined;
-    if (ctx.mode !== "tui") return;
-    enabled = yield* attempt(
-      ctx,
-      "Completion sound settings could not be read",
-      false,
-      () => runtime.store.load(),
+    if (ctx.mode !== "tui") {
+      ctx.ui.notify("/notification requires TUI mode", "error");
+      return;
+    }
+    const selected = yield* Effect.promise(() =>
+      ctx.ui.select("Completion sound", [
+        enabled ? "On ← current" : "On",
+        enabled ? "Off" : "Off ← current",
+      ]),
     );
+    if (!selected) return;
+    const nextEnabled = selected.startsWith("On");
+    const saved = yield* attempt(
+      ctx,
+      "Completion sound setting could not be saved",
+      false,
+      () => {
+        runtime.store.save(nextEnabled);
+        return true;
+      },
+    );
+    if (!saved) return;
+    enabled = nextEnabled;
     applyTitle(ctx);
+    ctx.ui.notify(`Completion sound: ${enabled ? "On" : "Off"}`, "info");
   });
 
   const register = (): void => {
@@ -139,7 +118,15 @@ export function createCompletionNotifications(
     });
 
     pi.on("session_start", (_event, ctx) => {
-      Effect.runSync(sessionStarted(ctx));
+      requestPending = false;
+      lastStopReason = undefined;
+      if (ctx.mode !== "tui") return;
+      enabled = Effect.runSync(
+        attempt(ctx, "Completion sound settings could not be read", false, () =>
+          runtime.store.load(),
+        ),
+      );
+      applyTitle(ctx);
     });
 
     pi.on("session_info_changed", (_event, ctx) => applyTitle(ctx));
@@ -156,16 +143,14 @@ export function createCompletionNotifications(
     });
 
     pi.on("agent_settled", (event, ctx) => {
+      if (!requestPending || ctx.mode !== "tui") return;
+      if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
+      requestPending = false;
+      if (!enabled || event.aborted || lastStopReason === "aborted") return;
       Effect.runSync(
-        Effect.gen(function* () {
-          if (!requestPending || ctx.mode !== "tui") return;
-          if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
-          requestPending = false;
-          if (!enabled || event.aborted || lastStopReason === "aborted") return;
-          yield* attempt(ctx, "Completion sound failed", undefined, () =>
-            runtime.ring(),
-          );
-        }),
+        attempt(ctx, "Completion sound failed", undefined, () =>
+          runtime.ring(),
+        ),
       );
     });
 

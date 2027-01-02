@@ -238,10 +238,9 @@ export function testUnits(
     const smallest = groups.reduce((least, group) =>
       group.seconds < least.seconds ? group : least,
     );
-    if (
-      groups.length === 1 &&
-      (!opaque.length || smallest.seconds + opaqueSeconds <= target)
-    ) {
+    const mergeOpaque =
+      !opaque.length || smallest.seconds + opaqueSeconds <= target;
+    if (groups.length === 1 && mergeOpaque) {
       return [
         {
           kind: "tests",
@@ -251,8 +250,6 @@ export function testUnits(
         },
       ];
     }
-    const mergeOpaque =
-      !opaque.length || smallest.seconds + opaqueSeconds <= target;
     const rest = mergeOpaque
       ? { ...smallest, seconds: smallest.seconds + opaqueSeconds }
       : { tests: [], seconds: opaqueSeconds };
@@ -290,7 +287,7 @@ export function selectedUnits(
 ): Unit[] {
   const testTarget = Math.max(1, Math.floor(target - startupSeconds));
   return [
-    ...files.flatMap((file) => testUnits([file], testTarget, timings)),
+    ...testUnits(files, testTarget, timings),
     ...lifecycleUnits(repeats, names, files),
   ];
 }

@@ -187,7 +187,28 @@ export class PiTerminalProcess {
     text: string,
     options: { signal: AbortSignal },
   ): Promise<void> {
-    return Effect.runPromise(this.submitEditorTextEffect(text, options));
+    return Effect.runPromise(
+      Effect.gen(
+        function* (this: PiTerminalProcess) {
+          const after = this.sequence;
+          yield* Effect.sync(() =>
+            this.write(
+              text.length <= 1_000 && !text.includes("\n")
+                ? `\x1b[200~${text}\x1b[201~`
+                : text,
+            ),
+          );
+          yield* this.waitForScreenEffect(
+            (screen) =>
+              screen
+                .split("\n")
+                .some((line) => line.includes("❯") && line.includes(text)),
+            { signal: options.signal, after },
+          );
+          yield* Effect.sync(() => this.write("\x1b[13u"));
+        }.bind(this),
+      ),
+    );
   }
 
   resize(cols: number, rows: number): void {
@@ -205,32 +226,6 @@ export class PiTerminalProcess {
   close(): Promise<TerminalCloseResult> {
     this.closing ??= Effect.runPromise(this.closeOwnedEffect());
     return this.closing;
-  }
-
-  private submitEditorTextEffect(
-    text: string,
-    options: { signal: AbortSignal },
-  ): Effect.Effect<void, Error> {
-    return Effect.gen(
-      function* (this: PiTerminalProcess) {
-        const after = this.sequence;
-        yield* Effect.sync(() =>
-          this.write(
-            text.length <= 1_000 && !text.includes("\n")
-              ? `\x1b[200~${text}\x1b[201~`
-              : text,
-          ),
-        );
-        yield* this.waitForScreenEffect(
-          (screen) =>
-            screen
-              .split("\n")
-              .some((line) => line.includes("❯") && line.includes(text)),
-          { signal: options.signal, after },
-        );
-        yield* Effect.sync(() => this.write("\x1b[13u"));
-      }.bind(this),
-    );
   }
 
   private waitForScreenEffect(
@@ -251,59 +246,49 @@ export class PiTerminalProcess {
             this.changed.delete(check);
             options.signal.removeEventListener("abort", abort);
           };
-          const abort = (): void => {
+          const finish = (outcome: Effect.Effect<string, Error>): void => {
             clean();
-            resume(
+            resume(outcome);
+          };
+          const abort = (): void =>
+            finish(
               Effect.fail(
                 new Error("Terminal screen wait cancelled", {
                   cause: options.signal.reason,
                 }),
               ),
             );
-          };
           const check = (): void => {
-            const outcome = Effect.runSync(
-              Effect.exit(
-                Effect.sync(() => {
-                  const screen = this.screen();
-                  if (
-                    this.pendingWrites === 0 &&
-                    !this.terminal.modes.synchronizedOutputMode &&
-                    this.sequence > (options.after ?? -1) &&
-                    predicate(screen)
-                  )
-                    return screen;
-                  if (this.exitCode !== undefined && this.pendingWrites === 0)
-                    throw new Error(
-                      `Terminal exited before expected screen: ${this.diagnostics()}`,
-                    );
-                  return undefined;
-                }),
-              ),
-            );
-            if (Exit.isSuccess(outcome)) {
-              const screen = outcome.value;
-              if (screen === undefined) return;
-              clean();
-              resume(Effect.succeed(screen));
-              return;
+            try {
+              const screen = this.screen();
+              if (
+                this.pendingWrites === 0 &&
+                !this.terminal.modes.synchronizedOutputMode &&
+                this.sequence > (options.after ?? -1) &&
+                predicate(screen)
+              )
+                finish(Effect.succeed(screen));
+              else if (this.exitCode !== undefined && this.pendingWrites === 0)
+                throw new Error(
+                  `Terminal exited before expected screen: ${this.diagnostics()}`,
+                );
+            } catch (error) {
+              finish(
+                Effect.fail(
+                  error instanceof Error ? error : new Error(String(error)),
+                ),
+              );
             }
-            clean();
-            const error = Cause.squash(outcome.cause);
-            resume(
-              Effect.fail(
-                error instanceof Error ? error : new Error(String(error)),
-              ),
-            );
           };
-          const timer = setTimeout(() => {
-            clean();
-            resume(
-              Effect.fail(
-                new Error(`Terminal screen timeout: ${this.diagnostics()}`),
+          const timer = setTimeout(
+            () =>
+              finish(
+                Effect.fail(
+                  new Error(`Terminal screen timeout: ${this.diagnostics()}`),
+                ),
               ),
-            );
-          }, options.timeoutMs ?? 15_000);
+            options.timeoutMs ?? 15_000,
+          );
           this.changed.add(check);
           options.signal.addEventListener("abort", abort, { once: true });
           check();
@@ -351,13 +336,11 @@ export class PiTerminalProcess {
         if (code === undefined && this.pty.exitCode !== null)
           code = this.pty.exitCode ?? undefined;
         if (forced) {
-          if (this.pty.exitCode === null) {
-            const outcome = yield* Effect.exit(
-              Effect.sync(() => this.pty.kill("SIGKILL")),
-            );
-            if (Exit.isFailure(outcome))
-              killFailure = Cause.squash(outcome.cause);
-          }
+          const outcome = yield* Effect.exit(
+            Effect.sync(() => this.pty.kill("SIGKILL")),
+          );
+          if (Exit.isFailure(outcome))
+            killFailure = Cause.squash(outcome.cause);
           if (killFailure !== undefined) yield* closeOwnedPty;
           code = yield* this.waitForExitEffect(5_000);
           if (code === undefined && this.pty.exitCode !== null)

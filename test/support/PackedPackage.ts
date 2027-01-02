@@ -17,7 +17,7 @@ import path from "node:path";
 import { isRecord } from "./JsonRecord.ts";
 import { repositoryRoot } from "./PiLaunch.ts";
 
-let template: ReturnType<typeof buildTemplate> | undefined;
+let template: string | undefined;
 
 export function resolveNpmCli(): string {
   const npmCli = [
@@ -39,26 +39,7 @@ export function resolveNpmCli(): string {
   return path.resolve(npmCli);
 }
 
-function collectKillerosFiles(directory: string, prefix = ""): string[] {
-  const files: string[] = [];
-  const entries = readdirSync(directory, { withFileTypes: true }).sort(
-    (left, right) =>
-      left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
-  );
-  for (const entry of entries) {
-    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) {
-      files.push(
-        ...collectKillerosFiles(path.join(directory, entry.name), relative),
-      );
-    } else if (entry.isFile()) {
-      files.push(relative);
-    }
-  }
-  return files;
-}
-
-function computeCacheKey(npmCli: string): string | undefined {
+function computeCacheKey(): string | undefined {
   try {
     const hash = createHash("sha256");
     const separator = new Uint8Array([0]);
@@ -70,14 +51,14 @@ function computeCacheKey(npmCli: string): string | undefined {
     };
     for (const file of ["package.json", "index.ts", "scripts/build.ts"])
       add(file, path.join(repositoryRoot, file));
-    for (const relative of collectKillerosFiles(
-      path.join(repositoryRoot, "src"),
-    ).sort()) {
-      add(
-        `src/${relative}`,
-        path.join(repositoryRoot, "src", ...relative.split("/")),
-      );
-    }
+    const sources = readdirSync(path.join(repositoryRoot, "src"), {
+      recursive: true,
+      withFileTypes: true,
+    })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath, entry.name))
+      .sort();
+    for (const file of sources) add(path.relative(repositoryRoot, file), file);
     add(
       "themes/killeros.json",
       path.join(repositoryRoot, "themes/killeros.json"),
@@ -86,7 +67,7 @@ function computeCacheKey(npmCli: string): string | undefined {
     add("CHANGELOG.md", path.join(repositoryRoot, "CHANGELOG.md"));
     add(
       "npm-package.json",
-      path.join(path.dirname(path.dirname(npmCli)), "package.json"),
+      path.join(path.dirname(path.dirname(resolveNpmCli())), "package.json"),
     );
     const rootManifest: unknown = JSON.parse(
       readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
@@ -105,6 +86,22 @@ function computeCacheKey(npmCli: string): string | undefined {
     return hash.digest("hex");
   } catch {
     return undefined;
+  }
+}
+
+function assertPackedFiles(installedPackage: string): void {
+  for (const file of [
+    "index.ts",
+    "dist/killeros.cjs",
+    "src/index.ts",
+    "README.md",
+    "CHANGELOG.md",
+    "themes/killeros.json",
+  ]) {
+    assert.ok(
+      existsSync(path.join(installedPackage, file)),
+      `Packed package is missing ${file}`,
+    );
   }
 }
 
@@ -156,26 +153,8 @@ function templateFromDirectory(directory: string) {
     assert.equal(manifest.version, version);
     assert.deepEqual(manifest.os, rootManifest.os);
     assert.deepEqual(manifest.os, ["win32"]);
-    for (const file of [
-      "index.ts",
-      "dist/killeros.cjs",
-      "src/index.ts",
-      "README.md",
-      "CHANGELOG.md",
-      "themes/killeros.json",
-    ]) {
-      assert.ok(
-        existsSync(path.join(installedPackage, file)),
-        `Packed package is missing ${file}`,
-      );
-    }
-    const metadata = Object.freeze({
-      version,
-      archiveName,
-      archiveHash,
-      integrity,
-    });
-    return { archive, installedPackage, metadata };
+    assertPackedFiles(installedPackage);
+    return installedPackage;
   } catch {
     return undefined;
   }
@@ -183,9 +162,7 @@ function templateFromDirectory(directory: string) {
 
 function isPublishRace(error: unknown): boolean {
   return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
+    isRecord(error) &&
     (error.code === "EEXIST" ||
       error.code === "EPERM" ||
       error.code === "ENOTEMPTY")
@@ -205,17 +182,16 @@ function removeTempDirectoryBestEffort(directory: string) {
 
 function buildTempTemplate() {
   const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-packed-"));
-  let built: ReturnType<typeof buildTemplate>;
   try {
-    built = buildTemplate(directory);
+    const { installedPackage } = buildTemplate(directory);
+    process.once("exit", () =>
+      rmSync(directory, { recursive: true, force: true, maxRetries: 3 }),
+    );
+    return installedPackage;
   } catch (error) {
     removeTempDirectoryBestEffort(directory);
     throw error;
   }
-  process.once("exit", () =>
-    rmSync(directory, { recursive: true, force: true, maxRetries: 3 }),
-  );
-  return built;
 }
 
 function buildTemplate(directory: string) {
@@ -260,7 +236,7 @@ function buildTemplate(directory: string) {
     execFileSync(
       process.execPath,
       [
-        path.resolve(npmCli),
+        npmCli,
         "--userconfig",
         userConfig,
         "--globalconfig",
@@ -371,62 +347,32 @@ function buildTemplate(directory: string) {
     "Installed KillerOS version must match npm pack",
   );
   assert.deepEqual(manifest.os, ["win32"]);
-  for (const file of [
-    "index.ts",
-    "dist/killeros.cjs",
-    "src/index.ts",
-    "README.md",
-    "CHANGELOG.md",
-    "themes/killeros.json",
-  ]) {
-    assert.ok(
-      existsSync(path.join(installedPackage, file)),
-      `Packed package is missing ${file}`,
-    );
-  }
-  const metadata = Object.freeze({
+  assertPackedFiles(installedPackage);
+  const metadata = {
     version: manifest.version,
     archiveName,
     archiveHash,
     integrity,
-  });
-  return { archive, installedPackage, metadata };
+  };
+  return { installedPackage, metadata };
 }
 
-function packageTemplate() {
-  if (template) return template;
-  let key: string | undefined;
-  try {
-    key = computeCacheKey(resolveNpmCli());
-  } catch {
-    key = undefined;
-  }
-  if (!key) {
-    template = buildTempTemplate();
-    return template;
-  }
+function packageTemplate(): string {
+  const key = computeCacheKey();
+  if (!key) return buildTempTemplate();
   const cacheRoot = path.join(
     repositoryRoot,
     "node_modules/.cache/killeros-packed-pkg",
   );
   const finalDir = path.join(cacheRoot, key);
-  if (existsSync(finalDir)) {
-    const cached = templateFromDirectory(finalDir);
-    if (cached) {
-      template = cached;
-      return template;
-    }
-    template = buildTempTemplate();
-    return template;
-  }
+  if (existsSync(finalDir))
+    return templateFromDirectory(finalDir) ?? buildTempTemplate();
   mkdirSync(cacheRoot, { recursive: true });
   const staging = mkdtempSync(path.join(cacheRoot, `.staging-${key}-`));
-  let built: ReturnType<typeof buildTemplate>;
   try {
-    built = buildTemplate(staging);
     writeFileSync(
       path.join(staging, "metadata.json"),
-      JSON.stringify(built.metadata),
+      JSON.stringify(buildTemplate(staging).metadata),
     );
   } catch (error) {
     removeTempDirectoryBestEffort(staging);
@@ -437,29 +383,13 @@ function packageTemplate() {
   } catch (error) {
     removeTempDirectoryBestEffort(staging);
     if (!isPublishRace(error)) throw error;
-    const cached = templateFromDirectory(finalDir);
-    if (cached) {
-      template = cached;
-      return template;
-    }
-    template = buildTempTemplate();
-    return template;
+    return templateFromDirectory(finalDir) ?? buildTempTemplate();
   }
-  template = {
-    archive: path.join(finalDir, "pack", built.metadata.archiveName),
-    installedPackage: path.join(
-      finalDir,
-      "consumer",
-      "node_modules",
-      "killeros",
-    ),
-    metadata: built.metadata,
-  };
-  return template;
+  return path.join(finalDir, "consumer", "node_modules", "killeros");
 }
 
 export function materializePackedConsumer(directory: string): string {
-  const { installedPackage } = packageTemplate();
+  template ??= packageTemplate();
   const consumer = path.resolve(directory);
   mkdirSync(consumer, { recursive: true });
   assert.deepEqual(
@@ -473,7 +403,7 @@ export function materializePackedConsumer(directory: string): string {
     { flag: "wx" },
   );
   const installed = path.join(consumer, "node_modules", "killeros");
-  cpSync(installedPackage, installed, {
+  cpSync(template, installed, {
     recursive: true,
     force: false,
     errorOnExist: true,

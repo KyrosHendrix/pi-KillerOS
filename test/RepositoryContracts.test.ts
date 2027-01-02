@@ -22,7 +22,6 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { tmpdir } from "node:os";
 import Killeros from "../src/index.ts";
-import * as Effect from "effect/Effect";
 
 const ci = readFileSync(
   new URL("../.github/workflows/ci.yml", import.meta.url),
@@ -38,7 +37,7 @@ const setupRuntime = readFileSync(
 );
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
-test("peer ranges require the pinned Pi minimums and reject older and next-major versions", function* () {
+test("peer ranges require the pinned Pi minimums and reject older and next-major versions", () => {
   execFileSync(
     process.execPath,
     [
@@ -71,7 +70,7 @@ test("peer ranges require the pinned Pi minimums and reject older and next-major
   );
 });
 
-test("locked brace expansion bounds deeply nested patterns", function* () {
+test("locked brace expansion bounds deeply nested patterns", () => {
   execFileSync(
     process.execPath,
     [
@@ -103,350 +102,337 @@ test("locked brace expansion bounds deeply nested patterns", function* () {
   );
 });
 
-test("Oxlint lint enforces repository rules and ignores", function* () {
+test("Oxlint lint enforces repository rules and ignores", (t) => {
   const fixture = mkdtempSync(path.join(tmpdir(), "killeros-lint-"));
   const fixtureModules = path.join(fixture, "node_modules");
-  const body = Effect.gen(function* () {
-    mkdirSync(path.join(fixture, "scripts"));
-    for (const file of [
-      ".oxlintrc.json",
-      "tsconfig.json",
-      "scripts/no-comments.ts",
-      "scripts/effect-v4.ts",
-    ]) {
-      copyFileSync(path.join(repositoryRoot, file), path.join(fixture, file));
-    }
-    symlinkSync(
-      path.join(repositoryRoot, "node_modules"),
-      fixtureModules,
-      "junction",
-    );
-    writeFileSync(path.join(fixture, ".gitignore"), "node_modules/\n");
-    execFileSync("git", ["init", "-q"], { cwd: fixture, stdio: "pipe" });
-    const allowed = "/** Example public contract. */";
+  t.after(() => {
+    if (existsSync(fixtureModules)) unlinkSync(fixtureModules);
+    rmSync(fixture, { recursive: true, force: true });
+  });
+  mkdirSync(path.join(fixture, "scripts"));
+  for (const file of [
+    ".oxlintrc.json",
+    "tsconfig.json",
+    "scripts/no-comments.ts",
+    "scripts/effect-v4.ts",
+  ]) {
+    copyFileSync(path.join(repositoryRoot, file), path.join(fixture, file));
+  }
+  symlinkSync(
+    path.join(repositoryRoot, "node_modules"),
+    fixtureModules,
+    "junction",
+  );
+  writeFileSync(path.join(fixture, ".gitignore"), "node_modules/\n");
+  execFileSync("git", ["init", "-q"], { cwd: fixture, stdio: "pipe" });
+  const allowed = "/** Example public contract. */";
+  writeFileSync(
+    path.join(fixture, "scripts/no-comments.allowlist.json"),
+    JSON.stringify({
+      "scripts/entry.ts": [allowed],
+      "src/banned.ts": [allowed],
+    }),
+  );
+  writeFileSync(
+    path.join(fixture, "clean.ts"),
+    'declare module "node:test" { export default function test(name: string, run: () => void): Promise<void>; }\n',
+  );
+  for (const file of [
+    ".pi/verification/probe.ts",
+    "docs/probe.ts",
+    "src/probe.ts",
+    "scripts/probe.ts",
+    "test/probe.ts",
+  ]) {
+    mkdirSync(path.dirname(path.join(fixture, file)), {
+      recursive: true,
+    });
     writeFileSync(
-      path.join(fixture, "scripts/no-comments.allowlist.json"),
-      JSON.stringify({
-        "scripts/entry.ts": [allowed],
-        "src/banned.ts": [allowed],
-      }),
+      path.join(fixture, file),
+      [
+        "// Probe that must be ignored in private directories.",
+        'import { spawnSync } from "node:child_process";',
+        'var command = "git".toLocaleLowerCase();',
+        "export const result = command.toLocaleUpperCase();",
+        "export { spawnSync };",
+        "Promise.resolve(1);",
+        "export const promise = new Promise(async (resolve) => { resolve(1); });",
+        "export async function native() {",
+        "  try { await promise; } catch { return; }",
+        "  for await (const value of [promise]) void value;",
+        "  void promise.then(String);",
+        "}",
+        'import * as Fx from "effect/Effect";',
+        "export const allowed = Fx.catch(Fx.fail(1), () => Fx.void);",
+        "export const aliased = globalThis.Promise;",
+        'export const computed = promise["then"](String);',
+        "export const cast = (value: unknown) => value as string;",
+        "export const nonNull = (value: string | undefined) => value!;",
+        'export function closed(value: "start" | "stop") {',
+        '  switch (value) { case "start": return 1; default: return 0; }',
+        "}",
+        "export function open(value: string) {",
+        '  switch (value) { case "start": return 1; }',
+        "}",
+      ].join("\n"),
     );
-    writeFileSync(
-      path.join(fixture, "clean.ts"),
-      'declare module "node:test" { export default function test(name: string, run: () => void): Promise<void>; }\n',
+  }
+  const oxlintBin = path.join(repositoryRoot, "node_modules/oxlint/bin/oxlint");
+  const lintBatch = (files: string[]) => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        oxlintBin,
+        "--format=default",
+        "--type-aware",
+        "--max-warnings=0",
+        ...files,
+      ],
+      {
+        cwd: fixture,
+        encoding: "utf8",
+        env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+        timeout: 30_000,
+      },
     );
-    for (const file of [
-      ".pi/verification/probe.ts",
-      "docs/probe.ts",
-      "src/probe.ts",
-      "scripts/probe.ts",
-      "test/probe.ts",
-    ]) {
-      mkdirSync(path.dirname(path.join(fixture, file)), {
-        recursive: true,
-      });
-      writeFileSync(
-        path.join(fixture, file),
-        [
-          "// Probe that must be ignored in private directories.",
-          'import { spawnSync } from "node:child_process";',
-          'var command = "git".toLocaleLowerCase();',
-          "export const result = command.toLocaleUpperCase();",
-          "export { spawnSync };",
-          "Promise.resolve(1);",
-          "export const promise = new Promise(async (resolve) => { resolve(1); });",
-          "export async function native() {",
-          "  try { await promise; } catch { return; }",
-          "  for await (const value of [promise]) void value;",
-          "  void promise.then(String);",
-          "}",
-          'import * as Fx from "effect/Effect";',
-          "export const allowed = Fx.catch(Fx.fail(1), () => Fx.void);",
-          "export const aliased = globalThis.Promise;",
-          'export const computed = promise["then"](String);',
-          "export const cast = (value: unknown) => value as string;",
-          "export const nonNull = (value: string | undefined) => value!;",
-          'export function closed(value: "start" | "stop") {',
-          '  switch (value) { case "start": return 1; default: return 0; }',
-          "}",
-          "export function open(value: string) {",
-          '  switch (value) { case "start": return 1; }',
-          "}",
-        ].join("\n"),
-      );
-    }
-    const oxlintBin = path.join(
-      repositoryRoot,
-      "node_modules/oxlint/bin/oxlint",
-    );
-    const lintBatch = (files: string[]) => {
-      const result = spawnSync(
-        process.execPath,
-        [
-          oxlintBin,
-          "--format=default",
-          "--type-aware",
-          "--max-warnings=0",
-          ...files,
-        ],
-        {
-          cwd: fixture,
-          encoding: "utf8",
-          env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
-          timeout: 30_000,
-        },
-      );
-      assert.ifError(result.error);
-      return {
-        status: result.status,
-        output: result.stdout + result.stderr,
-      };
+    assert.ifError(result.error);
+    return {
+      status: result.status,
+      output: result.stdout + result.stderr,
     };
-    const lint = (file: string) => lintBatch(["clean.ts", file]);
-    const diagnosticsByFile = (
-      output: string,
-      knownFiles: readonly string[],
-    ): Map<string, string> => {
-      const grouped = new Map<string, string>();
-      const known = new Set(knownFiles);
-      const clean = output.replace(/\u001B\[[0-9;]*m/gu, "");
-      for (const block of clean.split(/\n\n(?=  [x×] )/u)) {
-        if (block.trim() === "") continue;
-        const location = /(?:,-|╭─)\[([^:\]]+):\d+:\d+\]/u.exec(block)?.[1];
-        if (location === undefined || !known.has(location)) {
-          assert.fail(
-            `Unknown oxlint diagnostic location: ${location ?? "missing"}\n${clean}`,
-          );
-        }
-        grouped.set(location, `${grouped.get(location) ?? ""}\n${block}`);
+  };
+  const lint = (file: string) => lintBatch(["clean.ts", file]);
+  const diagnosticsByFile = (
+    output: string,
+    knownFiles: readonly string[],
+  ): Map<string, string> => {
+    const grouped = new Map<string, string>();
+    const known = new Set(knownFiles);
+    const clean = output.replace(/\u001B\[[0-9;]*m/gu, "");
+    for (const block of clean.split(/\n\n(?=  [x×] )/u)) {
+      if (block.trim() === "") continue;
+      const location = /(?:,-|╭─)\[([^:\]]+):\d+:\d+\]/u.exec(block)?.[1];
+      if (location === undefined || !known.has(location)) {
+        assert.fail(
+          `Unknown oxlint diagnostic location: ${location ?? "missing"}\n${clean}`,
+        );
       }
-      return grouped;
-    };
-    const guard = () => {
-      const result = spawnSync(
-        process.execPath,
-        [path.join(repositoryRoot, "scripts/check-disable-directives.ts")],
-        { cwd: fixture, encoding: "utf8", timeout: 30_000 },
-      );
-      assert.ifError(result.error);
-      return {
-        status: result.status,
-        output: result.stdout + result.stderr,
-      };
-    };
-    const batchFiles = [
-      "clean.ts",
-      ".pi/verification/probe.ts",
-      "docs/probe.ts",
-      "src/probe.ts",
-      "scripts/probe.ts",
-      "test/probe.ts",
-    ];
-    const batch = lintBatch(batchFiles);
-    assert.equal(batch.status, 1, batch.output);
-    const batchByFile = diagnosticsByFile(batch.output, batchFiles);
-    for (const file of [
-      "clean.ts",
-      ".pi/verification/probe.ts",
-      "docs/probe.ts",
-    ]) {
-      assert.equal(batchByFile.get(file) ?? "", "", batch.output);
+      grouped.set(location, `${grouped.get(location) ?? ""}\n${block}`);
     }
-    for (const file of ["src/probe.ts", "scripts/probe.ts", "test/probe.ts"]) {
-      const output = batchByFile.get(file) ?? "";
-      assert.match(output, /no-var/u, batch.output);
-      assert.match(output, /killeros\(no-comments\)/u, batch.output);
-      assert.match(output, /no-async-promise-executor/u, batch.output);
-      assert.match(output, /no-floating-promises/u, batch.output);
-      assert.equal(
-        [...output.matchAll(/typescript\(switch-exhaustiveness-check\)/gu)]
-          .length,
-        2,
+    return grouped;
+  };
+  const guard = () => {
+    const result = spawnSync(
+      process.execPath,
+      [path.join(repositoryRoot, "scripts/check-disable-directives.ts")],
+      { cwd: fixture, encoding: "utf8", timeout: 30_000 },
+    );
+    assert.ifError(result.error);
+    return {
+      status: result.status,
+      output: result.stdout + result.stderr,
+    };
+  };
+  const batchFiles = [
+    "clean.ts",
+    ".pi/verification/probe.ts",
+    "docs/probe.ts",
+    "src/probe.ts",
+    "scripts/probe.ts",
+    "test/probe.ts",
+  ];
+  const batch = lintBatch(batchFiles);
+  assert.equal(batch.status, 1, batch.output);
+  const batchByFile = diagnosticsByFile(batch.output, batchFiles);
+  for (const file of [
+    "clean.ts",
+    ".pi/verification/probe.ts",
+    "docs/probe.ts",
+  ]) {
+    assert.equal(batchByFile.get(file) ?? "", "", batch.output);
+  }
+  for (const file of ["src/probe.ts", "scripts/probe.ts", "test/probe.ts"]) {
+    const output = batchByFile.get(file) ?? "";
+    assert.match(output, /no-var/u, batch.output);
+    assert.match(output, /killeros\(no-comments\)/u, batch.output);
+    assert.match(output, /no-async-promise-executor/u, batch.output);
+    assert.match(output, /no-floating-promises/u, batch.output);
+    assert.equal(
+      [...output.matchAll(/typescript\(switch-exhaustiveness-check\)/gu)]
+        .length,
+      2,
+      batch.output,
+    );
+    if (file.startsWith("src/")) {
+      assert.deepEqual(
+        [
+          ...output.matchAll(
+            /effect-v4\(no-native-async\): Replace (.+?) with/gu,
+          ),
+        ]
+          .map(([, found]) => found)
+          .sort(),
+        [
+          "Promise",
+          "Promise",
+          "Promise",
+          "Promise methods",
+          "Promise methods",
+          "async functions",
+          "async functions",
+          "await",
+          "for await",
+          "try",
+        ],
         batch.output,
       );
-      if (file.startsWith("src/")) {
-        assert.deepEqual(
-          [
-            ...output.matchAll(
-              /effect-v4\(no-native-async\): Replace (.+?) with/gu,
-            ),
-          ]
-            .map(([, found]) => found)
-            .sort(),
-          [
-            "Promise",
-            "Promise",
-            "Promise",
-            "Promise methods",
-            "Promise methods",
-            "async functions",
-            "async functions",
-            "await",
-            "for await",
-            "try",
-          ],
-          batch.output,
-        );
-        assert.match(
-          output,
-          /no-restricted-imports[\s\S]*?spawnSync[\s\S]*?Start child processes asynchronously; a synchronous call freezes Pi's terminal\./u,
-          batch.output,
-        );
-        assert.deepEqual(
-          [
-            ...output.matchAll(
-              /no-restricted-properties[\s\S]*?'(toLocale\w+)'/gu,
-            ),
-          ].map(([, property]) => property),
-          ["toLocaleLowerCase", "toLocaleUpperCase"],
-        );
-        assert.equal(
-          output.split(
-            "Use toLowerCase or toUpperCase; locale-aware casing changes identifiers in some locales.",
-          ).length,
-          3,
-          batch.output,
-        );
-      } else {
-        assert.doesNotMatch(
-          output,
-          /no-restricted-(?:imports|properties)|effect-v4/u,
-          batch.output,
-        );
-      }
-      if (file.startsWith("test/")) {
-        assert.doesNotMatch(output, /no-unsafe-type-assertion/u, batch.output);
-        assert.doesNotMatch(output, /no-non-null-assertion/u, batch.output);
-      } else {
-        assert.match(output, /no-unsafe-type-assertion/u, batch.output);
-        assert.match(output, /no-non-null-assertion/u, batch.output);
-      }
+      assert.match(
+        output,
+        /no-restricted-imports[\s\S]*?spawnSync[\s\S]*?Start child processes asynchronously; a synchronous call freezes Pi's terminal\./u,
+        batch.output,
+      );
+      assert.deepEqual(
+        [
+          ...output.matchAll(
+            /no-restricted-properties[\s\S]*?'(toLocale\w+)'/gu,
+          ),
+        ].map(([, property]) => property),
+        ["toLocaleLowerCase", "toLocaleUpperCase"],
+      );
+      assert.equal(
+        output.split(
+          "Use toLowerCase or toUpperCase; locale-aware casing changes identifiers in some locales.",
+        ).length,
+        3,
+        batch.output,
+      );
+    } else {
+      assert.doesNotMatch(
+        output,
+        /no-restricted-(?:imports|properties)|effect-v4/u,
+        batch.output,
+      );
     }
+    if (file.startsWith("test/")) {
+      assert.doesNotMatch(output, /no-unsafe-type-assertion/u, batch.output);
+      assert.doesNotMatch(output, /no-non-null-assertion/u, batch.output);
+    } else {
+      assert.match(output, /no-unsafe-type-assertion/u, batch.output);
+      assert.match(output, /no-non-null-assertion/u, batch.output);
+    }
+  }
 
-    const testRegistration =
-      'import test from "node:test";\ntest("registered", () => {});\n';
-    writeFileSync(path.join(fixture, "test/probe.ts"), testRegistration);
-    writeFileSync(path.join(fixture, "scripts/probe.ts"), testRegistration);
-    const registrationFiles = ["clean.ts", "test/probe.ts", "scripts/probe.ts"];
-    const registrationBatch = lintBatch(registrationFiles);
-    assert.equal(registrationBatch.status, 1, registrationBatch.output);
-    const registrationByFile = diagnosticsByFile(
-      registrationBatch.output,
-      registrationFiles,
-    );
-    assert.equal(
-      registrationByFile.get("test/probe.ts") ?? "",
-      "",
-      registrationBatch.output,
-    );
-    const scriptOutput = registrationByFile.get("scripts/probe.ts") ?? "";
-    assert.match(
-      scriptOutput,
-      /no-floating-promises/u,
-      registrationBatch.output,
-    );
-
-    const accepted = [
-      allowed,
-      'export const url = "https://example.test/path";',
-      "export const delimiter = /[/*]/u;",
-      "export const fixtureText = `// This is fixture data.`;",
-      "",
-    ].join("\r\n");
-    const entryFixture = path.join(fixture, "scripts/entry.ts");
-    writeFileSync(entryFixture, accepted);
-    const valid = lint("scripts/entry.ts");
-    assert.equal(valid.status, 0, valid.output);
-
-    const cleanGuard = guard();
-    assert.equal(cleanGuard.status, 0, cleanGuard.output);
-
-    const oxlintDisable = ["oxlint", "disable"].join("-");
-    const eslintDisable = ["eslint", "disable"].join("-");
-
-    writeFileSync(
-      entryFixture,
-      accepted +
-        [
-          `// ${eslintDisable}-next-line killeros/no-comments`,
-          "// banned after an eslint directive",
-          "",
-        ].join("\n"),
-    );
-    const eslintDirective = lint("scripts/entry.ts");
-    assert.equal(eslintDirective.status, 1, eslintDirective.output);
-    assert.equal(
-      [...eslintDirective.output.matchAll(/killeros\(no-comments\)/gu)].length,
-      2,
-      eslintDirective.output,
-    );
-    assert.match(eslintDirective.output, /Remove this source comment/u);
-
-    writeFileSync(
-      entryFixture,
-      accepted +
-        [
-          `// ${oxlintDisable}-next-line killeros/no-comments`,
-          "// banned after an oxlint directive",
-          "",
-        ].join("\n"),
-    );
-    const oxlintDirective = lint("scripts/entry.ts");
-    assert.equal(oxlintDirective.status, 1, oxlintDirective.output);
-    assert.equal(
-      [...oxlintDirective.output.matchAll(/killeros\(no-comments\)/gu)].length,
-      1,
-      oxlintDirective.output,
-    );
-
-    writeFileSync(
-      entryFixture,
-      accepted +
-        [`/* ${oxlintDisable} */`, "export const shielded = 1;", ""].join("\n"),
-    );
-    const blocked = guard();
-    assert.equal(blocked.status, 1, blocked.output);
-    assert.match(blocked.output, /Disable directives are banned/u);
-    assert.match(blocked.output, /scripts\/entry\.ts:/u);
-
-    writeFileSync(
-      entryFixture,
-      accepted +
-        ["/*", ` ${oxlintDisable}`, " */", "export const hidden = 1;", ""].join(
-          "\n",
-        ),
-    );
-    const multiline = guard();
-    assert.equal(multiline.status, 1, multiline.output);
-    assert.match(multiline.output, /scripts\/entry\.ts:\d+:/u);
-
-    writeFileSync(entryFixture, "export const cleaned = 1;\n");
-    const stale = lint("scripts/entry.ts");
-    assert.equal(stale.status, 1, stale.output);
-    assert.match(
-      stale.output,
-      /killeros\(no-comments\).*unused comment exception/u,
-    );
-
-    writeFileSync(path.join(fixture, "scripts/probe.ts"), accepted);
-    const moved = lint("scripts/probe.ts");
-    assert.equal(moved.status, 1, moved.output);
-    assert.match(moved.output, /killeros\(no-comments\)/u);
-
-    writeFileSync(path.join(fixture, "src/banned.ts"), accepted);
-    const banned = lint("src/banned.ts");
-    assert.equal(banned.status, 1, banned.output);
-    assert.match(banned.output, /Comments are banned in src\/banned\.ts/u);
-    assert.match(banned.output, /Remove this source comment/u);
-  });
-  yield* body.pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        if (existsSync(fixtureModules)) unlinkSync(fixtureModules);
-        rmSync(fixture, { recursive: true, force: true });
-      }),
-    ),
+  const testRegistration =
+    'import test from "node:test";\ntest("registered", () => {});\n';
+  writeFileSync(path.join(fixture, "test/probe.ts"), testRegistration);
+  writeFileSync(path.join(fixture, "scripts/probe.ts"), testRegistration);
+  const registrationFiles = ["clean.ts", "test/probe.ts", "scripts/probe.ts"];
+  const registrationBatch = lintBatch(registrationFiles);
+  assert.equal(registrationBatch.status, 1, registrationBatch.output);
+  const registrationByFile = diagnosticsByFile(
+    registrationBatch.output,
+    registrationFiles,
   );
+  assert.equal(
+    registrationByFile.get("test/probe.ts") ?? "",
+    "",
+    registrationBatch.output,
+  );
+  const scriptOutput = registrationByFile.get("scripts/probe.ts") ?? "";
+  assert.match(scriptOutput, /no-floating-promises/u, registrationBatch.output);
+
+  const accepted = [
+    allowed,
+    'export const url = "https://example.test/path";',
+    "export const delimiter = /[/*]/u;",
+    "export const fixtureText = `// This is fixture data.`;",
+    "",
+  ].join("\r\n");
+  const entryFixture = path.join(fixture, "scripts/entry.ts");
+  writeFileSync(entryFixture, accepted);
+  const valid = lint("scripts/entry.ts");
+  assert.equal(valid.status, 0, valid.output);
+
+  const cleanGuard = guard();
+  assert.equal(cleanGuard.status, 0, cleanGuard.output);
+
+  const oxlintDisable = ["oxlint", "disable"].join("-");
+  const eslintDisable = ["eslint", "disable"].join("-");
+
+  writeFileSync(
+    entryFixture,
+    accepted +
+      [
+        `// ${eslintDisable}-next-line killeros/no-comments`,
+        "// banned after an eslint directive",
+        "",
+      ].join("\n"),
+  );
+  const eslintDirective = lint("scripts/entry.ts");
+  assert.equal(eslintDirective.status, 1, eslintDirective.output);
+  assert.equal(
+    [...eslintDirective.output.matchAll(/killeros\(no-comments\)/gu)].length,
+    2,
+    eslintDirective.output,
+  );
+  assert.match(eslintDirective.output, /Remove this source comment/u);
+
+  writeFileSync(
+    entryFixture,
+    accepted +
+      [
+        `// ${oxlintDisable}-next-line killeros/no-comments`,
+        "// banned after an oxlint directive",
+        "",
+      ].join("\n"),
+  );
+  const oxlintDirective = lint("scripts/entry.ts");
+  assert.equal(oxlintDirective.status, 1, oxlintDirective.output);
+  assert.equal(
+    [...oxlintDirective.output.matchAll(/killeros\(no-comments\)/gu)].length,
+    1,
+    oxlintDirective.output,
+  );
+
+  writeFileSync(
+    entryFixture,
+    accepted +
+      [`/* ${oxlintDisable} */`, "export const shielded = 1;", ""].join("\n"),
+  );
+  const blocked = guard();
+  assert.equal(blocked.status, 1, blocked.output);
+  assert.match(blocked.output, /Disable directives are banned/u);
+  assert.match(blocked.output, /scripts\/entry\.ts:/u);
+
+  writeFileSync(
+    entryFixture,
+    accepted +
+      ["/*", ` ${oxlintDisable}`, " */", "export const hidden = 1;", ""].join(
+        "\n",
+      ),
+  );
+  const multiline = guard();
+  assert.equal(multiline.status, 1, multiline.output);
+  assert.match(multiline.output, /scripts\/entry\.ts:\d+:/u);
+
+  writeFileSync(entryFixture, "export const cleaned = 1;\n");
+  const stale = lint("scripts/entry.ts");
+  assert.equal(stale.status, 1, stale.output);
+  assert.match(
+    stale.output,
+    /killeros\(no-comments\).*unused comment exception/u,
+  );
+
+  writeFileSync(path.join(fixture, "scripts/probe.ts"), accepted);
+  const moved = lint("scripts/probe.ts");
+  assert.equal(moved.status, 1, moved.output);
+  assert.match(moved.output, /killeros\(no-comments\)/u);
+
+  writeFileSync(path.join(fixture, "src/banned.ts"), accepted);
+  const banned = lint("src/banned.ts");
+  assert.equal(banned.status, 1, banned.output);
+  assert.match(banned.output, /Comments are banned in src\/banned\.ts/u);
+  assert.match(banned.output, /Remove this source comment/u);
 });
 
 const codeql = readFileSync(
@@ -467,7 +453,7 @@ function ciJob(name: string) {
   return source;
 }
 
-test("the required Quality check fails unless every CI job reports its expected result", function* () {
+test("the required Quality check fails unless every CI job reports its expected result", () => {
   const jobs = [
     ...ci.slice(ci.search(/^jobs:\s*$/mu)).matchAll(/^  ([\w-]+):\r?$/gmu),
   ]
@@ -500,7 +486,7 @@ test("the required Quality check fails unless every CI job reports its expected 
   }
 });
 
-test("CI, CodeQL, and releases pin remote actions and Node.js", function* () {
+test("CI, CodeQL, and releases pin remote actions and Node.js", () => {
   const nodeVersion = readFileSync(
     new URL("../.node-version", import.meta.url),
     "utf8",
@@ -575,7 +561,7 @@ test("CI, CodeQL, and releases pin remote actions and Node.js", function* () {
   );
 });
 
-test("main reuses only successful same-repository PR runs with a matching full coverage artifact", function* () {
+test("main reuses only successful same-repository PR runs with a matching full coverage artifact", () => {
   const plan = ciJob("plan");
   assert.match(
     plan,
@@ -632,7 +618,7 @@ test("main reuses only successful same-repository PR runs with a matching full c
   );
 });
 
-test("Windows CI jobs use a fail-closed shallow fetch without persisting credentials", function* () {
+test("Windows CI jobs use a fail-closed shallow fetch without persisting credentials", () => {
   for (const job of ["plan", "static-checks", "pi-latest-check"]) {
     const source = ciJob(job);
     assert.match(source, /persist-credentials: false/u, job);
@@ -688,7 +674,7 @@ test("Windows CI jobs use a fail-closed shallow fetch without persisting credent
   }
 });
 
-test("quality checks validate current metadata and test the release-pinned npm lifecycle", function* () {
+test("quality checks validate current metadata and test the release-pinned npm lifecycle", () => {
   const staticChecks = ciJob("static-checks");
   const qualityJob = ciJob("publication-lifecycle");
   assert.match(
@@ -738,7 +724,7 @@ function assertPublicationBoundary(workflow: string): void {
   assert.doesNotMatch(publishStep, /scripts\/verify-release\.ts/u);
 }
 
-test("GitHub releases require green current main and consistent package provenance", function* () {
+test("GitHub releases require green current main and consistent package provenance", () => {
   assert.match(release, /workflow_run:/u);
   assert.match(
     release,
@@ -803,7 +789,7 @@ test("GitHub releases require green current main and consistent package provenan
   );
 });
 
-test("agent_settled handlers run receipt, goal settlement, activity, then sound", function* () {
+test("agent_settled handlers run receipt, goal settlement, activity, then sound", (t) => {
   const handlers: unknown[] = [];
   const host: unknown = new Proxy(() => undefined, {
     get: (_target, key) =>
@@ -823,71 +809,53 @@ test("agent_settled handlers run receipt, goal settlement, activity, then sound"
   );
   session.connect();
   const probe = Symbol.for("killeros.settled-handler");
-  const body = Effect.gen(function* () {
-    session.post("Debugger.enable");
-
-    const definingModule = (objectId: string): string | undefined => {
-      let module: string | undefined;
-      session.post(
-        "Runtime.getProperties",
-        { objectId },
-        (error, properties) => {
-          assert.ifError(error);
-          const internal = (name: string) =>
-            properties.internalProperties?.find(
-              (property) => property.name === name,
-            )?.value;
-          const location: unknown = internal("[[FunctionLocation]]")?.value;
-          const target = internal("[[TargetFunction]]")?.objectId;
-          if (
-            isUnknownRecord(location) &&
-            typeof location.scriptId === "string"
-          ) {
-            const url = scripts.get(location.scriptId);
-            if (url) module = path.basename(fileURLToPath(url), ".ts");
-          } else if (target) module = definingModule(target);
-        },
-      );
-      return module;
-    };
-    const defining = handlers.map((handler) => {
-      Reflect.set(globalThis, probe, handler);
-      let module: string | undefined;
-      session.post(
-        "Runtime.evaluate",
-        {
-          expression: `globalThis[Symbol.for("killeros.settled-handler")]`,
-        },
-        (error, value) => {
-          assert.ifError(error);
-          module = definingModule(value.result.objectId ?? "");
-        },
-      );
-      assert.ok(module);
-      return module;
-    });
-    const order = [
-      "worked-for",
-      "goal-settlement",
-      "activity",
-      "notifications",
-    ];
-    assert.deepEqual(
-      defining.filter((module) => order.includes(module)),
-      order,
-    );
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, probe);
+    session.disconnect();
   });
-  yield* body.pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        Reflect.deleteProperty(globalThis, probe);
-        session.disconnect();
-      }),
-    ),
+  session.post("Debugger.enable");
+
+  const definingModule = (objectId: string): string | undefined => {
+    let module: string | undefined;
+    session.post("Runtime.getProperties", { objectId }, (error, properties) => {
+      assert.ifError(error);
+      const internal = (name: string) =>
+        properties.internalProperties?.find(
+          (property) => property.name === name,
+        )?.value;
+      const location: unknown = internal("[[FunctionLocation]]")?.value;
+      const target = internal("[[TargetFunction]]")?.objectId;
+      if (isUnknownRecord(location) && typeof location.scriptId === "string") {
+        const url = scripts.get(location.scriptId);
+        if (url) module = path.basename(fileURLToPath(url), ".ts");
+      } else if (target) module = definingModule(target);
+    });
+    return module;
+  };
+  const defining = handlers.map((handler) => {
+    Reflect.set(globalThis, probe, handler);
+    let module: string | undefined;
+    session.post(
+      "Runtime.evaluate",
+      {
+        expression: `globalThis[Symbol.for("killeros.settled-handler")]`,
+      },
+      (error, value) => {
+        assert.ifError(error);
+        module = definingModule(value.result.objectId ?? "");
+      },
+    );
+    assert.ok(module);
+    return module;
+  });
+  const order = ["worked-for", "goal-settlement", "activity", "notifications"];
+  assert.deepEqual(
+    defining.filter((module) => order.includes(module)),
+    order,
   );
 });
 
-test("a git install that cannot build falls back to source and removes an old bundle", function* (t) {
+test("a git install that cannot build falls back to source and removes an old bundle", (t) => {
   const fixture = mkdtempSync(path.join(tmpdir(), "killeros-prepare-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   mkdirSync(path.join(fixture, "scripts"));
@@ -923,7 +891,7 @@ test("a git install that cannot build falls back to source and removes an old bu
   assert.equal(existsSync(path.join(fixture, "dist/killeros.cjs")), true);
 });
 
-test("package-lock.json spares a git install every package lookup", function* (t) {
+test("package-lock.json spares a git install every package lookup", (t) => {
   const fixture = mkdtempSync(path.join(tmpdir(), "killeros-lock-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   for (const file of ["package.json", "package-lock.json"])

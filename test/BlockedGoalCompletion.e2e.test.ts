@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import * as Effect from "effect/Effect";
 import { test, wait } from "./support/EffectTest.ts";
-import { goalState, providerBodyIncludes } from "./support/GoalFixtures.ts";
+import { goalState } from "./support/GoalFixtures.ts";
 import { has, numberField, record, type Json } from "./support/JsonRecord.ts";
 import {
   decide,
@@ -95,8 +95,9 @@ test("a later ordinary TUI request completes the same blocked goal once", functi
     );
     const request = yield* pi.request(7);
     assert.ok(declares(request, goalTool));
+    const body = JSON.stringify(request.body);
     for (const text of ["Status: blocked", objective])
-      assert.ok(providerBodyIncludes(request.body, text));
+      assert.ok(body.includes(text));
     yield* pi.screenUntil(
       (screen) =>
         screen.includes("Goal completed (file proof)") &&

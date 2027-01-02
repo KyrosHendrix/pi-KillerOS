@@ -2,13 +2,15 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { Clock, Effect, Option, Result, Schema } from "./effect.ts";
 import { errorMessage } from "./errors.ts";
-import type {
-  GoalBlockerAudit,
-  GoalPendingDecision,
-  GoalState,
-  GoalStateCommon,
-  GoalStatus,
-  GoalTurnDecision,
+import {
+  goalError,
+  type GoalBlockerAudit,
+  type GoalError,
+  type GoalPendingDecision,
+  type GoalState,
+  type GoalStateCommon,
+  type GoalStatus,
+  type GoalTurnDecision,
 } from "./goal-model.ts";
 import { safeTerminalText } from "./safe-terminal-text.ts";
 
@@ -265,24 +267,17 @@ export function parseGoalState(value: unknown): GoalState | undefined {
   });
 }
 
-class GoalFileError extends Schema.TaggedError<GoalFileError>()(
-  "GoalFileError",
-  {
-    message: Schema.String,
-  },
-) {}
-
 const inspectGoalFileEffect = Effect.fnUntraced(function* (
   file: string,
   state: GoalState,
-): Effect.fn.Return<void, GoalFileError> {
+): Effect.fn.Return<void, GoalError> {
   const found = yield* Effect.result(
     Effect.tryPromise({ try: () => lstat(file), catch: errorMessage }),
   );
   if (Result.isFailure(found) || !found.success.isFile())
-    return yield* new GoalFileError({
-      message: `No regular file could be checked at ${file}. Create the file, correct its path, or leave it out of files${Result.isFailure(found) ? `. ${found.failure}` : ""}`,
-    });
+    return yield* goalError(
+      `No regular file could be checked at ${file}. Create the file, correct its path, or leave it out of files${Result.isFailure(found) ? `. ${found.failure}` : ""}`,
+    );
   const { mtimeMs, birthtimeMs } = found.success;
   const now = yield* Clock.currentTimeMillis;
   if (
@@ -292,29 +287,27 @@ const inspectGoalFileEffect = Effect.fnUntraced(function* (
         time <= now + FILE_CLOCK_TOLERANCE_MILLISECONDS,
     )
   )
-    return yield* new GoalFileError({
-      message: `The file has not been written since the goal was set: ${file}. Finish the work, or leave it out of files if it needed no change`,
-    });
+    return yield* goalError(
+      `The file has not been written since the goal was set: ${file}. Finish the work, or leave it out of files if it needed no change`,
+    );
 });
 
-export const checkGoalFilesEffect = Effect.fn("goal-state.checkGoalFiles")(
-  function* (
-    named: readonly string[],
-    cwd: string,
-    state: GoalState,
-  ): Effect.fn.Return<readonly string[], GoalFileError> {
-    const files = [
-      ...new Set(named.map((file) => path.resolve(cwd, file.trim()))),
-    ];
-    if (files.length === 0) return files;
-    if (!isGoalFiles(files))
-      return yield* new GoalFileError({
-        message: `A goal update can name at most ${GOAL_FILE_LIMIT} files with printable paths. Correct files or leave it out`,
-      });
-    for (const file of files) yield* inspectGoalFileEffect(file, state);
-    return files;
-  },
-);
+export const checkGoalFilesEffect = Effect.fnUntraced(function* (
+  named: readonly string[],
+  cwd: string,
+  state: GoalState,
+): Effect.fn.Return<readonly string[], GoalError> {
+  const files = [
+    ...new Set(named.map((file) => path.resolve(cwd, file.trim()))),
+  ];
+  if (files.length === 0) return files;
+  if (!isGoalFiles(files))
+    return yield* goalError(
+      `A goal update can name at most ${GOAL_FILE_LIMIT} files with printable paths. Correct files or leave it out`,
+    );
+  for (const file of files) yield* inspectGoalFileEffect(file, state);
+  return files;
+});
 
 export function boundGoalText(value: string): string {
   const text = safeTerminalText(value).trim();

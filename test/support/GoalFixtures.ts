@@ -1,10 +1,4 @@
 import type { GoalState } from "../../src/goal-model.ts";
-import type { Json } from "./JsonRecord.ts";
-
-export function providerBodyIncludes(body: Json, text: string): boolean {
-  const raw = JSON.stringify(body);
-  return raw.includes(text) || raw.includes(JSON.stringify(text).slice(1, -1));
-}
 
 export function goalState(
   status: "active" | "paused" | "blocked" | "complete" = "paused",

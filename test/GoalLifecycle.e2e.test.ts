@@ -143,7 +143,7 @@ test("a completed goal and its evidence survive a restart", function* (t) {
   });
 });
 
-test("the saved goal parser rejects every malformed vector and accepts every legacy shape", function* () {
+test("the saved goal parser rejects every malformed vector and accepts every legacy shape", () => {
   const now = Date.now();
   const common = {
     version: 1,

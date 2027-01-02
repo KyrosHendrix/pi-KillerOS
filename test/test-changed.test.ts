@@ -42,7 +42,7 @@ const testFiles = readdirSync(new URL("./", import.meta.url))
 const cli = ["scripts/test-changed.ts"];
 const selectTests = createTestSelector();
 
-test("changed-test selection maps every KillerOS module to existing tests", function* () {
+test("changed-test selection maps every KillerOS module to existing tests", () => {
   assert.deepEqual(Object.keys(moduleTests).sort(), modules);
   for (const file of [...Object.values(moduleTests).flat(), ...hostTests])
     assert.ok(
@@ -60,7 +60,7 @@ test("changed-test selection maps every KillerOS module to existing tests", func
   }
 });
 
-test("every test file is selected by a change to the code it covers", function* () {
+test("every test file is selected by a change to the code it covers", () => {
   const sources = [
     ...modules.map((module) => `src/${module}`),
     ...hostFiles,
@@ -77,7 +77,7 @@ test("every test file is selected by a change to the code it covers", function* 
   );
 });
 
-test("changed-test selection follows importers, support files, host files, and path references", function* () {
+test("changed-test selection follows importers, support files, host files, and path references", () => {
   const shared = selectTests(["src/safe-terminal-text.ts"]);
   for (const file of ["test/Footer.e2e.test.ts", "test/Handoff.e2e.test.ts"])
     assert.ok(shared.includes(file), file);
@@ -115,7 +115,7 @@ test("changed-test selection follows importers, support files, host files, and p
   ]);
 });
 
-test("test:changed dry run prints the selection without running it", function* () {
+test("test:changed dry run prints the selection without running it", () => {
   const output = execFileSync(
     process.execPath,
     [...cli, "--dry-run", "src/codex-fast.ts"],
@@ -126,7 +126,7 @@ test("test:changed dry run prints the selection without running it", function* (
   assert.doesNotMatch(output, /^ℹ tests/mu);
 });
 
-test("KillerOS changes reach direct test importers and tests that use support files", function* () {
+test("KillerOS changes reach direct test importers and tests that use support files", () => {
   assert.ok(
     selectTests(["src/goal-model.ts"]).includes(
       "test/runtime-native-provider.e2e.test.ts",
@@ -134,7 +134,7 @@ test("KillerOS changes reach direct test importers and tests that use support fi
   );
 });
 
-test("committed-tree diffs keep both sides of renames and copies and preserve deletions", function* (t) {
+test("committed-tree diffs keep both sides of renames and copies and preserve deletions", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "killeros-test-diff-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const git = (...args: string[]) =>
@@ -180,7 +180,7 @@ test("committed-tree diffs keep both sides of renames and copies and preserve de
   assert.throws(() => parseNameStatus("R100\0old\0"), /Missing destination/u);
 });
 
-test("reachability uses old source paths and keeps only surviving test files", function* () {
+test("reachability uses old source paths and keeps only surviving test files", () => {
   assert.deepEqual(
     selectTests(
       parseNameStatus(
@@ -210,7 +210,7 @@ const planOptions = {
   lifecycleRepeats: 2,
 };
 
-test("CI uses concurrency to reduce shard wall time and the shards needed", function* () {
+test("CI uses concurrency to reduce shard wall time and the shards needed", () => {
   const changed = ["src/codex-fast.ts"];
   const timings = {
     "test/RepositoryContracts.test.ts": {
@@ -235,7 +235,7 @@ test("CI uses concurrency to reduce shard wall time and the shards needed", func
   );
 });
 
-test("global CI inputs and the full override select the entire runnable suite", function* () {
+test("global CI inputs and the full override select the entire runnable suite", () => {
   assert.equal(
     ciPlan([".github\\actions\\tested-tree\\action.yml"], planOptions)
       .fullSuite,
@@ -269,7 +269,7 @@ test("global CI inputs and the full override select the entire runnable suite", 
   );
 });
 
-test("CI packs reachable tests by recorded time and caps its shard matrix", function* () {
+test("CI packs reachable tests by recorded time and caps its shard matrix", () => {
   const changed = ["src/codex-fast.ts"];
   const small = ciPlan(changed, planOptions);
   has(small, { shards: [1], lifecycles: [] });
@@ -315,7 +315,7 @@ test("CI packs reachable tests by recorded time and caps its shard matrix", func
   );
 });
 
-test("a CI shard plans its own share and rejects an invalid selector", function* () {
+test("a CI shard plans its own share and rejects an invalid selector", () => {
   const run = (shard: string) =>
     spawnSync(
       process.execPath,
@@ -358,7 +358,7 @@ test("CI plan and shard execution are mutually exclusive", () => {
   assert.equal(result.stdout, "");
 });
 
-test("CI plan CLI emits only JSON and accepts explicit diff endpoints and overrides", function* () {
+test("CI plan CLI emits only JSON and accepts explicit diff endpoints and overrides", () => {
   const run = (...args: string[]) =>
     execFileSync(process.execPath, [...cli, "--ci-plan", ...args], {
       cwd: root,

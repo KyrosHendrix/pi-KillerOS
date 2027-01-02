@@ -29,21 +29,15 @@ function stringRecordOf(value: unknown): Map<string, string> {
 }
 
 function manifestDependencies(manifest: unknown): Map<string, string> {
-  const dependencies = stringRecordOf(
-    typeof manifest === "object" &&
-      manifest !== null &&
-      "dependencies" in manifest
-      ? manifest.dependencies
-      : undefined,
-  );
-  const devDependencies = stringRecordOf(
-    typeof manifest === "object" &&
-      manifest !== null &&
-      "devDependencies" in manifest
-      ? manifest.devDependencies
-      : undefined,
-  );
-  return new Map([...dependencies, ...devDependencies]);
+  if (typeof manifest !== "object" || manifest === null) return new Map();
+  return new Map([
+    ...stringRecordOf(
+      "dependencies" in manifest ? manifest.dependencies : undefined,
+    ),
+    ...stringRecordOf(
+      "devDependencies" in manifest ? manifest.devDependencies : undefined,
+    ),
+  ]);
 }
 
 function unquote(value: string): string {

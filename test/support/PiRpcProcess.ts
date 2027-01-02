@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { errorText, isRecord } from "./JsonRecord.ts";
+import { errorText, isRecord, type Json } from "./JsonRecord.ts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -10,13 +10,11 @@ import * as Option from "effect/Option";
 import { shareLaunchCaches } from "./LaunchCaches.ts";
 import { piTimerResolutionOptions } from "./TimerResolution.ts";
 
-type PiRpcRecord = Record<string, unknown>;
-
-type StoredRecord = { sequence: number; value: PiRpcRecord };
+type StoredRecord = { sequence: number; value: Json };
 type ProcessExit = { code: number | null; signal: NodeJS.Signals | null };
 type RpcWaiter = {
   after: number;
-  predicate: (record: PiRpcRecord) => boolean;
+  predicate: (record: Json) => boolean;
   resolve: (record: StoredRecord) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -152,13 +150,13 @@ export class PiRpcProcess {
     return JSON.stringify(snapshot, null, 2);
   }
 
-  send(value: PiRpcRecord): Promise<void> {
+  send(value: Json): Promise<void> {
     return Effect.runPromise(this.sendEffect(value));
   }
 
   private readonly sendEffect = Effect.fnUntraced(
     { self: this },
-    function* (value: PiRpcRecord) {
+    function* (value: Json) {
       const stdin = this.child.stdin;
       if (!stdin || stdin.destroyed || this.exit)
         return yield* Effect.fail(
@@ -178,9 +176,9 @@ export class PiRpcProcess {
 
   command(
     type: string,
-    fields: PiRpcRecord = {},
+    fields: Json = {},
     options: { timeoutMs?: number; signal?: AbortSignal } = {},
-  ): Promise<PiRpcRecord> {
+  ): Promise<Json> {
     return Effect.runPromise(this.commandEffect(type, fields, options));
   }
 
@@ -188,7 +186,7 @@ export class PiRpcProcess {
     { self: this },
     function* (
       type: string,
-      fields: PiRpcRecord,
+      fields: Json,
       options: { timeoutMs?: number; signal?: AbortSignal },
     ) {
       if (options.signal?.aborted)
@@ -226,14 +224,14 @@ export class PiRpcProcess {
   );
 
   waitFor(
-    predicate: (record: PiRpcRecord) => boolean,
+    predicate: (record: Json) => boolean,
     options: { after?: number; timeoutMs?: number; signal?: AbortSignal } = {},
-  ): Promise<PiRpcRecord> {
+  ): Promise<Json> {
     return this.waitForRecord(predicate, options).then(({ value }) => value);
   }
 
   waitForRecord(
-    predicate: (record: PiRpcRecord) => boolean,
+    predicate: (record: Json) => boolean,
     options: { after?: number; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<StoredRecord> {
     return Effect.runPromise(this.waitForRecordEffect(predicate, options));
@@ -242,7 +240,7 @@ export class PiRpcProcess {
   private readonly waitForRecordEffect = Effect.fnUntraced(
     { self: this },
     function* (
-      predicate: (record: PiRpcRecord) => boolean,
+      predicate: (record: Json) => boolean,
       options: { after?: number; timeoutMs?: number; signal?: AbortSignal },
     ) {
       if (options.signal?.aborted)
@@ -288,9 +286,7 @@ export class PiRpcProcess {
                   ),
                 );
               }, options.timeoutMs ?? 15_000),
-              ...(options.signal === undefined
-                ? {}
-                : { signal: options.signal }),
+              signal: options.signal,
             };
             if (options.signal) {
               waiter.abort = () => {
@@ -430,7 +426,7 @@ export class PiRpcProcess {
     }
   }
 
-  private publish(value: PiRpcRecord): void {
+  private publish(value: Json): void {
     if (this.records.length >= MAX_RECORDS) {
       this.fail(
         new Error(`Pi RPC exceeded the ${MAX_RECORDS}-record driver limit`),

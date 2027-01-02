@@ -1,8 +1,5 @@
 import { Effect, Predicate } from "./effect.ts";
-import type {
-  ExtensionAPI,
-  ExtensionCommandContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   isCodexFastEnabled,
   isCodexFastModel,
@@ -11,39 +8,31 @@ import {
 
 export const CODEX_FAST_COMMAND_SYNTAX = "/codex-fast [status]";
 
-const codexFastCommandEffect = Effect.fnUntraced(function* (
-  args: string,
-  ctx: ExtensionCommandContext,
-): Effect.fn.Return<void> {
-  const trimmed = args.trim();
-  if (trimmed === "status") {
-    ctx.ui.notify(
-      `Codex fast mode: ${isCodexFastEnabled() ? "enabled" : "disabled"}`,
-      "info",
-    );
-    return;
-  }
-  if (trimmed) {
-    ctx.ui.notify("Usage: /codex-fast [status]", "error");
-    return;
-  }
-
-  const enabled = toggleCodexFast();
-  ctx.ui.notify(`Fast ${enabled ? "enabled" : "disabled"}`, "info");
-});
-
 export function registerCodexFastMode(pi: ExtensionAPI): void {
   pi.registerCommand("codex-fast", {
     description: "Toggle or report Codex fast mode",
-    getArgumentCompletions: (prefix) => {
-      const normalized = prefix.trimStart().toLowerCase();
-      const actions = [{ value: "status", description: "Check fast mode" }];
-      return actions
-        .filter((action) => action.value.startsWith(normalized))
-        .map((action) => ({ ...action, label: action.value }));
-    },
+    getArgumentCompletions: (prefix) =>
+      "status".startsWith(prefix.trimStart().toLowerCase())
+        ? [{ value: "status", label: "status", description: "Check fast mode" }]
+        : [],
     handler: (args, ctx) =>
-      Effect.runPromise(codexFastCommandEffect(args, ctx)),
+      Effect.runPromise(
+        Effect.sync(() => {
+          const action = args.trim();
+          if (action === "status")
+            ctx.ui.notify(
+              `Codex fast mode: ${isCodexFastEnabled() ? "enabled" : "disabled"}`,
+              "info",
+            );
+          else if (action)
+            ctx.ui.notify("Usage: /codex-fast [status]", "error");
+          else
+            ctx.ui.notify(
+              `Fast ${toggleCodexFast() ? "enabled" : "disabled"}`,
+              "info",
+            );
+        }),
+      ),
   });
 
   pi.on("before_provider_request", (event, ctx) => {
